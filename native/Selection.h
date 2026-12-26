@@ -24,7 +24,7 @@ void selectionOutline(Graphics& g){
         total+=luminance(frame.pixels[y*frame.w+region.left])+luminance(frame.pixels[y*frame.w+region.right-1]);
     }
     bool light=total>32*148;
-    int opacity=hoverOnly?56:85;
+    int opacity=hoverOnly?134:85;
     float length=lo(14*scale,lo(w,h)/4),radius=length>6?4*scale:0;
     Pen line(light?Color(opacity,48,73,103):Color(opacity+49,245,249,255),1.f);
     Pen contrast(light?Color(70,255,255,255):Color(41,10,20,35),1.f);
@@ -55,20 +55,26 @@ void selectionOutline(Graphics& g){
     if(h>90*scale){bar(x0,(y0+y1)/2,0,5.5f*scale);bar(x1,(y0+y1)/2,0,5.5f*scale);}
 }
 void drawSize(HDC dc,RECT dirty){
-    if(IsRectEmpty(&region)||dragKind==3||dragKind==4||(!selected&&!dragKind&&!fullMode))return;
+    if(IsRectEmpty(&region)||dragKind==3||dragKind==4)return;
+    bool preview=!selected&&!dragKind&&!fullMode;
     POINT anchor=selected&&!dragKind?POINT{bar.left,bar.top}:pointerPx;
     RECT a=displayFor(anchor,region).area;
     int unit=MulDiv(13,borderDpi,96),height=2*unit;
-    int width=unit*(fullMode==2?16:fullMode?15:11);
+    int width=unit*(fullMode==2?16:fullMode?15:preview?14:11);
     int x=limit(region.left,a.left+8,a.right-width-8);
     int y=region.top-height-9;
-    if(y<a.top+4)y=hi(a.top,region.top)+10;
+    if(y<a.top+4){
+        y=hi(a.top,region.top)+10;
+        // Keep the window title and the close button visible on a maximized window.
+        int left=hi(a.left,region.left),right=lo(a.right,region.right);
+        if(right-left>=width*2)x=(left+right-width)/2;
+    }
     y=limit(y,a.top+4,a.bottom-height-4);
     RECT box{x,y,x+width,y+height},hit;
     if(!IntersectRect(&hit,&box,&dirty)||
        (selected&&!dragKind&&(IntersectRect(&hit,&box,&bar)||(panel.dc&&IntersectRect(&hit,&box,&pane)))))return;
     WCHAR label[80];
-    StringCchPrintfW(label,80,L"%s%d × %d px",fullMode==2?L"全部屏幕   ":fullMode?L"当前屏   ":L"",wid(region),hgt(region));
+    StringCchPrintfW(label,80,L"%s%d × %d px",fullMode==2?L"全部屏幕   ":fullMode?L"当前屏   ":preview?(pathUnderMouse.at?L"控件   ":L"窗口   "):L"",wid(region),hgt(region));
     {
         Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);GraphicsPath path;
         path.AddArc(x,y,height,height,90,180);path.AddArc(x+width-height,y,height,height,270,180);path.CloseFigure();

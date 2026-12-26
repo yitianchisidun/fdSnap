@@ -94,7 +94,7 @@ int motionChecks(bool movie,bool sliders=false){
         }
         if(f==89&&(!slide.active||navPosition(sampleClock)<=0||navPosition(sampleClock)>=1))return 95;
         if(f==105&&(page!=1||slide.active||!glass))return 96;
-        if(f==149&&snap)return 97;
+        if(f==149&&(softDim||!snap))return 97;
         if(f==202&&page!=3)return 98;
         if(f==261&&rate!=3)return 99;
         if(f==314&&(page!=0||slide.active||gesture.id!=-1||ticking))return 100;

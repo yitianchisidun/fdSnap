@@ -232,8 +232,9 @@ int surfaceChecks(bool movie){
     if(!shot(atlas,L"fdSnap-popup.png"))return 209;
     Popup::Skin testSkin{};testSkin.count=1;testSkin.clear=true;Popup::active=&testSkin;
     StringCchCopyW(testSkin.rows[0].label,112,titles[0]);
+    Popup::measure(testSkin);
     MEASUREITEMSTRUCT measure{};measure.CtlType=ODT_MENU;measure.itemData=Popup::tag;
-    if(!captureProc(screen,WM_MEASUREITEM,0,(LPARAM)&measure)||measure.itemHeight!=34||measure.itemWidth!=306)return 214;
+    if(!captureProc(screen,WM_MEASUREITEM,0,(LPARAM)&measure)||measure.itemHeight!=28||measure.itemWidth<148||measure.itemWidth>210)return 214;
     DRAWITEMSTRUCT item{};item.CtlType=ODT_MENU;item.itemData=Popup::tag;
     item.rcItem={0,0,328,34};item.hDC=atlas.dc;item.itemState=ODS_SELECTED;
     if(!hostProc(screen,WM_DRAWITEM,0,(LPARAM)&item))return 215;
@@ -241,9 +242,21 @@ int surfaceChecks(bool movie){
     if(Popup::handle(WM_DRAWITEM,(LPARAM)&item))return 216;
     Popup::active=nullptr;
     atlas.clear();
+    Popup::Skin traySkin{};traySkin.count=5;
+    const WCHAR* entries[]={L"截图\tAlt + A",L"贴出剪贴板内容",L"设置",L"版本与更新",L"退出"};
+    for(int i=0;i<5;i++)StringCchCopyW(traySkin.rows[i].label,112,entries[i]);
+    const int trayScales[]={192,144,120,96};
+    for(int scale:trayScales){
+        traySkin.dpi=scale;Popup::measure(traySkin);
+        if(traySkin.height!=MulDiv(28,scale,96)||traySkin.width>MulDiv(183,scale,96))return 450;
+    }
+    if(!atlas.create(traySkin.width,traySkin.height*5))return 451;
+    for(int i=0;i<5;i++)Popup::paint(atlas.dc,{0,i*traySkin.height,atlas.w,(i+1)*traySkin.height},traySkin.rows[i],96,i==0,true,i,5);
+    if(!shot(atlas,L"fdSnap-tray.png"))return 452;
+    atlas.clear();
     // Real controls and WM_DRAWITEM in a hidden modeless instance. No installer or user interaction.
     for(int k=0;k<2;k++){
-        Notice::State dialog{k?L"更新到 fdSnap 0.3.2？":L"fdSnap",
+        Notice::State dialog{k?L"更新到 fdSnap 0.3.4？":L"fdSnap",
             k?L"安装前会请你退出应用。现有设置将保留。":L"剪贴板正忙，请重试。",k?L"开始更新":nullptr,k==1};
         alignas(4) Notice::Template layout{};layout.dlg.style=WS_POPUP|WS_CLIPCHILDREN|DS_NOIDLEMSG;
         HWND win=CreateDialogIndirectParamW(instance,&layout.dlg,nullptr,Notice::handle,(LPARAM)&dialog);

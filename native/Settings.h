@@ -3,12 +3,13 @@
 namespace Pref {
 constexpr int W=796,H=510;
 const WCHAR* names[]={L"通用",L"截图",L"标注",L"录屏",L"保存",L"快捷键",L"版本与更新"};
-const WCHAR* files[]={L"prefs",L"screen",L"pen",L"record",L"folder",L"keys",L"fdSnap"};
+constexpr int iconIds[]={Bundle::Prefs,Bundle::Screen,Bundle::Pen,Bundle::Record,Bundle::Folder,Bundle::Keys,Bundle::Logo};
+Bundle::Png sources[ARRAYSIZE(iconIds)];
 Bitmap* glyph[7]{};
 int page=0,over=-1,pressed=-1,focus=-1,count=0,dpi=96;
 bool autoStart=false,keyboard=false;
 
-bool switchState(int id){return id==20?autoStart:id==21?glass:id==23?snap:id==24?softDim:id==25?automaticText:ask;}
+bool switchState(int id){return id==20?autoStart:id==21?glass:id==24?softDim:id==25?automaticText:ask;}
 struct Hit{RECT box;int id;} hits[60];
 int px(int a){return MulDiv(a,dpi,96);}
 #include "SettingsGlass.h"
@@ -85,10 +86,8 @@ struct GlyphImage {
 void resources(bool load){
     if(!load){textCache.clear();lensCache.clear();backdrop.clear();endMotion();canvas.clear();}
     for(int i=0;i<7;i++){
-        if(!load){scaledGlyph[i].clear();delete glyph[i];glyph[i]=nullptr;}
-        else if(!glyph[i]){
-            WCHAR path[kMax];StringCchPrintfW(path,kMax,L"%sassets\\%s.png",root,files[i]);glyph[i]=Bitmap::FromFile(path);
-        }
+        if(!load){scaledGlyph[i].clear();sources[i].clear(glyph[i]);}
+        else sources[i].load(iconIds[i],glyph[i]);
     }
 }
 
@@ -223,7 +222,7 @@ void drawPrefs(HDC dc){
         label(dc,title,x+dx,y,w,h,(main||w<40)?15:14,main?0xffffff:0x27292e,main,DT_CENTER);
     };
     auto segment=[&](int id,int y,LPCWSTR name,int n,const WCHAR** options,int chosen,int width){
-        if(!segmentOnly)label(dc,name,237,y,145,68);
+        if(!segmentOnly&&*name)label(dc,name,237,y,145,68);
         int x=741-n*width;
         roundBox(dc,x-3,y+18,n*width+6,32,16,0xe4e4e9);
         bool live=segStart(gesture.id)==id;
@@ -338,14 +337,17 @@ void drawPrefs(HDC dc){
     }else if(page==1){
         title(L"选区",88);group(119,2);
         WCHAR desc[232];
-        StringCchPrintfW(desc,232,L"单击确认，拖动框选%s%s",Keys::items[Keys::Snap].value?L"。切换范围  ":L"",
-            Keys::items[Keys::Snap].value?Keys::Label(Keys::Snap).text:L"");
-        row(119,L"自动吸附窗口和控件",desc);toggle(23,119);
-        row(187,L"调暗选区外的画面",L"开始截图时调暗全屏，移动鼠标预览选区");toggle(24,187);
-        title(L"文字",287);group(318,1);
+        row(119,L"调暗选区外的画面",L"开始截图时调暗全屏，自动预选窗口或控件");toggle(24,119);
+        row(187,L"直接选择文字",L"识别完成后，拖选文字即可复制");toggle(25,187);
+        title(L"选区操作",287);
+        label(dc,L"滚轮向上选上一层，向下选内部控件。单击确认，拖动框选。",224,319,538,23,13,mutedInk);
+        if(Keys::items[Keys::Snap].value){
+            StringCchPrintfW(desc,232,L"%s  切换窗口和控件",Keys::Label(Keys::Snap).text);
+            label(dc,desc,224,346,538,23,13,mutedInk);
+        }
         StringCchPrintfW(desc,232,L"复制所选  %s      复制全部  %s",Keys::Label(Keys::Copy).text,Keys::Label(Keys::Text).text);
-        row(318,L"直接选择文字",desc);toggle(25,318);
-        note(L"文字仅在本机识别。添加遮盖后，已识别的文字会被清除。",400);
+        label(dc,desc,224,373,538,23,13,mutedInk);
+        note(L"文字仅在本机识别。添加遮盖后，已识别的文字会被清除。",410);
     }else if(page==2){
         title(L"笔画和文字",88);group(119,5);
         auto adjust=[&](int id,int y,LPCWSTR name,int v){
@@ -512,7 +514,6 @@ void useSetting(int action){
         if(brushTrack(action))brushValue(action)=brushReading(action,gesture.at);
         if(action==21)glass=!glass;
         if(action==22)chooseFolder();
-        if(action==23)snap=!snap;
         if(action==24)softDim=!softDim;
         if(action==25){automaticText=!automaticText;Pins::refreshText();}
         if(action==26)ask=!ask;
@@ -657,6 +658,7 @@ int settingsSample(){
     using namespace Pref;testing=true;hot=true;
     GetModuleFileNameW(nullptr,root,kMax);wcsrchr(root,L'\\')[1]=0;
     StringCchCopyW(folder,kMax,L"图片\\fdSnap");resources(true);
+    for(auto item:glyph)if(!item||!item->GetWidth()||!item->GetHeight())return 424;
     for(int i=0;i<7;i++){
         page=i;SaveTask result{};
         if(!result.pixels.create(px(W),px(H)))return 60;

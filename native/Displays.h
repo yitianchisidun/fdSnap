@@ -3,7 +3,33 @@ struct Display { RECT area; int dpi; };
 Display displays[64]{};
 int displayCount=0,borderDpi=96,fullMode=0,wheelDelta=0;
 POINT pointerPx{};
-bool windowsOnly=false,manualDrag=false;
+bool windowsOnly=false,explicitScope=false,manualDrag=false;
+constexpr UINT_PTR previewTimer=13;
+// Root first. Give the wheel a stable path rather than probing a new target
+// at every notch. A control can have many host HWNDs with the same bounds.
+struct SnapPath{
+    RECT level[22]{};
+    POINT anchor{};
+    int count=0,at=0,delta=0;
+    bool frozen=false;
+    void add(RECT r){
+        if(count>=int(ARRAYSIZE(level))||IsRectEmpty(&r))return;
+        if(count){
+            RECT last=level[count-1];
+            if(wid(last)-wid(r)<=4&&hgt(last)-hgt(r)<=4)return;
+        }
+        level[count++]=r;
+    }
+    bool retains(POINT p)const{
+        int margin=MulDiv(6,borderDpi,96);
+        return count&&abs(anchor.x-p.x)<=margin&&abs(anchor.y-p.y)<=margin&&PtInRect(level+at,p);
+    }
+} pathUnderMouse;
+bool bypassPressed=false,shortcutHeld=false,waitingPreview=false;
+void resetPreview(){
+    pathUnderMouse={};bypassPressed=shortcutHeld=waitingPreview=false;
+    if(screen)KillTimer(screen,previewTimer);
+}
 HWND owners[512]{};
 using DpiReader=HRESULT(WINAPI*)(HMONITOR,int,UINT*,UINT*);
 BOOL CALLBACK collectDisplay(HMONITOR monitor,HDC,LPRECT area,LPARAM param){
@@ -33,7 +59,7 @@ Display displayFor(POINT p,RECT selection={}){
     return best;
 }
 void beginSelection(POINT p){
-    pointerPx=p;selected=manualDrag=windowsOnly=false;fullMode=wheelDelta=0;
+    resetPreview();pointerPx=p;selected=manualDrag=false;explicitScope=windowsOnly=false;fullMode=wheelDelta=0;
     region={};borderDpi=displayFor(p).dpi;imageEdit={};
 }
 // For controls painted into a single HWND, accept a flat, enclosed rectangle
@@ -79,7 +105,8 @@ RECT visualElement(POINT p,RECT outer){
     }
     return outer;
 }
-RECT elementAt(HWND root,POINT p,RECT rootArea){
+RECT elementAt(HWND root,POINT p,RECT rootArea,SnapPath* path=nullptr){
+    if(path)path->add(rootArea);
     // Descend only through the original window. The overlay owns WindowFromPoint.
     for(int depth=0;root&&depth<16;depth++){
         POINT client={originX+p.x,originY+p.y};
@@ -91,13 +118,35 @@ RECT elementAt(HWND root,POINT p,RECT rootArea){
         OffsetRect(&r,-originX,-originY);
         if(!IntersectRect(&hit,&r,&rootArea)||!PtInRect(&hit,p)||wid(hit)<8||hgt(hit)<8)break;
         rootArea=hit;root=child;
+        if(path)path->add(rootArea);
     }
-    return visualElement(p,rootArea);
+    // The point probe can land directly on a painted button. Inspect its
+    // padding for an enclosing card, keeping only strictly nested boxes.
+    RECT inner=visualElement(p,rootArea);
+    if(!path||EqualRect(&inner,&rootArea))return inner;
+    RECT chain[4]={inner};int count=1;
+    while(count<4){
+        RECT a=chain[count-1];
+        POINT outside[]={{a.left-5,p.y},{a.right+4,p.y},{p.x,a.top-5},{p.x,a.bottom+4}};
+        RECT parent=rootArea;
+        for(auto q:outside){
+            if(!PtInRect(&rootArea,q))continue;
+            RECT r=visualElement(q,rootArea);
+            if(r.left<=a.left&&r.top<=a.top&&r.right>=a.right&&r.bottom>=a.bottom&&
+               (wid(r)>wid(a)+4||hgt(r)>hgt(a)+4)&&!EqualRect(&r,&rootArea)){
+                parent=r;break;
+            }
+        }
+        if(EqualRect(&parent,&rootArea))break;
+        chain[count++]=parent;
+    }
+    while(count)path->add(chain[--count]);
+    return inner;
 }
 void freeText();
 void selectAllCandidate(){
     if(changed||dragKind||saving||editor)return;
-    hidePanel();freeText();selected=false;tool=Move;hover=-1;imageEdit={};
+    resetPreview();hidePanel();freeText();selected=false;tool=Move;hover=-1;imageEdit={};
     auto display=displayFor(pointerPx);borderDpi=display.dpi;
     fullMode=fullMode==1&&displayCount>1?2:1;
     region=fullMode==2?frame.bounds():display.area;

@@ -130,6 +130,17 @@ int featureChecks(){
     if(!pin||pin->image.w!=hgt(region)||pin->image.h!=wid(region)||pin->text||pin->image.pixels[0])return 144;
     int k=(200-region.left)*pin->image.w+(region.bottom-1-115);
     if(pin->image.pixels[k]!=0xff24262a)return 145;
+    if(Pins::dockAxis(-1915,300,-1920,0,10)!=-1910||Pins::dockAxis(-308,300,-1920,0,10)!=-310||
+       Pins::dockAxis(-730,300,-1920,0,10)!=-730)return 453;
+    RECT initial{};GetWindowRect(w,&initial);
+    POINT at{initial.left+wid(initial)/3,initial.top+hgt(initial)/3};
+    auto spin=[&](int delta){SendMessageW(w,WM_MOUSEWHEEL,MAKEWPARAM(0,delta),MAKELPARAM(at.x,at.y));};
+    double beforeZoom=pin->zoom;
+    spin(30);if(pin->zoom<=beforeZoom||pin->zoom>=beforeZoom*1.12)return 454;
+    spin(-30);
+    for(int cycle=0;cycle<12;cycle++){spin(120);spin(-120);}
+    RECT after{};GetWindowRect(w,&after);
+    if(!EqualRect(&initial,&after)||fabs(pin->zoom-beforeZoom)>.0001||pin->image.pixels[k]!=0xff24262a)return 455;
     double oldZoom=pin->zoom;
     SendMessageW(w,WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),MAKELPARAM(170,175));
     if(pin->zoom<=oldZoom)return 146;

@@ -31,9 +31,31 @@ int editorChecks(bool interactive=false,bool demo=false){
         wc.lpfnWndProc=prefProc;wc.lpszClassName=L"fdPrefs";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
         if(!RegisterClassW(&wc))return 344;
         StringCchCopyW(folder,kMax,L"图片\\fdSnap");
+        auto preview=[](){
+            snap=true;hidePanel();freeText();tool=Move;
+            numTargets=1;targets[0]={18,16,846,556};owners[0]=nullptr;
+            SetDCBrushColor(frame.dc,RGB(203,215,230));
+            FillRect(frame.dc,&targets[0],(HBRUSH)GetStockObject(DC_BRUSH));
+            RECT card{112,86,776,436},button{216,173,494,255};
+            SetDCBrushColor(frame.dc,RGB(250,250,252));FillRect(frame.dc,&card,(HBRUSH)GetStockObject(DC_BRUSH));
+            SetDCBrushColor(frame.dc,RGB(208,226,247));FillRect(frame.dc,&button,(HBRUSH)GetStockObject(DC_BRUSH));
+            typeLayer.add({55,30,600,71},L"窗口",21,0x21374e,true);
+            typeLayer.add({144,112,503,149},L"文件列表",19,0x414652);
+            typeLayer.add({243,189,443,229},L"选择文件",19,0x263b5d);
+            typeLayer.flush(frame.dc,frame.bounds());GdiFlush();
+            POINT origin{};ClientToScreen(screen,&origin);originX=origin.x;originY=origin.y;
+            POINT pos{};GetCursorPos(&pos);ScreenToClient(screen,&pos);
+            beginSelection(pos);waitingPreview=true;SetTimer(screen,previewTimer,85,nullptr);
+            InvalidateRect(screen,nullptr,FALSE);
+        };
         ShowWindow(screen,SW_SHOWNORMAL);SetForegroundWindow(screen);SetFocus(screen);
         MSG msg{};
         while((IsWindowVisible(screen)||IsWindowVisible(prefs)||Pins::count)&&GetMessageW(&msg,nullptr,0,0)>0){
+            if(msg.hwnd==screen&&msg.message==WM_KEYDOWN&&msg.wParam==VK_F6&&!editor){
+                POINT at{248,124};ClientToScreen(screen,&at);HMENU m=trayMenu();
+                Popup::show(m,TPM_RIGHTBUTTON|TPM_RETURNCMD,at.x,at.y,screen);DestroyMenu(m);continue;
+            }
+            if(msg.hwnd==screen&&msg.message==WM_KEYDOWN&&msg.wParam==VK_F7&&!editor){preview();continue;}
             if(msg.message==WM_KEYDOWN&&msg.wParam==VK_F8&&!editor){
                 ShowWindow(screen,SW_HIDE);showSettings();ShowWindow(screen,SW_SHOWNOACTIVATE);continue;
             }

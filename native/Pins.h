@@ -3,6 +3,12 @@
 namespace Pins {
 constexpr wchar_t name[]=L"fdSnap.Pin";
 long long pixels=0;
+int dockAxis(int at,int extent,int start,int end,int gap){
+    if(extent+2*gap>end-start)return at;
+    if(abs(at-start-gap)<=gap*2)return start+gap;
+    if(abs(at+extent-end+gap)<=gap*2)return end-gap-extent;
+    return at;
+}
 struct Pin {
     HWND window{};
     Surface image,undo;
@@ -45,7 +51,38 @@ struct Pin {
         InvalidateRect(window,nullptr,FALSE);
         if(!mode&&automaticText&&!testing)SetTimer(window,6,300,nullptr);
     }
-    int opacity=255,delta=0,radius=0;
+    int opacity=255,delta=0,radius=0,rounding=0;
+    bool hover=false,dragged=false;
+    POINT wheelAnchor{};
+    double sourceX=0,sourceY=0;
+    bool anchored=false;
+    int dpi()const{
+        auto read=(UINT(WINAPI*)(HWND))GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetDpiForWindow");
+        return read?limit(read(window),96,384):96;
+    }
+    void corners(int w,int h){
+        // Display geometry is independent of image pixels and export radius.
+        int side=lo(w,h);
+        rounding=radius?lo(side/2,int(radius*zoom+.5)):lo(side/16,MulDiv(7,dpi(),96));
+        int d=2*rounding;
+        if(d>1){
+            HRGN shape=CreateRoundRectRgn(0,0,w+1,h+1,d,d);
+            if(shape&&!SetWindowRgn(window,shape,FALSE))DeleteObject(shape);
+        }else SetWindowRgn(window,nullptr,FALSE);
+    }
+    void moveTo(POINT pt){
+        RECT r;GetWindowRect(window,&r);
+        int x=pt.x-grab.x,y=pt.y-grab.y;
+        if(!dragged&&abs(x-r.left)<3&&abs(y-r.top)<3)return;
+        dragged=true;anchored=false;
+        MONITORINFO m{sizeof m};
+        if(GetMonitorInfoW(MonitorFromPoint(pt,MONITOR_DEFAULTTONEAREST),&m)){
+            int gap=MulDiv(10,dpi(),96);
+            x=dockAxis(x,wid(r),m.rcWork.left,m.rcWork.right,gap);
+            y=dockAxis(y,hgt(r),m.rcWork.top,m.rcWork.bottom,gap);
+        }
+        if(x!=r.left||y!=r.top)SetWindowPos(window,nullptr,x,y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+    }
     int readId=0;
     double zoom=1,savedZoom=0;
     void forget(){
@@ -81,17 +118,19 @@ struct Pin {
     void resize(POINT anchor,double ratio,bool absolute=false){
         RECT r;GetWindowRect(window,&r);
         double next=absolute?ratio:zoom*ratio;
-        next=fmax(1./hi(image.w,image.h),fmin(next,fmin(16.,16000./hi(image.w,image.h))));
+        next=fmax(fmin(1.,48./hi(image.w,image.h)),fmin(next,fmin(16.,16000./hi(image.w,image.h))));
         int w=hi(4,int(image.w*next+.5)),h=hi(4,int(image.h*next+.5));
-        int x=anchor.x-int((anchor.x-r.left)*next/zoom);
-        int y=anchor.y-int((anchor.y-r.top)*next/zoom);
-        zoom=next;
-        SetWindowPos(window,nullptr,x,y,w,h,SWP_NOZORDER|SWP_NOACTIVATE);
-        int d=lo(lo(w,h),int(2*radius*zoom+.5));
-        if(d>1){
-            HRGN shape=CreateRoundRectRgn(0,0,w+1,h+1,d,d);
-            if(shape&&!SetWindowRgn(window,shape,FALSE))DeleteObject(shape);
-        }else SetWindowRgn(window,nullptr,FALSE);
+        // Keep the same image sample under the pointer, including when
+        // zoom steps reverse. Integer rounding must not accumulate.
+        if(absolute||!anchored||anchor.x!=wheelAnchor.x||anchor.y!=wheelAnchor.y||
+           abs(anchor.x-int(round(sourceX*zoom))-r.left)>1||abs(anchor.y-int(round(sourceY*zoom))-r.top)>1){
+            wheelAnchor=anchor;sourceX=(anchor.x-r.left)/zoom;sourceY=(anchor.y-r.top)/zoom;
+        }
+        anchored=!absolute;
+        int x=anchor.x-int(round(sourceX*next)),y=anchor.y-int(round(sourceY*next));
+        double prior=zoom;zoom=next;
+        if(!SetWindowPos(window,nullptr,x,y,w,h,SWP_NOZORDER|SWP_NOACTIVATE)){zoom=prior;anchored=false;return;}
+        corners(w,h);
         InvalidateRect(window,nullptr,FALSE);
     }
     void copy(){
@@ -125,8 +164,16 @@ struct Pin {
                 g.FillRectangle(&wash,REAL(r.left*zoom),REAL(r.top*zoom),REAL(wid(r)*zoom),REAL(hgt(r)*zoom));
             }
         }
-        Pen edge(Color(53,83,90,105),1.f);
-        g.DrawRectangle(&edge,0,0,wid(a)-1,hgt(a)-1);
+        int alpha=moving?105:hover?78:45;
+        Pen edge(Color(alpha,63,75,93),1.f);
+        int d=rounding*2,w=wid(a)-1,h=hgt(a)-1;
+        if(d>=2&&d<w&&d<h){
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            GraphicsPath line;
+            line.AddArc(0,0,d,d,180,90);line.AddArc(w-d,0,d,d,270,90);
+            line.AddArc(w-d,h-d,d,d,0,90);line.AddArc(0,h-d,d,d,90,90);line.CloseFigure();
+            g.DrawPath(&edge,&line);
+        }else g.DrawRectangle(&edge,0,0,w,h);
     }
 };
 HWND windows[32]{};
@@ -215,13 +262,21 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
         if(pin->mode&&!Keys::down(Keys::PinCarry,k)){
             if(pin->beginLine(p)){SetCapture(w);pin->extend(p);}return 0;
         }
-        pin->grab=p;SetCapture(w);
+        pin->grab=p;pin->dragged=false;SetCapture(w);
         pin->end=Keys::down(Keys::PinCarry,k)?-1:pin->find(p,false);
         if(pin->start<0||pin->end<0||!Keys::down(Keys::PinExtend,k))pin->start=pin->end;
         pin->selecting=pin->start>=0;pin->moving=!pin->selecting;InvalidateRect(w,nullptr,FALSE);return 0;
+    case WM_DPICHANGED:{
+        RECT b;GetClientRect(w,&b);pin->corners(wid(b),hgt(b));InvalidateRect(w,nullptr,FALSE);return 0;
+    }
+    case WM_MOUSELEAVE:pin->hover=false;InvalidateRect(w,nullptr,FALSE);return 0;
     case WM_MOUSEMOVE:
+        if(!pin->hover){
+            TRACKMOUSEEVENT watch{sizeof watch,TME_LEAVE,w,0};
+            if(TrackMouseEvent(&watch)){pin->hover=true;InvalidateRect(w,nullptr,FALSE);}
+        }
         if(pin->drawing)pin->extend(p);
-        else if(pin->moving){ClientToScreen(w,&p);SetWindowPos(w,nullptr,p.x-pin->grab.x,p.y-pin->grab.y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);}
+        else if(pin->moving){ClientToScreen(w,&p);pin->moveTo(p);}
         else if(pin->selecting){pin->end=pin->find(p,true);InvalidateRect(w,nullptr,FALSE);}
         else SetCursor(LoadCursorW(nullptr,pin->mode?IDC_CROSS:pin->find(p,false)>=0?IDC_IBEAM:IDC_SIZEALL));
         return 0;
@@ -230,14 +285,21 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
         if(pin->selecting){pin->end=pin->find(p,true);InvalidateRect(w,nullptr,FALSE);}
         if(GetCapture()==w)ReleaseCapture();
         pin->moving=pin->selecting=false;return 0;
-    case WM_CAPTURECHANGED:pin->drawing=pin->moving=pin->selecting=false;return 0;
+    case WM_CAPTURECHANGED:
+        if(pin->moving)InvalidateRect(w,nullptr,FALSE);
+        pin->drawing=pin->moving=pin->selecting=false;return 0;
     case WM_MOUSEWHEEL:{
-        pin->delta+=GET_WHEEL_DELTA_WPARAM(k);int steps=pin->delta/WHEEL_DELTA;pin->delta%=WHEEL_DELTA;
-        if(!steps)return 0;
+        if(pin->drawing||pin->moving||pin->selecting)return 0;
+        int ticks=GET_WHEEL_DELTA_WPARAM(k);if(!ticks)return 0;
         if(Keys::down(Keys::Opacity,k)){
+            pin->delta+=ticks;int steps=pin->delta/WHEEL_DELTA;pin->delta%=WHEEL_DELTA;
+            if(!steps)return 0;
             pin->opacity=limit(pin->opacity+steps*14,46,255);
             SetLayeredWindowAttributes(w,0,BYTE(pin->opacity),LWA_ALPHA);
-        }else pin->resize(p,pow(Keys::down(Keys::FineZoom,k)?1.02:1.12,steps));
+        }else{
+            pin->delta=0;
+            pin->resize(p,pow(Keys::down(Keys::FineZoom,k)?1.02:1.12,double(ticks)/WHEEL_DELTA));
+        }
         return 0;
     }
     case WM_MBUTTONUP:pin->savedZoom=0;ClientToScreen(w,&p);pin->resize(p,1,true);pin->opacity=255;SetLayeredWindowAttributes(w,0,255,LWA_ALPHA);return 0;
@@ -310,7 +372,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
 }
 bool create(Surface& image,POINT pos,int radius=0,bool transferText=false){
     if(count>=32||!image.dc||pixels+image.w*image.h>64000000)return false;
-    WNDCLASSW cls{};cls.style=CS_DBLCLKS;cls.lpfnWndProc=proc;cls.hInstance=instance;cls.lpszClassName=name;
+    WNDCLASSW cls{};cls.style=CS_DBLCLKS|CS_DROPSHADOW;cls.lpfnWndProc=proc;cls.hInstance=instance;cls.lpszClassName=name;
     if(!RegisterClassW(&cls)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return false;
     auto p=new Pin{};
     DWORD styleFlags=WS_EX_TOOLWINDOW;

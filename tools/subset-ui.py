@@ -1,6 +1,8 @@
 """Rebuild the application-local text faces. Pass the upstream variable TTF."""
 from hashlib import sha256
 from pathlib import Path
+from io import BytesIO
+from tempfile import NamedTemporaryFile
 import sys
 
 from fontTools import subset
@@ -38,5 +40,15 @@ for weight, style in [(400, "Regular"), (600, "SemiBold")]:
         face["name"].removeNames(nameID=idx)
         face["name"].setName(value, idx, 3, 1, 0x409)
     path = root / "assets" / ("fdSans.ttf" if weight == 400 else "fdSans-SemiBold.ttf")
-    face.save(path)
-    print(path.name, len(face.getBestCmap()), sha256(path.read_bytes()).hexdigest())
+    buffer = BytesIO()
+    face.save(buffer)
+    data = buffer.getvalue()
+    if not path.exists() or path.read_bytes() != data:
+        with NamedTemporaryFile(dir=path.parent, delete=False) as staged:
+            temp = Path(staged.name)
+            staged.write(data)
+        try:
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+    print(path.name, len(face.getBestCmap()), sha256(data).hexdigest())

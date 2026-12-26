@@ -57,6 +57,27 @@ if($Video){
         Write-Output "PASS H.264 $($stream.width)x$($stream.height) $($stream.r_frame_rate) fps, $($pts.Count) frames, timestamps and decode"
     }
 }
+# Check distribution by copying just the EXE. Compare full rendered frames,
+# so a missing glyph cannot pass merely because drawing returned success.
+$single=New-Item -ItemType Directory -Path (Join-Path $out 'standalone')
+$exe=Join-Path $single.FullName 'fdSnap-standalone.exe'
+Copy-Item -LiteralPath "$root\fdSnap.exe" -Destination $exe
+Invoke-SnapCheck '--selection-test' $single.FullName
+Invoke-SnapCheck '--settings-sample' $single.FullName
+Invoke-SnapCheck '--check-text' $PSScriptRoot
+foreach($frame in 'selection','snap-window','snap-panel','snap-element','settings-0','settings-1'){
+    $file="fdSnap-$frame.png"
+    if((Get-FileHash -LiteralPath "$out\$file").Hash -ne (Get-FileHash -LiteralPath "$single\$file").Hash){
+        throw "Standalone rendering differs for $file"
+    }
+}
+if($Video){
+    Invoke-SnapCheck '--test-720' $single.FullName
+    & $decode -v error -xerror -i "$single\synthetic-1.mp4" -f null -
+    if($LASTEXITCODE){throw 'Standalone video decode'}
+}
+$exe=Join-Path $root 'fdSnap.exe'
+Write-Output "PASS standalone EXE, matching toolbar, snap and preferences frames"
 Write-Output "Synthetic samples in $out"
 if($Benchmark){
     $png=@(1..20 | ForEach-Object {Invoke-SnapCheck '--bench-png' $out}) | Sort-Object

@@ -1,8 +1,8 @@
-# fdSnap 0.3.2 · Windows x64 预览版
+# fdSnap 0.3.4 · Windows x64 预览版
 
 fdSnap 是一款面向 Windows 10 和 11 的本地截屏与区域录屏工具。按 `Alt+A` 即可框选或吸附窗口，直接选字复制、书写标注、遮盖敏感内容，也可以把截图钉在屏幕上，滚动拼成长图，或将选区录成 MP4 和 GIF。
 
-这里介绍 0.3.2 源码预览版。[已发布的 0.2.4 安装包与校验值](https://github.com/yitianchisidun/fdSnap/releases/tag/v0.2.4) 不包含本轮新增功能。
+这里介绍 0.3.4 源码预览版。[已发布的 0.2.4 安装包与校验值](https://github.com/yitianchisidun/fdSnap/releases/tag/v0.2.4) 不包含本轮新增功能。
 
 当前为预览版。EXE 暂无 Windows Authenticode 签名，离线更新包由客户端验证发布签名。早期 Windows 10 和多屏混合 DPI 尚未完成实机验证。
 
@@ -12,12 +12,14 @@ fdSnap 是一款面向 Windows 10 和 11 的本地截屏与区域录屏工具。
 
 ## 试用
 
-已安装 0.2.4、0.3.0 或 0.3.1 时，可在「设置 → 版本与更新」中选择 fdSnap-0.3.2-x64.fdsnap。也可以直接运行 fdSnap-0.3.2-setup-x64.exe。全新安装默认创建桌面快捷方式，登录启动默认关闭。升级会识别原目录和快捷方式。首次从 MSI 迁移时按提示确认，勿手动删除程序文件。请先保存截图、停止录制。设置窗口顶部空白区可拖动，关闭后驻留托盘，彻底退出使用“退出程序”。卸载请使用 Windows 的“已安装的应用”。
+单独转发 `fdSnap-0.3.4-standalone-x64.exe` 即可使用截图和贴图。工具图标直接从程序读取。缺少配套文件时，字体、文字识别和录屏模块会在首次使用时写入当前用户本地缓存。公式扩展仍需另配。如果旧版正在托盘运行，先正常退出，避免重复启动时打开旧窗口。
 
-![设置页](design/fdSnap/v0.3.2/fdSnap-settings-0.png)
+已安装 0.2.4、0.3.0、0.3.1、0.3.2 或 0.3.3 时，可在「设置 → 版本与更新」中选择 fdSnap-0.3.4-x64.fdsnap。也可以直接运行 fdSnap-0.3.4-setup-x64.exe。全新安装默认创建桌面快捷方式，登录启动默认关闭。升级会识别原目录和快捷方式。首次从 MSI 迁移时按提示确认，勿手动删除程序文件。请先保存截图、停止录制。设置窗口顶部空白区可拖动，关闭后驻留托盘，彻底退出使用“退出程序”。卸载请使用 Windows 的“已安装的应用”。
 
-- [本次更新与实测](docs/预览版0.3.2.md) · [截图设置](design/fdSnap/v0.3.2/fdSnap-settings-1.png) · [标注](design/fdSnap/v0.3.2/fdSnap-settings-2.png) · [录屏](design/fdSnap/v0.3.2/fdSnap-settings-3.png) · [保存](design/fdSnap/v0.3.2/fdSnap-settings-4.png) · [快捷键](design/fdSnap/v0.3.2/fdSnap-settings-5.png)
-- [版本与更新](design/fdSnap/v0.3.2/fdSnap-settings-6.png) 支持选择发布方签名的 .fdsnap 包，仅接受更高版本。也可直接运行新版 EXE。尚未配置在线更新源。
+![设置页](design/fdSnap/v0.3.4/fdSnap-settings-0.png)
+
+- [本次更新与实测](docs/预览版0.3.4.md) · [截图设置](design/fdSnap/v0.3.4/fdSnap-settings-1.png) · [标注](design/fdSnap/v0.3.2/fdSnap-settings-2.png) · [录屏](design/fdSnap/v0.3.2/fdSnap-settings-3.png) · [保存](design/fdSnap/v0.3.2/fdSnap-settings-4.png) · [快捷键](design/fdSnap/v0.3.2/fdSnap-settings-5.png)
+- [版本与更新](design/fdSnap/v0.3.4/fdSnap-settings-6.png) 支持选择发布方签名的 .fdsnap 包，仅接受更高版本。也可直接运行新版 EXE。尚未配置在线更新源。
 - 按住开关横向拖动，松手确认。左右拖动调整录屏帧率和清晰度。按住左栏沿分类上下拖动，松手切页。Esc 取消本次拖动。方向键 ↑ ↓ 可直接切页。
 - 设置即时生效。默认关闭玻璃，开启选区外围调暗和直接选字。通用页的液态玻璃开关同步控制设置、截图工具栏、二级菜单、调色盘、长截图控制条、应用右键菜单和[确认窗口](design/fdSnap/v0.3.2/fdSnap-confirm.png)。识别自动选择本机可用引擎，不再需要配置语言代码。
 
@@ -29,7 +31,7 @@ fdSnap 是一款面向 Windows 10 和 11 的本地截屏与区域录屏工具。
 
 | 需要做什么 | 操作 |
 |---|---|
-| 截图 | Alt+A 或单击托盘图标。进入时全屏调暗。移动预选控件或窗口，Tab 切换为仅窗口，再按恢复。单击确认，拖动自由框选，Alt 可绕开吸附 |
+| 截图 | Alt+A 或单击托盘图标。先调暗全屏，自动预选窗口或控件。滚轮向上扩大一级、向下缩小一级，Tab 切换整窗和控件。单击确认，拖动自由框选，按住 Alt 临时绕开吸附 |
 | 全屏和扩展屏 | Ctrl+A 预选鼠标所在屏，再按预选全部屏幕。单击确认，也可直接拖动重新框选 |
 | 调整选区 | 标注前按 V，拖四角或边缘、在框内滚轮缩放。拖动空白处移动，按空格可避开文字 |
 | 图片调整 | 按 I 设置圆角、左转或右转 90°、水平或垂直翻转。支持重置。透明圆角推荐保存为 PNG |
@@ -40,7 +42,7 @@ fdSnap 是一款面向 Windows 10 和 11 的本地截屏与区域录屏工具。
 | [截图取色](design/fdSnap/v0.3.2/fdSnap-eyedropper.png) | 截图时按 C，或点色盘里的「从截图取色」。方向键逐像素微调，单击或 Enter 回填色盘，Esc 返回。直接按 Ctrl+C 复制 HEX，Shift+C 复制 RGB，Ctrl+P 复制坐标。确认选区后以选区左上角为原点，之前用屏幕坐标。输入文字时使用色环，字母键保留给输入法 |
 | [图形与重点](design/fdSnap/v0.3.2/fdSnap-shapes.png) | G 打开图形，选择矩形、椭圆、箭头、直线、序号、三角形、菱形、荧光、聚光或放大。按住 Shift 可约束部分形状 |
 | 长截图 | 框住单屏内的滚动区，按 L。第一次滚动前点方向或按 Tab 切换下、右、上、左。手动滚动或按 A 自动滚动，空格暂停或继续，Ctrl+Z 撤回最后一段。可复制、保存或贴图 |
-| 贴图 | 选区 Ctrl+T 置顶，也可从托盘贴出剪贴板的图片、短文字或 #RRGGBB。拖动移动，滚轮缩放，Alt 精调，Ctrl 调透明度。中键重置，R 收起，P 穿透，托盘可以找回 |
+| 贴图 | 选区 Ctrl+T 置顶，也可从托盘贴出剪贴板的图片、短文字或 #RRGGBB。拖动移位，靠近工作区边缘轻吸附。滚轮以鼠标为中心缩放，Alt 精调，Ctrl 调透明度。中键重置，R 收起，P 穿透，托盘可以找回 |
 | 编辑贴图 | 拖选文字后按 Ctrl+C。B 画线，M 实色遮盖，K 调整当前工具颜色，Esc 结束工具，Ctrl+Z 和 Ctrl+Y 撤销或重做最后一笔。E 旋转，Shift+E 反向，H / V 翻转。Ctrl+S 保存，双击关闭 |
 | 涂抹 | 按 M。选中工具可展开、收起参数。右击或 Shift+F10 打开操作菜单。敏感信息请用[不透明实色](design/fdSnap/v0.3.2/fdSnap-mask-color.png)覆盖完整，检查四周。像素化和模糊用于视觉效果，点这两种模式的色环并确认颜色会切换到实色遮盖 |
 | 保存 | Ctrl+S 默认每次询问。设置里可选目录，关闭询问后保存到该目录，默认是“图片”下的 fdSnap。失败时保留选区 |

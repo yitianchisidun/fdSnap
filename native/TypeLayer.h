@@ -21,14 +21,11 @@ struct TypeLayer {
         IDWriteFontSetBuilder* builder=nullptr;
         IDWriteFontSet* set=nullptr;
         bool ok=SUCCEEDED(api->CreateFontSetBuilder(&builder));
-        WCHAR path[kMax]{};
-        DWORD n=GetModuleFileNameW(nullptr,path,kMax);
-        auto leaf=n&&n<kMax?wcsrchr(path,L'\\'):nullptr;
-        const WCHAR* files[]={L"\\assets\\fdSans.ttf",L"\\assets\\fdSans-SemiBold.ttf"};
-        for(auto name:files){
-            if(!ok||!leaf||FAILED(StringCchCopyW(leaf,kMax-(leaf-path),name))){ok=false;break;}
+        for(int id=Bundle::Regular;id<=Bundle::SemiBold;id++){
+            Bundle::File face;
+            if(!ok||!face.open(id)){ok=false;break;}
             IDWriteFontFaceReference* ref=nullptr;
-            ok=SUCCEEDED(api->CreateFontFaceReference(path,nullptr,0,DWRITE_FONT_SIMULATIONS_NONE,&ref))
+            ok=SUCCEEDED(api->CreateFontFaceReference(face.path,nullptr,0,DWRITE_FONT_SIMULATIONS_NONE,&ref))
                 && SUCCEEDED(builder->AddFontFaceReference(ref));
             if(ref)ref->Release();
         }

@@ -9,8 +9,9 @@ HICON recIcon=nullptr,normalIcon=nullptr;
 HANDLE encoder=nullptr;
 bool loadVideo(){
     if(recordProc)return true;
-    WCHAR dll[kMax];filePath(dll,L"fdSnap.Video.dll");
-    videoLib=LoadLibraryExW(dll,nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32|LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR);
+    Bundle::File dll;
+    if(!dll.open(Bundle::Video))return false;
+    videoLib=LoadLibraryExW(dll.path,nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32|LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR);
     if(videoLib)recordProc=(RecordProc)GetProcAddress(videoLib,"RecordVideo");
     if(!recordProc&&videoLib){FreeLibrary(videoLib);videoLib=nullptr;}
     return recordProc!=nullptr;
@@ -53,7 +54,7 @@ void startMovie(){
     if(!monitor||!GetMonitorInfoW(monitor,&mi)||!IntersectRect(&clipped,&area,&mi.rcMonitor)||!EqualRect(&clipped,&area)||w<32||h<32){
         say(screen,L"请在单个显示器内选取区域，输出宽高均须至少 32 像素。");return;
     }
-    if(!loadVideo()){say(screen,L"无法加载录屏模块。请检查 fdSnap.Video.dll 和系统媒体组件。");return;}
+    if(!loadVideo()){say(screen,L"无法加载录屏模块。请检查本地缓存目录权限和系统媒体组件。");return;}
     movie={};movie.area=area;movie.fps=fpsList[rate];movie.quality=quality;movie.replace=ask;movie.gif=gifMode;
     if(movie.gif)movie.fps=lo(movie.fps,30);
     SYSTEMTIME t;GetLocalTime(&t);WCHAR filename[90];

@@ -15,4 +15,6 @@ $setup="$dir\fdSnap-$version-setup-x64.exe"
 $p=Start-Process -FilePath "$root\fdSnap.exe" -ArgumentList '--update-test' -WindowStyle Hidden -WorkingDirectory $dir -PassThru -Wait
 if($p.ExitCode){throw "Update verification failed ($($p.ExitCode))"}
 Move-Item -LiteralPath "$dir\update-test.fdsnap" -Destination "$dir\fdSnap-$version-x64.fdsnap" -Force
-Get-FileHash -LiteralPath $setup,"$dir\fdSnap-$version-x64.fdsnap" | Select-Object -ExpandProperty Hash
+$standalone="$dir\fdSnap-$version-standalone-x64.exe"
+Copy-Item -LiteralPath "$root\fdSnap.exe" -Destination $standalone -Force
+Get-FileHash -LiteralPath $setup,"$dir\fdSnap-$version-x64.fdsnap",$standalone | Select-Object -ExpandProperty Hash

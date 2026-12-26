@@ -29,7 +29,7 @@ constexpr int kStart=501,kSetup=502,kExit=503,kChoose=504,kAuto=505,kAsk=506,kSn
 constexpr int kMax=1024;
 HINSTANCE instance;HWND host,screen,prefs,editor;
 HFONT font;NOTIFYICONDATAW tray{};UINT taskbar;bool hot=false,testing=false;
-WCHAR root[kMax],cfg[kMax],folder[kMax],startLink[kMax],fontFile[kMax];
+WCHAR root[kMax],cfg[kMax],folder[kMax],startLink[kMax];
 int rate=2,quality=1;
 bool gifMode=false;
 int markInk=0,markKind=2;
@@ -48,11 +48,11 @@ void say(HWND w,const wchar_t* s);
 void filePath(WCHAR* out,const WCHAR* part){StringCchPrintfW(out,kMax,L"%s%s",root,part);}
 bool exists(const WCHAR* p){return GetFileAttributesW(p)!=INVALID_FILE_ATTRIBUTES;}
 bool isDir(const WCHAR* p){auto a=GetFileAttributesW(p);return a!=INVALID_FILE_ATTRIBUTES&&(a&FILE_ATTRIBUTE_DIRECTORY);}
+#include "Bundle.h"
 #include "ColorMath.h"
 void paths(){
     GetModuleFileNameW(nullptr,root,kMax);
     wcsrchr(root,L'\\')[1]=0;
-    filePath(fontFile,L"assets\\fdSans.ttf");
     WCHAR p[MAX_PATH];
     SHGetFolderPathW(nullptr,CSIDL_LOCAL_APPDATA,nullptr,0,p);
     StringCchPrintfW(cfg,kMax,L"%s\\fdSnap",p);
@@ -68,7 +68,7 @@ void paths(){
     automaticText=option(L"ocr",1,0,1);softDim=option(L"shadeOutside",1,0,1);
     Keys::read(cfg);Ink::read(cfg);
     rate=option(L"rate",2,0,3);quality=option(L"quality",1,0,2);
-    snap=option(L"snap",1,0,1);glass=option(L"glassOptIn",0,0,1);ask=option(L"ask",1,0,1);
+    glass=option(L"glassOptIn",0,0,1);ask=option(L"ask",1,0,1);
     thickness=option(L"pen",4,1,16);diam=option(L"brush",48,6,160);grain=option(L"grain",16,4,48);
     style=option(L"style",0,0,4);if(style!=3&&style!=4)style=0;txtSize=option(L"size",26,12,96);
 }
@@ -78,7 +78,7 @@ bool remember(){
 #endif
     if(testing)return true;
     WCHAR tmp[kMax],buf[6144];StringCchPrintfW(tmp,kMax,L"%s.new",cfg);
-    HRESULT hr=StringCchPrintfW(buf,6144,L"\xfeff[ui]\r\nfolder=%s\r\nsnap=%d\r\nglassOptIn=%d\r\nask=%d\r\npen=%d\r\nbrush=%d\r\ngrain=%d\r\nstyle=%d\r\nsize=%d\r\nrate=%d\r\nquality=%d\r\nocr=%d\r\nshadeOutside=%d\r\nink=%d\r\ngeometry=%d\r\ngif=%d\r\n",folder,snap,glass,ask,thickness,diam,grain,style,txtSize,rate,quality,automaticText,softDim,markInk,markKind,gifMode);
+    HRESULT hr=StringCchPrintfW(buf,6144,L"\xfeff[ui]\r\nfolder=%s\r\nglassOptIn=%d\r\nask=%d\r\npen=%d\r\nbrush=%d\r\ngrain=%d\r\nstyle=%d\r\nsize=%d\r\nrate=%d\r\nquality=%d\r\nocr=%d\r\nshadeOutside=%d\r\nink=%d\r\ngeometry=%d\r\ngif=%d\r\n",folder,glass,ask,thickness,diam,grain,style,txtSize,rate,quality,automaticText,softDim,markInk,markKind,gifMode);
     if(FAILED(hr)||!Keys::write(buf,6144)||!Ink::write(buf,6144))return false;
     HANDLE h=CreateFileW(tmp,GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(h==INVALID_HANDLE_VALUE)return false;
@@ -123,15 +123,19 @@ void chooseFolder(){
 }
 enum Tool {Move,ShapeTool,PenTool,Mask,TextTool,Undo,Adjust,LongTool,Record,PinTool,Save,Copy,Cancel,Count};
 int tool=Move,hover=-1;
-Bitmap* icons[Count];WCHAR const* iconFiles[]={L"move",nullptr,L"pen",L"mask",L"type",L"undo",nullptr,nullptr,L"record",nullptr,L"save",L"copy",L"back"};
-void loadIcons(bool load){
+Bitmap* icons[Count]{};
+Bundle::Png toolbarSources[Count];
+constexpr int iconIds[]={Bundle::Move,0,Bundle::Pen,Bundle::Mask,Bundle::Type,Bundle::Undo,0,0,
+    Bundle::Record,0,Bundle::Save,Bundle::Copy,Bundle::Back};
+static_assert(ARRAYSIZE(iconIds)==Count);
+bool loadIcons(bool load){
+    bool ok=true;
     for(int i=0;i<Count;i++){
-        if(!iconFiles[i])continue;
-        if(load&&!icons[i]){
-            WCHAR path[kMax];StringCchPrintfW(path,kMax,L"%sassets\\%s.png",root,iconFiles[i]);
-            icons[i]=Bitmap::FromFile(path);
-        }else if(!load){delete icons[i];icons[i]=nullptr;}
+        if(!iconIds[i])continue;
+        if(load)ok=toolbarSources[i].load(iconIds[i],icons[i])&&ok;
+        else toolbarSources[i].clear(icons[i]);
     }
+    return ok;
 }
 struct Surface{
     HDC dc{};HBITMAP bmp{};HGDIOBJ prev{};U* pixels{};int w{},h{};
@@ -198,15 +202,16 @@ DWORD WINAPI recognize(LPVOID param){
     HANDLE inR=nullptr,inW=nullptr,outR=nullptr,outW=nullptr;
     PROCESS_INFORMATION pi{};STARTUPINFOW si{};si.cb=sizeof si;
     WCHAR exe[kMax]{},args[kMax*3]{};
+    Bundle::File reader;
     if(j->formula){
         DWORD bytes=sizeof exe;
         WCHAR script[kMax];filePath(script,L"optional\\formula\\reader.py");
         if(exists(script)&&RegGetValueW(HKEY_CURRENT_USER,L"Software\\Python\\PythonCore\\3.12\\InstallPath",L"ExecutablePath",RRF_RT_REG_SZ,nullptr,exe,&bytes)==ERROR_SUCCESS)
             StringCchPrintfW(args,kMax*3,L"\"%s\" -I -B -S \"%s\"",exe,script);
     }else{
-        filePath(exe,L"fdSnap.TextReader.exe");
+        if(reader.open(Bundle::Reader))StringCchCopyW(exe,kMax,reader.path);
     }
-    if(found&&(!j->formula||args[0])&&CreatePipe(&inR,&inW,&sa,0)&&CreatePipe(&outR,&outW,&sa,0)&&
+    if(found&&*exe&&(!j->formula||args[0])&&CreatePipe(&inR,&inW,&sa,0)&&CreatePipe(&outR,&outW,&sa,0)&&
         SetHandleInformation(inW,HANDLE_FLAG_INHERIT,0)&&SetHandleInformation(outR,HANDLE_FLAG_INHERIT,0)){
         si.dwFlags=STARTF_USESTDHANDLES;si.hStdInput=inR;si.hStdOutput=outW;si.hStdError=outW;
         HANDLE err=CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_WRITE|FILE_SHARE_READ,&sa,OPEN_EXISTING,0,nullptr);
@@ -430,11 +435,45 @@ BOOL CALLBACK enumTarget(HWND window,LPARAM){
     if(IntersectRect(&t,&b,&bounds)&&wid(t)>18&&hgt(t)>18){owners[numTargets]=window;targets[numTargets++]=t;}
     return TRUE;
 }
-RECT target(POINT p){
-    RECT empty{};
-    if(!snap||(!testing&&Keys::down(Keys::Bypass)))return empty;
-    for(int i=0;i<numTargets;i++)if(PtInRect(targets+i,p))return windowsOnly?targets[i]:elementAt(owners[i],p,targets[i]);
-    return empty;
+bool bypassSnap(){
+    if(shortcutHeld&&!Keys::down(Keys::Bypass))shortcutHeld=false;
+    return bypassPressed||(!shortcutHeld&&Keys::down(Keys::Bypass));
+}
+RECT target(POINT p,int steps=0){
+    auto& path=pathUnderMouse;
+    if(!snap||bypassSnap()){path={};return {};}
+    bool reuse=path.retains(p);
+    if(reuse&&path.frozen&&!steps)return path.level[path.at];
+    if(!reuse||!path.frozen){
+        int partial=reuse?path.delta:0;path={};path.anchor=p;path.delta=partial;
+        for(int i=0;i<numTargets;i++)if(PtInRect(targets+i,p)){
+            if(windowsOnly&&!steps)path.add(targets[i]);
+            else elementAt(owners[i],p,targets[i],&path);
+            break;
+        }
+        if(!path.count)return {};
+        path.at=windowsOnly?0:path.count-1;
+        if(!windowsOnly&&!explicitScope&&path.at){
+            // A full-height document host should not steal the surrounding
+            // window. Smaller targets inside it still win automatically.
+            RECT outer=path.level[0],inner=path.level[path.at];
+            if(int64_t(wid(inner))*hgt(inner)*2>=int64_t(wid(outer))*hgt(outer))path.at=0;
+        }
+    }
+    if(steps){
+        path.at=limit(path.at-steps,0,path.count-1);
+        path.frozen=true;
+    }
+    return path.level[path.at];
+}
+void refreshOutline(HWND w,RECT a);
+void updatePreview(HWND w,POINT p,int steps=0){
+    if(selected||fullMode||dragKind||!frame.dc)return;
+    waitingPreview=false;
+    borderDpi=displayFor(p).dpi;
+    RECT next=target(p,steps);
+    if(EqualRect(&next,&region))return;
+    refreshOutline(w,region);region=next;refreshOutline(w,region);
 }
 int buttonWidth=40,savedButtonWidth=40;
 int toolDpi=96,savedToolDpi=96,grip=24;
@@ -920,6 +959,9 @@ void present(HDC front,RECT dirty){
 }
 void refreshOutline(HWND w,RECT a){
     if(IsRectEmpty(&a))return;
+    // Include the size label, even when the region lies against a display edge.
+    RECT badge{a.left-480,a.top-80,a.right+480,a.top+80};
+    InvalidateRect(w,&badge,FALSE);
     if(softDim){InflateRect(&a,10,10);InvalidateRect(w,&a,FALSE);return;}
     RECT lines[]={{a.left-8,a.top-8,a.right+8,a.top+8},{a.left-8,a.bottom-8,a.right+8,a.bottom+8},
                   {a.left-8,a.top-8,a.left+8,a.bottom+8},{a.right-8,a.top-8,a.right+8,a.bottom+8}};
@@ -931,12 +973,12 @@ void closeCapture(){
     barMoving=false;panVelocity=panLift=0;
     manualBar=false;
     if(editor)Draft::discard();
-    typeLayer.release();KillTimer(screen,7);held=bounce=-1;barOptics.reset();menuOptics.reset();hidePanel();freeText();ShowWindow(screen,SW_HIDE);ReleaseCapture();dragKind=0;
+    resetPreview();typeLayer.release();KillTimer(screen,7);held=bounce=-1;barOptics.reset();menuOptics.reset();hidePanel();freeText();ShowWindow(screen,SW_HIDE);ReleaseCapture();dragKind=0;
     frame.clear();base.clear();edit.clear();Marks::reset();strip.clear();loadIcons(false);
     selected=changed=false;region={};hover=-1;tool=Move;
 }
 #include "Recording.h"
-void capture(){
+void capture(bool fromHotkey=false){
     if(recording)return;
     if(IsWindowVisible(screen)||saving)return;
     if(IsWindowVisible(prefs)){ShowWindow(prefs,SW_HIDE);DwmFlush();}
@@ -956,11 +998,18 @@ void capture(){
         }
         PatBlt(frame.dc,0,0,width,height,BLACKNESS);RestoreDC(frame.dc,state);GdiFlush();
     }
-    numTargets=0;EnumWindows(enumTarget,0);loadIcons(true);
+    numTargets=0;EnumWindows(enumTarget,0);
+    if(!loadIcons(true)){closeCapture();say(host,L"截图工具图标加载失败，请重新下载完整程序。");return;}
     POINT p;GetCursorPos(&p);
     beginSelection({p.x-originX,p.y-originY});
     SetWindowPos(screen,HWND_TOPMOST,originX,originY,width,height,SWP_SHOWWINDOW);
     SetForegroundWindow(screen);SetFocus(screen);RedrawWindow(screen,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW|RDW_NOERASE);
+    // An activation chord may still include the temporary bypass key.
+    shortcutHeld=fromHotkey&&Keys::down(Keys::Bypass);
+    if(snap){
+        waitingPreview=true;
+        if(!SetTimer(screen,previewTimer,85,nullptr))updatePreview(screen,pointerPx);
+    }
 }
 
 void brush(POINT p){
@@ -1132,12 +1181,29 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
         if(m==WM_KEYDOWN||m==WM_MOUSEWHEEL||m==WM_RBUTTONUP)return 0;
     }
     if(m==WM_DISPLAYCHANGE||m==WM_CLOSE||m==WM_CANCELMODE){if(m!=WM_CANCELMODE||dragKind)closeCapture();return 0;}
+    if(m==WM_TIMER&&key==previewTimer){
+        KillTimer(w,previewTimer);
+        if(waitingPreview&&!Ink::picking)updatePreview(w,pointerPx);
+        return 0;
+    }
     if(m==WM_TIMER&&key==7){animateStep();return 0;}
     if(m==WM_TIMER&&key==1){recognizeLater();return 0;}
     if(saving||!frame.dc)return DefWindowProcW(w,m,key,lp);
     if(closingAt&&(m==WM_LBUTTONDOWN||m==WM_KEYDOWN||m==WM_SYSKEYDOWN||m==WM_RBUTTONUP||m==WM_MOUSEWHEEL))hidePanel();
     if(m==WM_CAPTURECHANGED&&dragKind){
         dragKind=0;edit.clear();closeCapture();return 0;
+    }
+    if(m==WM_MOUSEWHEEL&&!selected&&!dragKind&&!fullMode&&snap){
+        p.x-=originX;p.y-=originY;
+        if(p.x<0||p.x>=frame.w||p.y<0||p.y>=frame.h||bypassSnap())return 0;
+        pointerPx=p;
+        auto& path=pathUnderMouse;
+        if(!path.retains(p))updatePreview(w,p);
+        path.delta+=GET_WHEEL_DELTA_WPARAM(key);
+        int steps=path.delta/WHEEL_DELTA,rest=path.delta%WHEEL_DELTA;
+        if(steps)updatePreview(w,p,steps);
+        path.delta=rest;
+        return 0;
     }
     if(m==WM_MOUSEWHEEL&&selected&&!dragKind&&!changed&&tool==Move&&held<0){
         p.x-=originX;p.y-=originY;
@@ -1161,13 +1227,12 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
     if((m==WM_CAPTURECHANGED||m==WM_CANCELMODE)&&(held>=0||hotChoice||sliding)){
         held=-1;hotChoice=sliding=0;panelMotion={};redrawPart(bar);if(panel.dc)redrawPart(pane);return 0;
     }
-    static bool bypassed=false;
     if((m==WM_SYSKEYDOWN||m==WM_SYSKEYUP||m==WM_KEYDOWN||m==WM_KEYUP)&&key&&
        key==Keys::items[Keys::Bypass].value&&!selected&&!dragKind&&!fullMode){
         bool down=m==WM_SYSKEYDOWN||m==WM_KEYDOWN;
-        if(down){region={};InvalidateRect(w,nullptr,FALSE);}
-        else if(bypassed){region=target(pointerPx);InvalidateRect(w,nullptr,FALSE);}
-        bypassed=down;
+        if(down&&shortcutHeld&&(lp&(1LL<<30)))return 0;
+        shortcutHeld=false;bypassPressed=down;pathUnderMouse={};
+        updatePreview(w,pointerPx);
         return 0;
     }
     if(m==WM_KEYDOWN||m==WM_SYSKEYDOWN){
@@ -1181,7 +1246,9 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
         if(dragKind)return 0;
         if(id==Keys::All){selectAllCandidate();return 0;}
         if(id==Keys::Snap){
-            fullMode=0;windowsOnly=!windowsOnly;region=target(pointerPx);
+            windowsOnly=pathUnderMouse.count>1?pathUnderMouse.at>0:!windowsOnly;
+            explicitScope=true;
+            fullMode=0;pathUnderMouse={};waitingPreview=false;region=target(pointerPx);
             borderDpi=displayFor(pointerPx).dpi;InvalidateRect(w,nullptr,FALSE);return 0;
         }
         if(id==Keys::Palette||id==Keys::Sample){
@@ -1261,7 +1328,9 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
         if(hotEdge){freeText();dragKind=2;}
         else if(!selected||!PtInRect(&region,p)){
             if(changed)return 0;
-            if(!fullMode&&(selected||!PtInRect(&region,p)||(!testing&&Keys::down(Keys::Bypass))))region=target(p);
+            if(!fullMode&&(selected||!PtInRect(&region,p)||bypassSnap()))region=target(p);
+            // No wheel or timer input from preview may change a confirmed selection.
+            resetPreview();
             fullMode=0;manualDrag=false;manualBar=false;imageEdit={};tool=Move;
             dragKind=1;selected=false;freeText();
         }else if(tool==ShapeTool){
@@ -1342,9 +1411,7 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
             if(onGrip(p)){SetCursor(LoadCursorW(nullptr,IDC_SIZEALL));return 0;}
             int b=buttonAt(p);if(hover!=b){hover=b;InvalidateRect(w,&bar,FALSE);}
             if(!selected&&!fullMode){
-                borderDpi=displayFor(p).dpi;
-                RECT a=target(p);
-                if(!EqualRect(&a,&region)){refreshOutline(w,region);region=a;refreshOutline(w,region);}
+                updatePreview(w,p);
             }
             int edge=edgeAt(p);
             SetCursor(LoadCursorW(nullptr,b>=0?IDC_HAND:edge?((edge&3)&&(edge&12)?((edge==5||edge==10)?IDC_SIZENWSE:IDC_SIZENESW):edge&3?IDC_SIZEWE:IDC_SIZENS):
@@ -1393,6 +1460,17 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
 
 #include "Update.h"
 #include "Settings.h"
+HMENU trayMenu(){
+    HMENU menu=CreatePopupMenu();
+    if(recording){
+        Keys::menu(menu,MF_STRING,stopVideo,L"停止并保存",Keys::Stop);
+        Keys::menu(menu,MF_STRING,pauseVideo,movie.paused?L"继续录制":L"暂停录制",Keys::Pause);
+    }else{Keys::menu(menu,MF_STRING,kStart,L"截图",Keys::Start);Keys::menu(menu,MF_STRING,511,L"贴出剪贴板内容",Keys::Paste);
+        if(Pins::count){Keys::menu(menu,MF_STRING,512,L"显示或隐藏贴图",Keys::ShowPins);AppendMenuW(menu,MF_STRING,514,L"找回贴图并取消穿透");AppendMenuW(menu,MF_STRING,513,L"关闭所有贴图");}
+        AppendMenuW(menu,MF_STRING,kSetup,L"设置");AppendMenuW(menu,MF_STRING,510,L"版本与更新");}
+    AppendMenuW(menu,MF_STRING,kExit,L"退出");
+    return menu;
+}
 LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     if((m==WM_DRAWITEM||m==WM_MEASUREITEM)&&Popup::handle(m,lp))return TRUE;
     if(m==WM_APP+0x61){
@@ -1432,7 +1510,7 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     if(Stitch::control&&(m==WM_HOTKEY||(m==WM_COMMAND&&(wp==kStart||wp==kSetup||wp==510)))){SetForegroundWindow(Stitch::control);return 0;}
     if(m==WM_HOTKEY){
         for(int i=0;i<3;i++)if(Keys::globals[i].active&&wp==UINT(Keys::globals[i].id)){
-            if(i==Keys::Start)capture();
+            if(i==Keys::Start)capture(true);
             else if(!IsWindowVisible(screen)){
                 if(i==Keys::Paste)Pins::paste();else Pins::toggle();
             }
@@ -1448,14 +1526,7 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     if(m==Tray){
         if(lp==WM_LBUTTONUP){if(Stitch::control)SetForegroundWindow(Stitch::control);else if(recording)SetEvent(movie.stop);else capture();}
         if(lp==WM_RBUTTONUP){
-            HMENU menu=CreatePopupMenu();
-            if(recording){
-                Keys::menu(menu,MF_STRING,stopVideo,L"停止并保存",Keys::Stop);
-                Keys::menu(menu,MF_STRING,pauseVideo,movie.paused?L"继续录制":L"暂停录制",Keys::Pause);
-            }else{Keys::menu(menu,MF_STRING,kStart,L"截图",Keys::Start);Keys::menu(menu,MF_STRING,511,L"贴出剪贴板图片或文字",Keys::Paste);
-                if(Pins::count){Keys::menu(menu,MF_STRING,512,L"显示或隐藏贴图",Keys::ShowPins);AppendMenuW(menu,MF_STRING,514,L"找回贴图并取消穿透");AppendMenuW(menu,MF_STRING,513,L"关闭所有贴图");}
-                AppendMenuW(menu,MF_STRING,kSetup,L"设置");AppendMenuW(menu,MF_STRING,510,L"版本与更新");}
-            AppendMenuW(menu,MF_STRING,kExit,L"退出");POINT p;GetCursorPos(&p);SetForegroundWindow(w);
+            HMENU menu=trayMenu();POINT p;GetCursorPos(&p);SetForegroundWindow(w);
             Popup::show(menu,TPM_RIGHTBUTTON,p.x,p.y,w);DestroyMenu(menu);
         }return 0;
     }
@@ -1655,9 +1726,8 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,LPWSTR args,int){
     if(!lstrcmpW(args,L"--test-60s"))return movieTest(3);
     if(!lstrcmpW(args,L"--video-sample")||!lstrcmpW(args,L"--glass-sample")||!lstrcmpW(args,L"--menu-sample")){
         GetModuleFileNameW(nullptr,root,kMax);wcsrchr(root,L'\\')[1]=0;
-        filePath(fontFile,L"assets\\fdSans.ttf");AddFontResourceExW(fontFile,FR_PRIVATE,nullptr);
         font=CreateFontW(-15,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Microsoft YaHei UI");
-        int code=sample(lstrcmpW(args,L"--glass-sample")!=0,!lstrcmpW(args,L"--video-sample"));DeleteObject(font);RemoveFontResourceExW(fontFile,FR_PRIVATE,nullptr);GdiplusShutdown(token);return code;}
+        int code=sample(lstrcmpW(args,L"--glass-sample")!=0,!lstrcmpW(args,L"--video-sample"));DeleteObject(font);GdiplusShutdown(token);return code;}
     if(!lstrcmpW(args,L"--bench-png")){int code=benchPng();GdiplusShutdown(token);return code;}
     if(!lstrcmpW(args,L"--bench-glass")){
         glass=true;
@@ -1698,7 +1768,6 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,LPWSTR args,int){
         if(old)PostMessageW(old,WM_COMMAND,kSetup,0);return 0;
     }
     CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);paths();
-    AddFontResourceExW(fontFile,FR_PRIVATE,nullptr);
     font=CreateFontW(-15,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Microsoft YaHei UI");
     WNDCLASSW wc{};wc.hInstance=instance;wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
     wc.hIcon=LoadIconW(app,MAKEINTRESOURCEW(1));wc.lpfnWndProc=hostProc;wc.lpszClassName=L"fdSnapPreviewHost";
@@ -1724,6 +1793,6 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,LPWSTR args,int){
         TranslateMessage(&msg);DispatchMessageW(&msg);
     }
     Keys::stop();Shell_NotifyIconW(NIM_DELETE,&tray);if(prefs)DestroyWindow(prefs);
-    DestroyWindow(screen);DestroyWindow(host);DeleteObject(font);RemoveFontResourceExW(fontFile,FR_PRIVATE,nullptr);
+    DestroyWindow(screen);DestroyWindow(host);DeleteObject(font);
     typeLayer.release();CoUninitialize();CloseHandle(single);GdiplusShutdown(token);return 0;
 }
