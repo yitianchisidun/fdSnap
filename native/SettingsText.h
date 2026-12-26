@@ -27,7 +27,7 @@ struct TextCache {
            !img.dsBm.bmBits||img.dsBm.bmBitsPixel!=32){layer.flush(dc,zone);return;}
         int pitch=img.dsBm.bmWidthBytes/4;
         auto pixels=(U*)img.dsBm.bmBits;
-        struct Slot {Glyph* entry;RECT box;U ink;int row;};
+        struct Slot {Glyph* entry;RECT box;U ink;int row,col;};
         Slot slots[48]{};
         int w=0,h=0;
         ++epoch;
@@ -42,20 +42,36 @@ struct TextCache {
             int row=-1;
             if(!selected){
                 selected=oldest;selected->clear();selected->key=a;
-                row=h;h+=m;w=hi(w,n);
+                row=0;h=1;w=hi(w,n);
             }
             selected->stamp=epoch;slots[i]={selected,box,a.color,row};
         }
         if(h){
+            // Pack short labels next to one another. A large full-width row for
+            // every two-character option used to dominate cold page changes.
+            int order[48]{},missing=0;
+            for(int i=0;i<count;i++)if(slots[i].row>=0){
+                int j=missing++;
+                while(j&&hgt(slots[order[j-1]].box)<hgt(slots[i].box)){order[j]=order[j-1];--j;}
+                order[j]=i;
+            }
+            int cursor=0,line=0;h=0;
+            for(int i=0;i<missing;i++){
+                auto& slot=slots[order[i]];
+                int width=wid(slot.box);
+                if(cursor+width>w){cursor=0;h+=line;line=0;}
+                slot.col=cursor;slot.row=h;
+                cursor+=width;line=hi(line,hgt(slot.box));
+            }
+            h+=line;
             Surface raster;
             if(!raster.create(w,h)){clear();layer.flush(dc,zone);return;}
-            FillMemory(raster.pixels,w*h*4,255);
             layer.used=0;
             for(int i=0;i<count;i++)if(slots[i].row>=0){
                 auto& s=slots[i];auto& a=s.entry->key;
-                layer.add({0,s.row,wid(s.box),s.row+hgt(s.box)},a.text,a.size,0,a.bold,a.align);
+                layer.add({s.col,s.row,s.col+wid(s.box),s.row+hgt(s.box)},a.text,a.size,0,a.bold,a.align);
             }
-            layer.flush(raster.dc,raster.bounds());GdiFlush();
+            layer.flush(raster.dc,raster.bounds(),true);GdiFlush();
             for(int i=0;i<count;i++)if(slots[i].row>=0){
                 auto& s=slots[i];int width=wid(s.box),height=hgt(s.box);
                 auto& dst=s.entry->coverage;
@@ -69,7 +85,7 @@ struct TextCache {
                     raster.clear();clear();layer.flush(dc,zone);return;
                 }
                 for(int y=0;y<height;y++)for(int x=0;x<width;x++)
-                    dst[y*width+x]=255-(raster.pixels[(s.row+y)*w+x]&255);
+                    dst[y*width+x]=255-(raster.pixels[(s.row+y)*w+s.col+x]&255);
             }
             raster.clear();
         }

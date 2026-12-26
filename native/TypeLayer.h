@@ -39,11 +39,11 @@ struct TypeLayer {
         Run& a=runs[used++];a.bounds=bounds;a.size=limit(size,9,71);
         a.color=color;a.bold=bold;a.align=align;StringCchCopyW(a.text,1024,text);
     }
-    void flush(HDC dc,RECT zone){
+    void flush(HDC dc,RECT zone,bool whiteAtlas=false){
         if(!used)return;
         bool ok=prepare()&&SUCCEEDED(target->BindDC(dc,&zone));
         ID2D1Bitmap* background=nullptr;
-        if(ok){
+        if(ok&&!whiteAtlas){
             // BindDC doesn't preserve the target pixels. Copy just this clipped UI area.
             GdiFlush();DIBSECTION dib{};
             ok=GetObjectW(GetCurrentObject(dc,OBJ_BITMAP),sizeof(dib),&dib)==sizeof(dib)&&
@@ -58,7 +58,10 @@ struct TypeLayer {
         }
         if(ok){
             target->BeginDraw();
-            target->DrawBitmap(background,nullptr,1.f,D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,nullptr);
+            if(whiteAtlas){
+                const D2D1_COLOR_F paper{1,1,1,1};
+                target->Clear(&paper);
+            }else target->DrawBitmap(background,nullptr,1.f,D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,nullptr);
             for(int i=0;i<used;i++){
                 Run& a=runs[i];auto& f=formats[a.bold][a.size];
                 if(!f){
@@ -80,6 +83,7 @@ struct TypeLayer {
         if(background)background->Release();
         verified=ok;
         if(!ok){
+            if(whiteAtlas)FillRect(dc,&zone,(HBRUSH)GetStockObject(WHITE_BRUSH));
             for(int i=0;i<used;i++){
                 auto& a=runs[i];HFONT face=CreateFontW(-a.size,0,0,0,a.bold?FW_BOLD:FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,DEFAULT_QUALITY,0,L"Microsoft YaHei UI");
                 auto old=SelectObject(dc,face);SetBkMode(dc,TRANSPARENT);

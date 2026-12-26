@@ -53,6 +53,11 @@ int motionChecks(bool movie){
         QueryPerformanceCounter(&end);times[f]=(end.QuadPart-begin.QuadPart)*1000000/hz.QuadPart;
         if(!f&&(light(728,221)<242||light(700,221)>95||light(43,420)>95))return 93;
 
+        if(f==27){
+            // The lifted thumb has a bright shoulder above the refracted rail.
+            int shoulder=light(722,212),middle=light(722,221);
+            if(shoulder-middle<60||shoulder<208)return 111;
+        }
         if(f==89&&(!slide.active||navPosition(sampleClock)<=0||navPosition(sampleClock)>=1))return 95;
         if(f==105&&(page!=1||slide.active||!glass))return 96;
         if(f==149&&snap)return 97;
@@ -60,7 +65,8 @@ int motionChecks(bool movie){
         if(f==261&&rate!=3)return 99;
         if(f==314&&(page!=0||slide.active||gesture.id!=-1||ticking))return 100;
         if(f==32&&!snapshot(canvas.bounds(),L"fdSnap-drag.png"))return 101;
-        if(f==32&&(!gesture.down||light(710,221)>155||light(727,221)<175))return 94;
+        if(f==32&&(!gesture.down||abs(light(710,221)-light(727,221))>38))return 94;
+        if(f==129&&(light(708,153)<175||light(708,153)+30<light(735,153)))return 113;
         if(f==169&&!snapshot(canvas.bounds(),L"fdSnap-nav.png"))return 102;
         if(f==226&&!snapshot(canvas.bounds(),L"fdSnap-segment.png"))return 103;
         if(movie){
@@ -69,6 +75,8 @@ int motionChecks(bool movie){
         }
     }
     if(movie)CloseHandle(stream);
+    HANDLE trace=CreateFileW(L"motion-costs.bin",GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(trace!=INVALID_HANDLE_VALUE){DWORD n;WriteFile(trace,times,sizeof(times),&n,nullptr);CloseHandle(trace);}
     for(int i=1;i<315;i++)for(int j=i;j&&times[j-1]>times[j];j--){
         auto v=times[j];times[j]=times[j-1];times[j-1]=v;
     }
@@ -82,7 +90,13 @@ int motionChecks(bool movie){
     if(!glass)return 105;
     useSetting(11);sampleClock+=65;float interrupted=navPosition(sampleClock);
     useSetting(14);if(fabsf(navPosition(sampleClock)-interrupted)>.01f)return 106;
-    endMotion();page=3;rate=0;drawPrefs(canvas.dc);
+    endMotion();page=0;drawPrefs(canvas.dc);
+    down(728,221);move(715,221);up(715,221);sampleClock+=26;
+    float residual=gesture.force(sampleClock);
+    down(710,221);
+    if(fabsf(gesture.force(sampleClock)-residual)>.03f)return 112;
+    SendMessageW(prefs,WM_CAPTURECHANGED,0,0);
+    glass=true;endMotion();page=3;rate=0;drawPrefs(canvas.dc);
     down(707,153);sampleClock+=48;
     float between=gesture.value(sampleClock);
     if(between<=0||between>=3)return 107;
@@ -92,6 +106,8 @@ int motionChecks(bool movie){
     if(fabsf(gesture.value(sampleClock)-between)>.01f)return 109;
     move(580,153);SendMessageW(prefs,WM_CAPTURECHANGED,0,0);
     if(pressed!=-1||rate!=3)return 110;
+    endMotion();simulated=false;useSetting(11);
+    if(page!=1||slide.active||ticking)return 114;
     endMotion();resources(false);DestroyWindow(prefs);prefs=nullptr;
     UnregisterClassW(spec.lpszClassName,instance);return 0;
 }

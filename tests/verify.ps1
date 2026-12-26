@@ -24,9 +24,17 @@ Invoke-SnapCheck '--settings-sample' $out
 Invoke-SnapCheck '--border-sample' $out
 Invoke-SnapCheck '--selection-test' $out
 Invoke-SnapCheck '--motion-test' $out
+Invoke-SnapCheck '--features-test' $out
 if($Video){
     $probe=(Get-Command ffprobe.exe -ErrorAction Stop).Source
     $decode=(Get-Command ffmpeg.exe -ErrorAction Stop).Source
+    Invoke-SnapCheck '--test-gif' $out
+    $gif=Join-Path $out 'synthetic-4.gif'
+    $meta=(& $probe -v error -count_frames -show_entries stream=width,height,nb_read_frames,duration -of json $gif | ConvertFrom-Json).streams[0]
+    if($LASTEXITCODE -or $meta.nb_read_frames -ne 48 -or $meta.width -ne 530 -or $meta.height -ne 314 -or [Math]::Abs([double]$meta.duration-2) -gt .02){throw 'GIF frame count, size or timing'}
+    & $decode -v error -xerror -i $gif -f null -
+    if($LASTEXITCODE){throw 'GIF decode'}
+    Write-Output "PASS GIF 530x314, 48 frames, 2 seconds and decode"
     $cases=@(
         @('--test-720',1,1280,720,60,120),
         @('--test-native',2,954,660,24,48),

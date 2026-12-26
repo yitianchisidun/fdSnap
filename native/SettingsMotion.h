@@ -11,10 +11,10 @@ float relax(float t){
 }
 struct Gesture {
     int id=-1;
-    float anchor=0,at=0,to=0,initial=0,lean=0,press=0,displacement=0;
+    float contact=0,priorForce=0,anchor=0,at=0,to=0,initial=0,lean=0,press=0,displacement=0;
     bool down=false,dragged=false;
     ULONGLONG start=0;
-    float age(ULONGLONG now)const{return float(now-start);}
+    float age(ULONGLONG now)const{return now>=start?float(now-start):0;}
     float value(ULONGLONG now)const{
         if(!down)return at+(to-at)*relax(age(now)/212.f);
         if(segStart(id)>=0&&!dragged)return initial+(at-initial)*relax(age(now)/147.f);
@@ -22,7 +22,10 @@ struct Gesture {
     }
     float force(ULONGLONG now)const{
         float dt=age(now);
-        if(down)return Liquid::unit(1-powf(1-Liquid::unit(dt/105.f),3));
+        if(down){
+            float u=1-Liquid::unit(dt/117.f);
+            return 1-(1-priorForce)*u*u*u;
+        }
         float u=1-Liquid::smooth(dt/190.f);
         return u*(press+(.95f-press)*Liquid::smooth(dt/42.f));
     }
@@ -56,7 +59,13 @@ void refreshMotion(HWND w){
 }
 bool simulated=false,ticking=false;
 ULONGLONG sampleClock=0;
-ULONGLONG clockMs(){return simulated?sampleClock:GetTickCount64();}
+ULONGLONG clockMs(){
+    if(simulated)return sampleClock;
+    static LARGE_INTEGER hz{};
+    if(!hz.QuadPart)QueryPerformanceFrequency(&hz);
+    LARGE_INTEGER now;QueryPerformanceCounter(&now);
+    return ULONGLONG(now.QuadPart*1000/hz.QuadPart);
+}
 bool animated(){return simulated||motion();}
 void schedule(){
     if(!simulated&&prefs&&animated()&&!ticking)ticking=SetTimer(prefs,motionTimer,15,nullptr)!=0;
@@ -87,8 +96,12 @@ float current(int id){
 void startGesture(int id,POINT p){
     ULONGLONG now=clockMs();
     float start=current(id);
-    if(!gesture.down&&((gesture.id==id&&id>=0)||(segStart(id)>=0&&segStart(gesture.id)==segStart(id))))start=gesture.value(now);
+    bool resume=!gesture.down&&((gesture.id==id&&id>=0)||(segStart(id)>=0&&segStart(gesture.id)==segStart(id)));
+    float pressure=resume?gesture.force(now):0.f;
+    if(resume)start=gesture.value(now);
     gesture={};gesture.id=id;gesture.start=now;gesture.down=true;
+    gesture.priorForce=pressure;
+    gesture.contact=p.x*96.f/dpi;
     gesture.anchor=(tabId(id)?p.y:p.x)*96.f/dpi;
     gesture.initial=gesture.at=start;
     if(segStart(id)>=0)gesture.at=id-segStart(id);
@@ -102,7 +115,7 @@ void track(POINT p){
     if(fabsf(delta)>3)g.dragged=true;
     float old=g.at;
     if(toggleId(id)&&g.anchor>=681){
-        float v=g.initial+delta/20;
+        float v=g.initial+delta/18;
         g.at=Liquid::unit(v)+.095f*tanhf((v-Liquid::unit(v))*1.25f);
     }else if(tabId(id)&&g.dragged){
         g.at=6*Liquid::unit((y-98.5f)/264);
@@ -110,7 +123,9 @@ void track(POINT p){
         int n=segStart(id)==40?4:3,width=n==4?62:83;
         g.at=(n-1)*Liquid::unit(((x-741+n*width)/width-.5f)/(n-1));
     }else g.displacement=2.8f*tanhf(delta*.08f);
-    g.lean=tanhf((g.at-old)*3+delta*.025f);
+    g.contact=x;
+    if(fabsf(g.at-old)>.0001f||!g.dragged)
+        g.lean=.32f*g.lean+.68f*tanhf((g.at-old)*5+delta*.008f);
 }
 void releaseGesture(){
     ULONGLONG now=clockMs();

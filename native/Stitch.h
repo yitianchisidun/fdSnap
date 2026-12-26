@@ -1,0 +1,284 @@
+#pragma once
+// A common row matcher is used on vertical images and transposed horizontal images.
+namespace Stitch {
+struct Join {int distance=0,cut=0;};
+struct Buffer {
+    U* data=nullptr;
+    int w=0,h=0,allocated=0,lastHeight=0;
+    int n=0,lastDistance=0,lastCut=0;
+    void clear(){if(data)HeapFree(GetProcessHeap(),0,data);*this={};}
+    bool reserve(int rows){
+        if(rows<=allocated)return true;
+        int maximum=lo(60000,48000000/w);
+        if(rows>maximum)return false;
+        int capacity=lo(maximum,hi(rows,allocated+allocated/2));
+        auto block=data?HeapReAlloc(GetProcessHeap(),0,data,size_t(w)*capacity*4):
+                        HeapAlloc(GetProcessHeap(),0,size_t(w)*capacity*4);
+        if(!block)return false;
+        data=(U*)block;allocated=capacity;return true;
+    }
+    bool begin(Surface& src,bool horizontal){
+        clear();w=horizontal?src.h:src.w;h=lastHeight=horizontal?src.w:src.h;
+        if(!src.dc||w<48||h<80||h>16384||!reserve(h)){clear();return false;}
+        GdiFlush();
+        if(!horizontal)CopyMemory(data,src.pixels,size_t(w)*h*4);
+        else for(int y=0;y<h;y++)for(int x=0;x<w;x++)data[y*w+x]=src.pixels[x*h+y];
+        return true;
+    }
+    static int difference(U a,U b){
+        return abs(int(a&255)-int(b&255))+abs(int((a>>8)&255)-int((b>>8)&255))+abs(int((a>>16)&255)-int((b>>16)&255));
+    }
+    int mismatch(const U* a,const U* b,int stop=32)const{
+        int bad=0;
+        for(int k=0;k<32&&bad<stop;k++){
+            int x=((k*2+1)*w)/64;
+            bad+=difference(a[x],b[x])>28;
+        }
+        return bad;
+    }
+    Join locate(const U* old,const U* cur)const{
+        const int rows=lastHeight;
+        // Reject static chrome and blank rows before comparing candidate shifts.
+        int probes[48],used=0;
+        for(int i=0;i<48;i++){
+            int best=1,at=-1;
+            for(int y=i*rows/48;y<(i+1)*rows/48;y+=hi(1,rows/900)){
+                auto b=cur+w*y;
+                if(mismatch(old+w*y,b,2)<2)continue;
+                int contrast=0;
+                for(int k=1;k<32;k++)contrast+=difference(b[(k*2+1)*w/64],b[(k*2-1)*w/64])>45;
+                if(contrast>best){at=y;best=contrast;}
+            }
+            if(at>=0)probes[used++]=at;
+        }
+        if(used<3)return {};
+        int best=0,alt=0,delta=0,cut=0;
+        int exactSupport=0;
+        for(int d=2;d<=rows*4/5;d++){
+            int hit=0,valid=0,score=0,first=rows,last=0;
+            for(int k=0;k<used&&probes[k]+d<rows;k++){
+                int y=probes[k];valid++;
+                int bad=mismatch(old+(y+d)*w,cur+y*w,5);
+                if(bad<=3){hit++;score+=8-2*bad;first=lo(y,first);last=y;}
+            }
+            if(hit<3||hit*5<valid*3||last-first<rows/10)continue;
+            // Reject a second equally plausible displacement rather than inventing rows.
+            if(score==8*valid&&valid>used/2)exactSupport++;
+            if(score>best){alt=best;best=score;delta=d;cut=(first+last)/2;}
+            else alt=hi(alt,score);
+        }
+        if(exactSupport>=2||!delta||best-alt<hi(2,best/24))return {};
+        return {delta,cut};
+    }
+    bool append(const U* src,Join j){
+        if(j.distance<1||j.cut<0||j.cut+j.distance>=lastHeight||n>=512||!reserve(h+j.distance))return false;
+        int begin=h-lastHeight+j.distance+j.cut;
+        CopyMemory(data+begin*w,src+j.cut*w,size_t(lastHeight-j.cut)*w*4);
+        h+=j.distance;n++;lastDistance=j.distance;lastCut=j.cut+j.distance;return true;
+    }
+    bool rollback(const U* previous){
+        if(!previous||!n||!lastDistance)return false;
+        h-=lastDistance;lastDistance=0;n--;
+        // Only the tail after the last seam has been replaced.
+        CopyMemory(data+(h-lastHeight+lastCut)*w,previous+lastCut*w,size_t(lastHeight-lastCut)*w*4);
+        return true;
+    }
+    bool flatten(Surface& image,bool horizontal,bool reverse=false)const{
+        if(!data||!image.create(horizontal?h:w,horizontal?w:h))return false;
+        if(horizontal){
+            for(int y=0;y<h;y++)for(int x=0;x<w;x++)image.pixels[x*h+(reverse?h-1-y:y)]=data[y*w+x]|0xff000000u;
+        }else for(int y=0;y<h;y++){
+            auto dest=image.pixels+(reverse?h-1-y:y)*w;
+            for(int x=0;x<w;x++)dest[x]=data[y*w+x]|0xff000000u;
+        }
+        return true;
+    }
+} buffer;
+Surface before,after,turned,backup;
+RECT source{},targetBounds{};
+HWND control=nullptr,targetWindow=nullptr,receiver=nullptr;
+bool horizontal=false,reverse=false,automatic=false,paused=false,blocked=false,dialog=false;
+int still=0,bad=0;
+constexpr int panelWidth=606,panelHeight=58;
+void stop(){
+    if(control){auto w=control;control=nullptr;KillTimer(w,1);DestroyWindow(w);}
+    before.clear();after.clear();turned.clear();backup.clear();buffer.clear();
+    targetWindow=receiver=nullptr;paused=automatic=horizontal=reverse=blocked=dialog=false;still=bad=0;
+}
+const U* rowsOf(const Surface& s){
+    if(!horizontal&&!reverse)return s.pixels;
+    for(int y=0;y<s.h;y++){
+        auto row=s.pixels+y*s.w;
+        if(!horizontal)CopyMemory(turned.pixels+(s.h-1-y)*s.w,row,s.w*4);
+        else for(int x=0;x<s.w;x++)turned.pixels[(reverse?s.w-1-x:x)*s.h+y]=row[x];
+    }
+    return turned.pixels;
+}
+bool sameScene(){
+    RECT bounds{};
+    if(!targetWindow||!GetWindowRect(targetWindow,&bounds)||!EqualRect(&bounds,&targetBounds)||
+       IsIconic(targetWindow)||!IsWindow(receiver)||GetAncestor(receiver,GA_ROOT)!=targetWindow)return false;
+    // Refuse to append if another top-level window covers a sampled part of the viewport.
+    for(int y=1;y<=9;y+=4)for(int x=1;x<=9;x+=4){
+        POINT p{source.left+wid(source)*x/10,source.top+hgt(source)*y/10};
+        if(GetAncestor(WindowFromPoint(p),GA_ROOT)!=targetWindow)return false;
+    }
+    return true;
+}
+bool sampleFrame(Surface& dst){
+    if(!sameScene())return false;
+    HDC dc=GetDC(nullptr);
+    bool ok=dc&&BitBlt(dst.dc,0,0,dst.w,dst.h,dc,source.left,source.top,SRCCOPY|CAPTUREBLT);
+    if(dc)ReleaseDC(nullptr,dc);
+    GdiFlush();return ok&&sameScene();
+}
+void pause(bool value){
+    paused=value;automatic=false;
+    if(!control)return;
+    if(value)KillTimer(control,1);
+    else if(!SetTimer(control,1,235,nullptr))paused=blocked=true;
+}
+void poll(){
+    if(dialog||paused)return;
+    if(!sampleFrame(after)){blocked=true;pause(true);InvalidateRect(control,nullptr,FALSE);return;}
+    auto fresh=rowsOf(after);
+    int width=buffer.w,height=buffer.lastHeight;
+    bool moved=false;
+    for(int y=0;y<height;y+=hi(1,height/94)){
+        if(buffer.mismatch(before.pixels+y*width,fresh+y*width,2)>=2){moved=true;break;}
+    }
+    if(moved){
+        auto j=buffer.locate(before.pixels,fresh);
+        if(j.distance>0){
+            if(!buffer.append(fresh,j)){blocked=true;pause(true);}
+            else{
+                if(backup.dc||backup.create(width,height))
+                    CopyMemory(backup.pixels,before.pixels,size_t(width)*height*4);
+                CopyMemory(before.pixels,fresh,size_t(width)*height*4);
+                bad=0;still=0;
+            }
+        }else if(++bad>=3){automatic=false;}
+    }else{bad=0;still++;}
+    if(automatic&&still>=5)automatic=false;
+    if(automatic&&!bad&&!paused&&sameScene()){
+        int amount=horizontal!=reverse?120:-120;
+        if(!PostMessageW(receiver,horizontal?WM_MOUSEHWHEEL:WM_MOUSEWHEEL,MAKEWPARAM(0,amount),
+                MAKELPARAM((source.left+source.right)/2,(source.top+source.bottom)/2)))automatic=false;
+    }
+    if(still<7||moved)InvalidateRect(control,nullptr,FALSE);
+}
+void act(int id){
+    if(dialog)return;
+    if(id==5){stop();return;}
+    if(id==0){
+        if(buffer.n||paused)return;
+        automatic=false;bad=still=0;
+        if(!sampleFrame(after)){paused=blocked=true;}
+        else{
+            if(horizontal)reverse=!reverse;
+            horizontal=!horizontal;
+            if(!buffer.begin(after,horizontal)){stop();return;}
+            if(reverse)CopyMemory(buffer.data,rowsOf(after),size_t(buffer.w)*buffer.h*4);
+            CopyMemory(before.pixels,buffer.data,size_t(buffer.w)*buffer.h*4);
+        }
+    }
+    if(id==1&&!blocked){if(paused)pause(false);automatic=!automatic&&!paused;still=0;}
+    if(id==6&&!blocked)pause(!paused);
+    if(id==7&&backup.dc&&buffer.rollback(backup.pixels)){
+        pause(true);
+        CopyMemory(before.pixels,backup.pixels,size_t(buffer.w)*buffer.lastHeight*4);
+        backup.clear();bad=still=0;
+    }
+    if(id>=2&&id<=4){
+        automatic=false;
+        if(!paused)poll();
+        pause(true);
+        if(!buffer.n){if(!blocked)pause(false);InvalidateRect(control,nullptr,FALSE);return;}
+        Surface out;
+        if(!buffer.flatten(out,horizontal,reverse)){say(control,L"内存不足，无法导出。");return;}
+        dialog=true;
+        bool ok=id==2?copySurface(control,out):id==3?saveStill(control,out):
+              Pins::create(out,{source.left,source.top});
+        dialog=false;out.clear();
+        if(ok&&id!=3){stop();return;}
+        if(ok){KillTimer(control,1);dialog=true;return;}
+    }
+    if(control)InvalidateRect(control,nullptr,FALSE);
+}
+void paint(HDC dc){
+    RECT b{0,0,panelWidth,panelHeight};FillRect(dc,&b,(HBRUSH)GetStockObject(WHITE_BRUSH));
+    auto prev=SelectObject(dc,font);SetBkMode(dc,TRANSPARENT);
+    WCHAR size[56];StringCchPrintfW(size,56,L"%d × %d",horizontal?buffer.h:buffer.w,horizontal?buffer.w:buffer.h);
+    RECT top{12,5,146,30},bottom{12,29,146,52};
+    SetTextColor(dc,RGB(30,32,38));DrawTextW(dc,size,-1,&top,DT_SINGLELINE|DT_VCENTER);
+    SetTextColor(dc,RGB(83,88,99));
+    LPCWSTR hint=blocked?L"已停止采集":bad>=3?L"请回滚至重叠区":paused?L"已暂停":automatic?L"自动滚动中":buffer.n?L"已拼接，继续滚动":horizontal?(reverse?L"请向左滚动":L"请向右滚动"):(reverse?L"请向上滚动":L"请向下滚动");
+    DrawTextW(dc,hint,-1,&bottom,DT_SINGLELINE|DT_VCENTER);
+    const WCHAR* items[]={horizontal?(reverse?L"向左":L"向右"):(reverse?L"向上":L"向下"),
+        automatic?L"停止":L"自动",paused?L"继续":L"暂停",L"撤回",L"复制",L"保存",L"贴图",L"取消"};
+    for(int i=0;i<8;i++){
+        RECT r{146+57*i,8,200+57*i,50};
+        bool off=(!i&&(buffer.n||paused))||((i==1||i==2)&&blocked)||(i==3&&!backup.dc)||(i>=4&&i<=6&&!buffer.n);
+        SetTextColor(dc,off?RGB(160,162,170):RGB(26,29,37));
+        DrawTextW(dc,items[i],-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+    }
+    SelectObject(dc,prev);
+}
+LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
+    if(m==WM_PAINT){PAINTSTRUCT ps;auto dc=BeginPaint(w,&ps);paint(dc);EndPaint(w,&ps);return 0;}
+    if(m==WM_TIMER&&control==w){poll();return 0;}
+    if(m==WM_DISPLAYCHANGE){blocked=true;pause(true);InvalidateRect(w,nullptr,FALSE);return 0;}
+    if(m==WM_CLOSE){act(5);return 0;}
+    if(m==WM_LBUTTONUP&&GET_X_LPARAM(l)>=146){
+        const int actions[]={0,1,6,7,2,3,4,5};
+        int index=(GET_X_LPARAM(l)-146)/57;
+        if(index<8)act(actions[index]);
+        return 0;
+    }
+    if(m==WM_KEYDOWN&&!(l&(1LL<<30))){
+        int cmd=k==VK_SPACE?6:k=='Z'&&GetKeyState(VK_CONTROL)<0?7:k=='A'?1:k==VK_ESCAPE?5:k==VK_RETURN||k=='C'?2:k=='S'?3:k=='T'?4:k==VK_TAB?0:-1;
+        if(cmd>=0)act(cmd);
+        return 0;
+    }
+    return DefWindowProcW(w,m,k,l);
+}
+void start(){
+    if(control||saving||pendingExports||changed||imageEdit.any()){
+        say(screen,L"请在标注或调整图片前开始长截图。");return;
+    }
+    auto area=displayFor(pointerPx,region).area;
+    int width=wid(region),height=hgt(region);
+    if(wid(area)<panelWidth||width<80||height<80||width>16384||height>16384||int64_t(width)*height>12000000||
+       region.left<area.left||region.right>area.right||region.top<area.top||region.bottom>area.bottom){
+        say(screen,L"请选择单个屏幕内至少 80 × 80 的内容区域。");return;
+    }
+    int x=limit((region.left+region.right-panelWidth)/2,area.left,area.right-panelWidth);
+    int y=region.bottom+6;
+    if(y+panelHeight>area.bottom)y=region.top-panelHeight-6;
+    if(y<area.top){
+        if(region.left>=area.left+panelWidth+6)x=region.left-panelWidth-6;
+        else if(region.right+panelWidth+6<=area.right)x=region.right+6;
+        else{say(screen,L"请在框外预留 64 像素放置长截图工具条。");return;}
+        y=region.top;
+    }
+    if(!before.create(width,height)||!after.create(width,height)||!turned.create(height,width)){
+        stop();say(screen,L"长截图内存不足。");return;
+    }
+    WNDCLASSW cls{};cls.lpfnWndProc=proc;cls.hInstance=instance;cls.lpszClassName=L"fdSnap.Stitch";cls.hCursor=LoadCursorW(nullptr,IDC_HAND);
+    if(!RegisterClassW(&cls)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS){stop();return;}
+    control=CreateWindowExW(WS_EX_TOPMOST|WS_EX_TOOLWINDOW,cls.lpszClassName,L"fdSnap 长截图",WS_POPUP,
+        x+originX,y+originY,panelWidth,panelHeight,nullptr,nullptr,instance,nullptr);
+    if(!control){stop();return;}
+    source=region;OffsetRect(&source,originX,originY);
+    closeCapture();DwmFlush();
+    receiver=WindowFromPoint({(source.left+source.right)/2,(source.top+source.bottom)/2});
+    targetWindow=GetAncestor(receiver,GA_ROOT);
+    if(!GetWindowRect(targetWindow,&targetBounds)||!sampleFrame(before)||!buffer.begin(before,false)){
+        stop();say(host,L"无法读取滚动区域，请重新选取。");return;
+    }
+    HRGN round=CreateRoundRectRgn(0,0,panelWidth+1,panelHeight+1,23,23);
+    if(round&&!SetWindowRgn(control,round,FALSE))DeleteObject(round);
+    ShowWindow(control,SW_SHOW);SetForegroundWindow(control);
+    if(!SetTimer(control,1,235,nullptr))stop();
+}
+}

@@ -5,10 +5,12 @@ namespace Liquid {
 enum Kind {Thumb, Selection, Key, Primary, Segment, Dark};
 float unit(float x){return x<0?0:x>1?1:x;}
 float smooth(float x){x=unit(x);return x*x*(3-2*x);}
+float lesser(float a,float b){return a<b?a:b;}
+float greater(float a,float b){return a>b?a:b;}
 float positive(float x){return x>0?x:0;}
 U mix(U a,U b,float t){return blend(a,b,int(unit(t)*256+.5f));}
 bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float scale,
-          Kind kind,float hold,float lean=0){
+          Kind kind,float hold,float lean=0,float offset=0){
     if(width<2||height<2)return false;
     hold=unit(hold);
     DIBSECTION img{};
@@ -17,7 +19,7 @@ bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float s
     int pitch=img.dsBm.bmWidthBytes/4;
     auto* dst=(U*)img.dsBm.bmBits;
     float hx=width/2,hy=height/2;
-    radius=fminf(radius,fminf(hx,hy));
+    radius=lesser(radius,lesser(hx,hy));
     bool thumb=kind==Thumb;
     float pad=(thumb?7:5)*scale;
     int l=hi(0,int(cx-hx-pad)),r=lo(img.dsBm.bmWidth,int(cx+hx+pad+1));
@@ -28,7 +30,7 @@ bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float s
     GdiFlush();
     for(int j=0;j<h;j++)CopyMemory(snapshot+j*w,dst+(t+j)*pitch+l,w*4);
     auto sample=[&](float x,float y){
-        x=fmaxf(0,fminf(x-l-.5f,w-1.01f));y=fmaxf(0,fminf(y-t-.5f,h-1.01f));
+        x=greater(0,lesser(x-l-.5f,w-1.01f));y=greater(0,lesser(y-t-.5f,h-1.01f));
         int i=int(x),j=int(y),a=int((x-i)*256),f=int((y-j)*256);
         const U* p=snapshot+j*w+i;
         return blend(blend(*p,p[1],a),blend(p[w],p[w+1],a),f);
@@ -36,25 +38,28 @@ bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float s
     // The center is nearly planar. A short curved meniscus samples further
     // inside the track, with a sharper back reflection at grazing angles.
     float reach=(thumb?3.2f:4.4f)*scale;
+    float invX=1.f/hx,invY=1.f/hy;
     float press=hold*(.85f+.15f*hold);
     float fall=1.f/(scale*scale*(thumb?6.f+10*hold:9.f));
     for(int j=t;j<b;j++)for(int i=l;i<r;i++){
         float x=i+.5f-cx,y=j+.5f-cy;
         float qx=fabsf(x)-hx+radius,qy=fabsf(y)-hy+radius;
         float u=positive(qx),v=positive(qy),norm=sqrtf(u*u+v*v);
-        float d=norm+fminf(fmaxf(qx,qy),0.f)-radius;
+        float d=norm+lesser(greater(qx,qy),0.f)-radius;
         U& pixel=dst[j*pitch+i];
         U base=pixel;
         if(d>-.5f){
-            float tail=positive(d-(thumb?1.15f:1.6f)*scale*y/hy);
+            float tail=positive(d-(thumb?1.15f:1.6f)*scale*y*invY);
             float z=tail*tail*fall+1;
             float opacity=(thumb?.082f:kind==Key?.012f:kind==Selection?.013f:kind==Segment?.05f:.043f);
-            opacity*=.7f+.3f*y/hy+.3f*press;
+            opacity*=.7f+.3f*y*invY+.3f*press;
             opacity/=z*z;
             base=mix(base,0x0f1726,opacity);
             if(d>=.5f){pixel=base;continue;}
         }
-        float nx=norm>.001f?u/norm:float(qx>qy),ny=norm>.001f?v/norm:float(qy>=qx);
+        float nx,ny;
+        if(qx<=0||qy<=0){nx=float(qx>qy);ny=1-nx;}
+        else{float inv=1.f/norm;nx=u*inv;ny=v*inv;}
         if(x<0)nx=-nx;if(y<0)ny=-ny;
         float edge=1-smooth(-d/reach),rim=1-smooth((-d-.06f*scale)/(1.18f*scale));
         float convex=(thumb?.045f:.014f)+press*.045f;
@@ -64,35 +69,56 @@ bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float s
         if(thumb&&press>0){
             // A raised lens spreads the samples near its shoulder, revealing
             // both sides of the track instead of magnifying away its end.
-            sx+=(x*.085f+nx*bend*1.54f)*press;
-            sy+=(y*.16f+ny*bend*1.42f)*press;
+            float side=unit(fabsf(x)*invX);
+            // Oblique rays near a stop expose the rounded end below the lens.
+            float stop=offset*offset;
+            sx+=(x*(.09f+.31f*stop)+offset*scale*1.45f+nx*bend*1.42f)*press;
+            sy+=(y*(.44f-.27f*side*side)+ny*bend*1.38f)*press;
         }
         U color=sample(sx,sy);
+        if(thumb&&press>.01f){
+            float spread=(.64f+.84f*(1-press))*scale;
+            U horizontal=blend(sample(sx-spread,sy),sample(sx+spread,sy),128);
+            U vertical=blend(sample(sx,sy-spread*.73f),sample(sx,sy+spread*.73f),128);
+            color=mix(color,blend(horizontal,vertical,128),.59f);
+        }
         if(edge>.04f){
             U scatter=sample(sx+nx*scale*1.15f,sy+ny*scale*1.15f);
             color=mix(color,scatter,.21f*edge);
         }
         float top=positive(-ny*.81f-nx*.58f),reverse=positive(.89f*ny+.46f*nx);
         float light=top*top+.84f*reverse*reverse;
-        float glint=positive(1-fabsf((x/hx)-lean*.57f+.33f)*1.45f);
+        float glint=positive(1-fabsf((x*invX)-lean*.57f+.33f)*1.45f);
         if(thumb){
-            color=mix(color,0xffffff,.998f-.902f*press);
-            color=mix(color,0xffffff,(.02f+.18f*unit(y/hy))*press);
+            float shelf=smooth((fabsf(y)*invY-.43f)*4.8f);
+            color=mix(color,0xffffff,.985f-.818f*press);
+            color=mix(color,0xffffff,(.33f*shelf+.075f*unit(y*invY))*press);
+            float slant=unit(.54f+.45f*nx-.26f*ny);
+            color=mix(color,slant>.53f?0xffeaca:0xb3efff,press*edge*edge*(.24f+.23f*light));
+            if(rim>.01f)color=mix(color,sample(cx+x*.66f,cy+y*.53f),rim*press*unit(-ny+.12f)*.56f);
         }else if(kind==Primary){
             color=mix(color,0x15181f,.91f-.1f*press);
         }else if(kind==Dark){
             color=mix(color,0xffffff,.15f+.065f*hold);
         }else{
-            float tint=kind==Selection?.63f:kind==Segment?.93f:.12f;
-            color=mix(color,0xffffff,tint*(1-.57f*press));
+            float tint=kind==Selection?.59f:kind==Segment?.96f:.12f;
+            color=mix(color,0xffffff,tint*(1-(kind==Segment?.36f:.59f)*press));
         }
+        if(!thumb&&press>.01f){
+            // Moving contact light. The body stays neutral once the user lets go.
+            float tx=x*invX-lean*(1-press*.38f),ty=y*invY;
+            float wave=unit(1-(tx*tx+ty*ty*.25f)/(.14f+press*1.2f));
+            color=mix(color,0xffffff,wave*wave*press*(kind==Primary?.14f:.21f));
+        }
+        if(edge>0){
         float material=thumb?.28f+.72f*press:.11f+.89f*press;
         float reflection=(.16f+.84f*light)*rim*(.13f+.87f*material);
         color=mix(color,0x172335,edge*(1-rim)*(.004f+.062f*press));
         color=mix(color,0x172335,rim*(.012f+.15f*press)*(1-light));
         color=mix(color,0xffffff,reflection*(kind==Primary?.34f:1.f));
-        color=mix(color,0xffffff,glint*glint*(.011f+.12f*press)*unit(.35f-.65f*y/hy));
-        pixel=mix(base,color,.5f-d);
+        }
+        color=mix(color,0xffffff,glint*glint*(.011f+.12f*press)*unit(.35f-.65f*y*invY));
+        pixel=d<=-.5f?color:mix(base,color,.5f-d);
     }
     SecureZeroMemory(snapshot,w*h*4);
     return true;

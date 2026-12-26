@@ -1,7 +1,7 @@
 #pragma once
 // The bitmap includes its own continuous alpha falloff, so the shell is drawn once.
 constexpr int fringe=17;
-struct Ray {short x,y;BYTE alpha,spec,shadow;};
+struct Ray {uint16_t x,y;BYTE alpha,spec,shadow;};
 struct Optics {
     int width=0,height=0;
     Ray* map=nullptr;
@@ -31,7 +31,7 @@ struct Optics {
             float edge=expf(-pos(-d)*.32f),gain=menu?.052f:.035f;
             // A wide, weak convex profile covers the center. A short bevel bends the perimeter more.
             float sx=i-gain*x-edge*nx*5.2f,sy=j-(menu?.068f:.11f)*y-edge*ny*4.7f;
-            ray.x=(short)((sx+12)*64);ray.y=(short)((sy+12)*64);
+            ray.x=(uint16_t)((sx+12)*64);ray.y=(uint16_t)((sy+12)*64);
             float incidence=pos(-.58f*nx-.82f*ny)+.43f*pos(.75f*nx+.66f*ny);
             ray.spec=(BYTE)limit(int(4+edge*edge*(24+incidence*138)),0,165);
         }
@@ -49,8 +49,9 @@ void material(Surface& dest,RECT box,bool& dark,bool menu){
     transparent=glass&&!GetSystemMetrics(SM_REMOTESESSION)&&
         !(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof hc,&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON));
     const int cols=(w+3)/4+7,rows=(h+3)/4+7;
-    if(cols>120||rows>58){dest.clear();return;}
-    U raw[58][120],grid[58][120];int brightness=0,detail=0;
+    constexpr int maxCols=(42*Count+13)/4+7;
+    if(cols>maxCols||rows>58){dest.clear();return;}
+    U raw[58][maxCols],grid[58][maxCols];int brightness=0,detail=0;
     if(transparent){
         GdiFlush();
         for(int j=0;j<rows;j++)for(int i=0;i<cols;i++){
@@ -77,7 +78,7 @@ void material(Surface& dest,RECT box,bool& dark,bool menu){
         if(!a){dest.pixels[i]=((ray.shadow*shadow/255u)<<24)|0x132034;continue;}
         U c=0xf6f6f5;
         if(transparent){
-            int u=ray.x>>8,v=ray.y>>8,r=ray.x&255,q=ray.y&255;
+            int u=lo(cols-2,ray.x>>8),v=lo(rows-2,ray.y>>8),r=ray.x&255,q=ray.y&255;
             U local=blend(blend(grid[v][u],grid[v][u+1],r),blend(grid[v+1][u],grid[v+1][u+1],r),q);
             int l=luminance(local);
             int mix=hi(tint,dark?limit(266-23500/hi(1,l),0,182):limit(262-20200/hi(1,255-l),0,188));
@@ -109,7 +110,7 @@ void animate(){
 struct PanelMotion {
     int thumb=0,choice=0;
     bool down=false;
-    float force=0,velocity=0,toolFrom=0;
+    float force=0,releaseForce=0,velocity=0,toolFrom=0;
     ULONGLONG start=0,moveTime=0;
     float position(ULONGLONG now)const{
         if(!moveTime)return float(tool);
@@ -122,7 +123,7 @@ struct PanelMotion {
         start=GetTickCount64();animate();
     }
     void finish(){
-        down=false;start=GetTickCount64();
+        releaseForce=force;down=false;start=GetTickCount64();
         if(!motion()){force=0;thumb=choice=0;}
         else animate();
     }
@@ -148,7 +149,7 @@ void animateStep(){
     }
     if((panelMotion.thumb||panelMotion.choice)&&panel.dc){
         float t=Liquid::unit((now-panelMotion.start)/(panelMotion.down?94.f:166.f));
-        panelMotion.force=panelMotion.down?1-(1-t)*(1-t):1-Liquid::smooth(t);
+        panelMotion.force=panelMotion.down?1-(1-t)*(1-t):(1-Liquid::smooth(t))*(panelMotion.releaseForce+(1-panelMotion.releaseForce)*Liquid::smooth(t*4));
         if(t>=1&&!panelMotion.down)panelMotion.thumb=panelMotion.choice=0;
         if(t<1)active=true;
         redrawPart(pane);

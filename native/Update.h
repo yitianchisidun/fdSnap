@@ -47,9 +47,9 @@ ULONGLONG version(const WCHAR* path){
     if(info)HeapFree(GetProcessHeap(),0,info);
     return result;
 }
-bool busy(){return saving||recording||IsWindowVisible(screen)||workerBusy||editor||(prefs&&!IsWindowEnabled(prefs));}
+bool busy(){return saving||pendingExports||Stitch::control||Pins::count||recording||IsWindowVisible(screen)||workerBusy||editor||(prefs&&!IsWindowEnabled(prefs));}
 void launch(){
-    if(busy()){say(prefs,L"请先结束截图、录制或保存任务。");return;}
+    if(busy()){say(prefs,L"请先关闭贴图并结束截图、录制或保存任务。");return;}
     WCHAR source[kMax]{};
     OPENFILENAMEW file{};file.lStructSize=sizeof file;file.hwndOwner=prefs;
     file.lpstrFile=source;file.nMaxFile=kMax;file.lpstrTitle=L"选择 fdSnap 离线更新包";

@@ -18,6 +18,7 @@ template<class T> struct Ref {
 };
 #define CHECK(x) do {HRESULT hr_=(x);if(FAILED(hr_))return hr_;}while(0)
 namespace {
+#include "GifWriter.h"
 struct Capture {
     HDC src=nullptr,dc=nullptr;
     HBITMAP dib=nullptr;
@@ -53,6 +54,7 @@ struct Capture {
             FillRect(dc,&marker,(HBRUSH)GetStockObject(BLACK_BRUSH));
             WCHAR n[64];StringCchPrintfW(n,64,L"fdSnap    %lu    %d fps",job.written,job.fps);
             TextOutW(dc,35,h/2,n,lstrlenW(n));
+            if(job.gif){GdiFlush();unsigned seed=7;for(int i=0;i<w*h/4;i++){seed=seed*1664525u+1013904223u;((uint32_t*)pixels)[i]=seed;}}
         }else{
             if(sw==w&&sh==h){
                 if(!BitBlt(dc,0,0,w,h,src,a.left,a.top,SRCCOPY|CAPTUREBLT))return false;
@@ -105,14 +107,17 @@ HRESULT run(VideoJob& job,const WCHAR* file){
     Capture frame;
     if(!frame.setup(job))return E_INVALIDARG;
     Ref<IMFSinkWriter> writer;DWORD stream=0;
-    HRESULT result=start(writer,stream,file,frame.w,frame.h,job.fps,job.quality,true);
-    if(FAILED(result)){
+    GifWriter gif;
+    HRESULT result=job.gif?gif.open(file,frame.w,frame.h):
+        start(writer,stream,file,frame.w,frame.h,job.fps,job.quality,true);
+    if(job.gif&&FAILED(result))return result;
+    if(!job.gif&&FAILED(result)){
         writer.clear();
         CHECK(start(writer,stream,file,frame.w,frame.h,job.fps,job.quality,false));
     }
     if(!job.syntheticFrames)DwmFlush();
     LARGE_INTEGER freq{};QueryPerformanceFrequency(&freq);
-    LONGLONG begin=ticks(),next=0;
+    LONGLONG begin=ticks(),next=0,centis=0;
     while(WaitForSingleObject(job.stop,0)==WAIT_TIMEOUT){
         if(job.syntheticFrames&&job.written>=job.syntheticFrames)break;
         if(InterlockedCompareExchange(&job.paused,0,0)){
@@ -133,12 +138,18 @@ HRESULT run(VideoJob& job,const WCHAR* file){
             if(due<next)due=next;
         }
         if(!frame.grab(job)){result=E_FAIL;break;}
-        result=write(writer.v,stream,frame,due,job.fps,due!=next);
+        if(job.gif){
+            LONGLONG end=((due+1)*100+job.fps/2)/job.fps;
+            int delay=int(end-centis);
+            if(delay>65535)delay=65535;
+            result=gif.frame(frame.pixels,delay<2?2:delay,!job.written);
+            centis=end;
+        }else result=write(writer.v,stream,frame,due,job.fps,due!=next);
         if(FAILED(result))break;
         job.missed+=(DWORD)(due-next);job.written++;next=due+1;
     }
     LONGLONG finish=ticks();
-    HRESULT closed=writer->Finalize();
+    HRESULT closed=job.gif?gif.finish():writer->Finalize();
     writer.clear();
     job.finishMs=(DWORD)((ticks()-finish)*1000/freq.QuadPart);
     if(!job.written)return FAILED(result)?result:E_ABORT;
@@ -148,7 +159,7 @@ HRESULT run(VideoJob& job,const WCHAR* file){
 extern "C" __declspec(dllexport) HRESULT WINAPI RecordVideo(VideoJob* job){
     if(!job||job->fps<1||job->fps>60)return E_INVALIDARG;
     WCHAR tmp[1152];
-    CHECK(StringCchPrintfW(tmp,1152,L"%s.%lu.%llu.partial.mp4",job->path,GetCurrentProcessId(),GetTickCount64()));
+    CHECK(StringCchPrintfW(tmp,1152,L"%s.%lu.%llu.partial.%s",job->path,GetCurrentProcessId(),GetTickCount64(),job->gif?L"gif":L"mp4"));
     CHECK(CoInitializeEx(nullptr,COINIT_MULTITHREADED));
     HRESULT result=MFStartup(MF_VERSION,MFSTARTUP_LITE);
     if(SUCCEEDED(result)){

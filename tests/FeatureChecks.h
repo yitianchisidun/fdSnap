@@ -1,0 +1,171 @@
+#pragma once
+// Deterministic capture fixtures. These paths do not read the desktop, clipboard, or preferences.
+int featureChecks(){
+    testing=true;glass=true;snap=false;
+    GetModuleFileNameW(nullptr,root,kMax);wcsrchr(root,L'\\')[1]=0;loadIcons(true);
+    auto dump=[](Surface& img,LPCWSTR name){
+        SaveTask t{};borrowCrop(t,img,img.bounds());StringCchCopyW(t.path,kMax,name);
+        GdiFlush();return writePng(&t);
+    };
+    for(int axis=0;axis<2;axis++){
+        const int w=240,h=320;
+        Surface current,flat,transposed;
+        if(!current.create(axis?h:w,axis?w:h)||!transposed.create(w,h))return 121;
+        auto pixel=[](int x,int y)->U{
+            U seed=unsigned(y)*7919u+unsigned(x/7)*419u;
+            if(y<22||y>=298)return 0xffe8ecf1;
+            return 0xff000000u|(((seed>>3)*2246822519u)&0xffffffu);
+        };
+        auto set=[&](int offset){
+            for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+                U px=pixel(x,y);
+                if(y>=22&&y<298){
+                    unsigned seed=unsigned(y+offset)*7919u+unsigned(x/7)*419u;
+                    px=0xff000000u|(((seed>>3)*2246822519u)&0xffffffu);
+                }
+                current.pixels[axis?x*h+y:y*w+x]=transposed.pixels[y*w+x]=px;
+            }
+        };
+        auto& buf=Stitch::buffer;set(0);
+        if(!buf.begin(current,axis))return 122;
+        int at=0;
+        if(buf.locate(buf.data,transposed.pixels).distance)return 123;
+        Surface old;if(!old.take(transposed,transposed.bounds()))return 124;
+        GdiFlush();
+        int shifts[]={63,89,121,70};
+        for(int delta:shifts){
+            at+=delta;set(at);auto j=buf.locate(old.pixels,transposed.pixels);
+            if(j.distance!=delta||!buf.append(transposed.pixels,j))return 125;
+            CopyMemory(old.pixels,transposed.pixels,w*h*4);
+        }
+        if(!buf.flatten(flat,axis)||buf.h!=h+at)return 126;
+        for(int y=0;y<buf.h;y++)for(int x=0;x<w;x++){
+            unsigned seed=unsigned(y)*7919u+unsigned(x/7)*419u;
+            U px=y<22||y>=buf.h-22?0xffe8ecf1:0xff000000u|(((seed>>3)*2246822519u)&0xffffffu);
+            if(flat.pixels[axis?x*buf.h+y:y*w+x]!=px)return 127;
+        }
+        Surface reversed;
+        if(!buf.flatten(reversed,axis,true))return 160;
+        for(int y=0;y<buf.h;y++)for(int x=0;x<w;x++){
+            int v=buf.h-1-y;
+            if(flat.pixels[axis?x*buf.h+y:y*w+x]!=reversed.pixels[axis?x*buf.h+v:v*w+x])return 161;
+        }
+        reversed.clear();
+        Stitch::horizontal=axis;Stitch::reverse=true;
+        if(!Stitch::turned.create(w,h))return 162;
+        auto flipped=Stitch::rowsOf(current);
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++)if(flipped[y*w+x]!=transposed.pixels[(h-1-y)*w+x])return 163;
+        Stitch::turned.clear();Stitch::reverse=Stitch::horizontal=false;
+        set(at-70);
+        if(!buf.rollback(transposed.pixels)||buf.h!=h+at-70||buf.rollback(transposed.pixels))return 164;
+        auto again=buf.locate(transposed.pixels,old.pixels);
+        if(again.distance!=70||!buf.append(old.pixels,again))return 165;
+        for(int y=0;y<buf.h;y++)for(int x=0;x<w;x++)
+            if(flat.pixels[axis?x*buf.h+y:y*w+x]!=buf.data[y*w+x])return 166;
+        set(1800);
+        if(buf.locate(old.pixels,transposed.pixels).distance)return 128;
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+            old.pixels[y*w+x]=pixel(x,40+y%16);
+            transposed.pixels[y*w+x]=pixel(x,40+(y+4)%16);
+        }
+        if(buf.locate(old.pixels,transposed.pixels).distance)return 129;
+        // Text rows with uniform backgrounds, varying glyphs, spaces and a fixed header.
+        auto writePage=[](Surface& s,int delta){
+            PatBlt(s.dc,0,0,s.w,s.h,WHITENESS);SetBkMode(s.dc,TRANSPARENT);
+            for(int row=0;row<25;row++){
+                WCHAR msg[68];
+                StringCchPrintfW(msg,68,L"%03d  %08x  %08x",row,UINT(row)*2246822519u,UINT(row+7)*19349663u);
+                TextOutW(s.dc,7,20+row*23-delta,msg,lstrlenW(msg));
+            }
+            PatBlt(s.dc,0,0,s.w,20,WHITENESS);
+            TextOutW(s.dc,7,2,L"fdSnap",6);GdiFlush();
+        };
+        writePage(old,0);writePage(transposed,92);
+        if(buf.locate(old.pixels,transposed.pixels).distance!=92)return 167;
+        buf.clear();current.clear();transposed.clear();old.clear();flat.clear();
+    }
+    screen=CreateWindowW(L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,instance,nullptr);
+    if(!screen||!frame.create(930,690)||!base.create(930,690))return 130;
+    for(int y=0;y<frame.h;y++)for(int x=0;x<frame.w;x++)
+        frame.pixels[y*frame.w+x]=blend(0xb2cbe4,0xfdf9f4,limit((y+x/4)*256/620,0,256));
+    selected=true;region={74,56,856,414};tool=ShapeTool;lens();
+    if(!strip.dc||!showPanel())return 131;
+    if(panelControl({pane.left+154,pane.top+23})!=92||panelControl({pane.left+92,pane.top+137})!=101)return 132;
+    hidePanel();
+    auto mouse=[](UINT msg,int x,int y){captureProc(screen,msg,0,MAKELPARAM(x,y));};
+    int bx=bar.left+5+buttonWidth/2,by=bar.top+buttonWidth/2;
+    mouse(WM_LBUTTONDOWN,bx,by);mouse(WM_MOUSEMOVE,bx+buttonWidth,by);
+    if(fabsf(heldAt-1)>.1f)return 151;
+    mouse(WM_LBUTTONUP,bx+buttonWidth,by);
+    if(tool!=ShapeTool)return 152;
+    hidePanel();
+    for(int i=0;i<Marks::Types;i++){
+        Marks::type=i;Marks::ink=i%4;
+        int x=120+i%5*145,y=100+i/5*152;
+        mouse(WM_LBUTTONDOWN,x,y+68);mouse(WM_MOUSEMOVE,x+58,y+31);mouse(WM_LBUTTONUP,x+88,y);
+        if(dragKind||!history.dc||!changed)return 133;
+    }
+    if(Marks::sequence!=2)return 134;
+    Surface expected;
+    if(!expected.take(frame,region))return 135;
+    GdiFlush();
+    for(int i=0;i<10;i++)if(!Marks::step(false))return 136;
+    if(history.dc||Marks::sequence!=1)return 137;
+    for(int i=0;i<10;i++)if(!Marks::step(true))return 138;
+    for(int i=0;i<expected.h;i++)for(int j=0;j<expected.w;j++)
+        if((expected.pixels[i*expected.w+j]&0xffffff)!=(frame.pixels[(i+region.top)*frame.w+region.left+j]&0xffffff))return 139;
+    expected.clear();
+    Marks::type=Marks::Arrow;Marks::ink=1;tool=ShapeTool;lens();
+    if(!showPanel())return 140;
+    Surface scene;if(!scene.create(frame.w,frame.h))return 141;
+    present(scene.dc,frame.bounds());
+    if(!dump(scene,L"fdSnap-shapes.png"))return 142;
+    scene.clear();hidePanel();
+    tool=Mask;style=0;diam=32;
+    mouse(WM_LBUTTONDOWN,130,115);mouse(WM_LBUTTONUP,255,115);
+    imageEdit.turns=1;imageEdit.radius=9;
+    if(!Pins::selection()||Pins::count!=1)return 143;
+    HWND w=Pins::windows[0];
+    auto pin=(Pins::Pin*)GetWindowLongPtrW(w,GWLP_USERDATA);
+    if(!pin||pin->image.w!=hgt(region)||pin->image.h!=wid(region)||pin->text||pin->image.pixels[0])return 144;
+    int k=(200-region.left)*pin->image.w+(region.bottom-1-115);
+    if(pin->image.pixels[k]!=0xff24262a)return 145;
+    double oldZoom=pin->zoom;
+    SendMessageW(w,WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),MAKELPARAM(170,175));
+    if(pin->zoom<=oldZoom)return 146;
+    SendMessageW(w,WM_MOUSEWHEEL,MAKEWPARAM(MK_CONTROL,-WHEEL_DELTA),MAKELPARAM(170,175));
+    if(pin->opacity>=255)return 147;
+    double current=pin->zoom;
+    SendMessageW(w,WM_KEYDOWN,'R',0);
+    if(pin->zoom>=current||!pin->savedZoom)return 153;
+    SendMessageW(w,WM_KEYDOWN,'R',0);
+    if(pin->zoom!=current)return 154;
+    Pins::passthrough(w,true);
+    if(!(GetWindowLongPtrW(w,GWL_EXSTYLE)&WS_EX_TRANSPARENT))return 157;
+    Pins::recall();
+    if(GetWindowLongPtrW(w,GWL_EXSTYLE)&WS_EX_TRANSPARENT)return 158;
+    pin->transform(1,false,false);pin->transform(3,false,false);
+    pin->transform(0,true,false);pin->transform(0,true,false);
+    if(pin->image.pixels[k]!=0xff24262a||pin->image.pixels[0])return 159;
+    pin->modeChange(2);pin->resize({0,0},1,true);
+    U prior=pin->image.pixels[44*pin->image.w+44];
+    if(!pin->beginLine({6,6}))return 168;
+    pin->extend({110,110});pin->drawing=false;
+    if(pin->image.pixels[44*pin->image.w+44]!=0xff24262a||pin->image.pixels[0])return 169;
+    pin->undoLine(false);
+    if(pin->image.pixels[44*pin->image.w+44]!=prior)return 170;
+    pin->undoLine(true);
+    if(pin->image.pixels[44*pin->image.w+44]!=0xff24262a)return 171;
+    SendMessageW(w,WM_KEYDOWN,VK_ESCAPE,0);
+    if(pin->mode||!IsWindow(w))return 172;
+    SendMessageW(w,WM_KEYDOWN,VK_ESCAPE,0);
+    Surface sample;
+    if(Pins::swatch(sample,L"#xeefff",7)||!Pins::swatch(sample,L"#ff3355",7))return 155;
+    GdiFlush();if((sample.pixels[0]&0xffffff)!=0xff3355)return 156;
+    sample.clear();
+    if(Pins::count||Pins::pixels||IsWindow(w))return 148;
+    for(int i=0;i<35;i++)if(!Marks::begin())return 149;
+    if(Marks::older.n>15)return 150;
+    closeCapture();DestroyWindow(screen);screen=nullptr;
+    return 0;
+}
