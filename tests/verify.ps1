@@ -1,0 +1,54 @@
+param([switch]$Formula,[switch]$Benchmark,[switch]$Video)
+$ErrorActionPreference='Stop'
+$root=Split-Path -Parent $PSScriptRoot
+$exe=Join-Path $root 'fdSnap.exe'
+function Invoke-SnapCheck([string]$Mode,[string]$Directory){
+    $p=Start-Process -FilePath $exe -WorkingDirectory $Directory -ArgumentList $Mode -WindowStyle Hidden -PassThru
+    if(!$p.WaitForExit(180000)){$p.Kill();throw "Timeout $Mode"}
+    if($Mode -like '--bench-*'){
+        if($p.ExitCode -lt 10){throw "Benchmark failed $Mode"}
+        return $p.ExitCode
+    }
+    if($p.ExitCode){throw "Failed $Mode ($($p.ExitCode))"}
+    Write-Output "PASS $Mode"
+}
+Invoke-SnapCheck '--self-test' $PSScriptRoot
+Invoke-SnapCheck '--check-text' $PSScriptRoot
+if($Formula){Invoke-SnapCheck '--check-math' $PSScriptRoot}
+$out=Join-Path ([IO.Path]::GetTempPath()) ('fdSnap-glass-'+[Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $out | Out-Null
+Invoke-SnapCheck '--glass-sample' $out
+Invoke-SnapCheck '--menu-sample' $out
+Invoke-SnapCheck '--video-sample' $out
+Invoke-SnapCheck '--settings-sample' $out
+Invoke-SnapCheck '--border-sample' $out
+Invoke-SnapCheck '--selection-test' $out
+Invoke-SnapCheck '--motion-test' $out
+if($Video){
+    $probe=(Get-Command ffprobe.exe -ErrorAction Stop).Source
+    $decode=(Get-Command ffmpeg.exe -ErrorAction Stop).Source
+    $cases=@(
+        @('--test-720',1,1280,720,60,120),
+        @('--test-native',2,954,660,24,48),
+        @('--test-60s',3,1920,1080,30,1800)
+    )
+    foreach($case in $cases){
+        Invoke-SnapCheck $case[0] $out
+        $file=Join-Path $out ("synthetic-"+$case[1]+".mp4")
+        $stream=(& $probe -v error -show_streams -select_streams v:0 -of json $file|ConvertFrom-Json).streams[0]
+        if($stream.codec_name -ne 'h264' -or $stream.width -ne $case[2] -or $stream.height -ne $case[3] -or $stream.r_frame_rate -ne "$($case[4])/1" -or [int]$stream.nb_frames -ne $case[5]){throw "Wrong metadata: $file"}
+        $pts=@(& $probe -v error -select_streams v:0 -show_entries frame=best_effort_timestamp -of csv=p=0 $file | Where-Object {$_ -match '^[0-9]+'} | ForEach-Object {[int64]($_.Split(',')[0])})
+        if($pts.Count -ne $case[5]){throw "Incorrect sample count"}
+        for($i=1;$i -lt $pts.Count;$i++){if($pts[$i] -le $pts[$i-1]){throw "Non-monotonic PTS"}}
+        & $decode -v error -xerror -i $file -f null -
+        if($LASTEXITCODE){throw "Failed decode"}
+        Write-Output "PASS H.264 $($stream.width)x$($stream.height) $($stream.r_frame_rate) fps, $($pts.Count) frames, timestamps and decode"
+    }
+}
+Write-Output "Synthetic samples in $out"
+if($Benchmark){
+    $png=@(1..20 | ForEach-Object {Invoke-SnapCheck '--bench-png' $out}) | Sort-Object
+    Write-Output "PNG 1080p median $(($png[9]+$png[10])/2) us, P95 $($png[18]) us"
+    $runs=@(1..20 | ForEach-Object {Invoke-SnapCheck '--bench-glass' $out}) | Sort-Object
+    Write-Output "400 rebuilds / batch, 20 batches. Median batch mean $(($runs[9]+$runs[10])/2) us, P95 batch mean $($runs[18]) us"
+}

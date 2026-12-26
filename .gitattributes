@@ -1,0 +1,11 @@
+* text=auto eol=lf
+*.png binary
+*.gif binary
+*.mp4 binary
+*.dat binary
+*.ico binary
+*.ttf binary
+*.woff2 binary
+# Keep upstream licenses byte-identical to the distributed copies.
+assets/*-LICENSE.txt -text -whitespace
+assets/*-OFL.txt -text -whitespace

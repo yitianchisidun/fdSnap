@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>fdSnap · 瞬框与飞燕</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f8f8f8;color:#181818;font:14px "Segoe UI","Microsoft YaHei UI",sans-serif}
+main{display:grid;grid-template-columns:1fr 1fr}
+section{text-align:center;min-width:0;background:#fafafa}
+section+section{border-left:1px solid #8884}
+header{display:flex;align-items:center;justify-content:space-between;padding:24px 7%;font-weight:600}
+header a{font-weight:400;font-size:12px;color:inherit;text-underline-offset:4px}
+.hero{width:clamp(144px,23vw,248px);height:auto;display:block;margin:12px auto 4px}
+b{display:block;font:600 36px/1.25 "Segoe UI",sans-serif;letter-spacing:-1.5px}
+.row{display:flex;justify-content:center;align-items:end;gap:clamp(12px,2.9vw,38px);padding:28px 8px}
+figure{margin:0;display:grid;justify-items:center;gap:9px}
+figcaption{font:12px Consolas,monospace;color:#696969}
+.dark{background:#191919;color:#fafafa}
+.dark img{filter:invert(1)}
+.dark figcaption{color:#bfbfbf}
+.task{display:flex;gap:10px;align-items:center;justify-content:center;font-size:14px;padding:0 10px 28px}
+@media(max-width:670px){main{grid-template-columns:1fr}.row{gap:20px}section+section{border:0}}
+</style>
+<main></main>
+<script>
+for (const [label,file] of [['A　瞬框','shutter.png'],['B　飞燕','swift.png']]) {
+ const s=document.createElement('section')
+ const icon=n=>'<img alt="" src="'+file+'" width="'+n+'" height="'+n+'">'
+ const scales='<div class="row">'+[16,20,24,32,48,64].map(n=>'<figure>'+icon(n)+'<figcaption>'+n+' px</figcaption></figure>').join('')+'</div>'
+ s.innerHTML='<header>'+label+'<a href="'+file+'">查看原图 ↗</a></header><img class="hero" src="'+file+'" alt="'+label+'"><b>fdSnap</b>'+scales+'<div class="dark">'+scales+'<div class="task">'+icon(24)+'fdSnap</div></div>'
+ document.querySelector('main').append(s)
+}
+</script>
+</html>

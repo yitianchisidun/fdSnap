@@ -1,0 +1,103 @@
+fdSnap design prototype / Third-party notices
+
+The offline prototype adapts the superellipse distance and refraction functions
+in hlsl_shaders/LiquidGlassPS.hlsl to a CPU Canvas 2D sampler. Changes include
+aspect-ratio correction, edge clamping, local blur, tint and a stationary highlight.
+The prototype does not distribute compiled shaders or third-party demo assets.
+
+https://github.com/b3s3da/LiqiudGlassHLSL/tree/300db29835cfac29c00e374ef658438f8b8deff7
+MIT License
+
+Copyright (c) 2025 uwunervouz
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+UI assets and optional components
+---------------------------------
+Lucide Static 1.96.0, SVG path data and rasterized UI icons.
+https://github.com/lucide-icons/lucide
+See assets/Lucide-LICENSE.txt for the full license and attribution.
+
+fd Sans is a renamed UI subset of Noto Sans SC, static weight 450 and WOFF2.
+https://github.com/google/fonts/tree/main/ofl/notosanssc
+Original font SHA-256 A3041811A78C361B1DE50F953C805E0244951C21C5BD412F7232EF0D899AF0DA
+See assets/NotoSansSC-OFL.txt for copyright and SIL Open Font License 1.1.
+
+RapidLaTeXOCR 0.0.9, Apache-2.0, https://github.com/RapidAI/RapidLaTeXOCR
+The main zip contains only the fdSnap adapter and an optional installer.
+No model weights or Python packages are bundled in that archive.
+The installer fetches dependencies from PyPI and weights from RapidAI's
+v0.0.0 release. Consult upstream licenses before redistributing weights.
+
+Upstream
+https://github.com/OverShifted/LiquidGlass/tree/3797fa541c1f026c521a75885ee271f03bdf9f0f
+MIT License
+
+Copyright (c) 2026 Sepehr Kalanaki
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Color palette
+https://github.com/radix-ui/colors
+MIT License
+
+Copyright (c) 2021-2022 Modulz
+Copyright (c) 2022-Present WorkOS
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+fdSnap Setup for Windows 0.2.3
+Built with Inno Setup 6.7.3, https://jrsoftware.org/
+Copyright (C) 1997-2026 Jordan Russell. All rights reserved.
+Portions Copyright (C) 2000-2026 Martijn Laan. All rights reserved.
+The installer retains the About box and original copyrights.
+Simplified Chinese installer messages maintained by Zhenghan Yang (Kira).
+https://github.com/jrsoftware/issrc/blob/main/Files/Languages/ChineseSimplified.isl

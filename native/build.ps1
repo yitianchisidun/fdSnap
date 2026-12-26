@@ -1,0 +1,27 @@
+param([string]$Zig='zig.exe')
+$ErrorActionPreference='Stop'
+$zigPath=(Get-Command $Zig -ErrorAction Stop).Source
+$root=Split-Path -Parent $PSScriptRoot
+$res=Join-Path ([IO.Path]::GetTempPath()) ("fdSnap-"+[Guid]::NewGuid().ToString("N")+".res")
+Push-Location $PSScriptRoot
+try {
+$fx="$env:windir\Microsoft.NET\Framework64\v4.0.30319"
+$wm="$env:windir\System32\WinMetadata"
+$argsList=@("/nologo","/optimize+","/target:exe","/platform:x64","/out:$root\fdSnap.TextReader.exe")
+foreach($r in @('System.Runtime','System.Runtime.WindowsRuntime','System.Runtime.InteropServices.WindowsRuntime','System.ObjectModel','System.Collections')){$argsList+="/reference:$fx\$r.dll"}
+foreach($r in @('Media','Foundation','Graphics','Globalization','Storage')){$argsList+="/reference:$wm\Windows.$r.winmd"}
+& "$fx\csc.exe" @argsList "$PSScriptRoot\TextReader.cs"
+if($LASTEXITCODE){throw "OCR worker build failed."}
+& $zigPath rc /fo $res fdSnap.rc
+if($LASTEXITCODE){throw "Native build failed."}
+& $zigPath cc -std=c++20 -O2 -s -fno-exceptions -fno-rtti -shared Video.cpp -o ../fdSnap.Video.dll -lmfreadwrite -lmfplat -lmfuuid -lole32 -luuid -luser32 -lgdi32 -ldwmapi
+if($LASTEXITCODE){throw "Video module build failed."}
+& $zigPath cc -std=c++20 -O2 -s -fno-exceptions -fno-rtti -municode '-Wl,--subsystem,windows' fdSnap.cpp $res -o ../fdSnap.exe -lgdiplus -ld2d1 -ldwrite -lshell32 -lole32 -luuid -ldwmapi -luser32 -lgdi32 -lcomdlg32 -ladvapi32 -lbcrypt -lversion
+if($LASTEXITCODE){throw "Native build failed."}
+$p=Start-Process -FilePath "$root\fdSnap.exe" -ArgumentList '--self-test' -WindowStyle Hidden -PassThru -Wait
+"self-test: $($p.ExitCode)"
+if($p.ExitCode){throw "Self-test failed."}
+}finally{
+    Pop-Location
+    if(Test-Path -LiteralPath $res){Remove-Item -LiteralPath $res}
+}

@@ -1,0 +1,97 @@
+#pragma once
+// Exercise native input handling with a deterministic clock. This path never
+// registers hotkeys, writes preferences, reads a user's picture or touches login.
+int motionChecks(bool movie){
+    using namespace Pref;
+    testing=simulated=hot=glass=true;dpi=120;
+    GetModuleFileNameW(nullptr,root,kMax);wcsrchr(root,L'\\')[1]=0;
+    StringCchCopyW(folder,kMax,L"图片\\fdSnap");resources(true);
+    WNDCLASSW spec{};spec.lpfnWndProc=prefProc;spec.lpszClassName=L"fdSnapMotionTest";spec.hInstance=instance;
+    if(!RegisterClassW(&spec))return 90;
+    prefs=createPreferences(spec.lpszClassName);
+    if(!prefs||!canvas.create(px(W),px(H)))return 91;
+    auto mouse=[](UINT message,int x,int y){
+        SendMessageW(prefs,message,0,MAKELPARAM(px(x),px(y)));
+    };
+    auto down=[&](int x,int y){mouse(WM_LBUTTONDOWN,x,y);};
+    auto move=[&](int x,int y){mouse(WM_MOUSEMOVE,x,y);};
+    auto up=[&](int x,int y){mouse(WM_LBUTTONUP,x,y);};
+    auto snapshot=[&](RECT area,LPCWSTR name){
+        SaveTask result{};borrowCrop(result,canvas,area);
+        StringCchCopyW(result.path,kMax,name);return writePng(&result);
+    };
+    auto light=[&](int x,int y){return luminance(canvas.pixels[px(y)*canvas.w+px(x)]);};
+    HANDLE stream=INVALID_HANDLE_VALUE;
+    if(movie){
+        stream=CreateFileW(L"motion.bgra",GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(stream==INVALID_HANDLE_VALUE)return 92;
+    }
+    int64_t times[315]{};
+    LARGE_INTEGER hz,begin,end;QueryPerformanceFrequency(&hz);
+    for(int f=0;f<315;f++){
+        sampleClock=1000+f*1000/60;
+        tick(sampleClock);
+        if(f==12)down(728,221);
+        if(f>=20&&f<=43)move(728-int(17*Liquid::smooth((f-20)/23.f)),221);
+        if(f>=44&&f<64)move(711+int(19*Liquid::smooth((f-44)/18.f)),221);
+        if(f==64)up(730,221);
+        if(f==80)down(84,143);
+        if(f==85)up(84,143);
+        if(f==107)down(728,153);
+        if(f>107&&f<=129)move(728-int(20*Liquid::smooth((f-107)/21.f)),153);
+        if(f==130)up(708,153);
+        if(f==150)down(83,142);
+        if(f>150&&f<=181)move(83,142+int(88*Liquid::smooth((f-150)/31.f)));
+        if(f==182)up(83,230);
+        if(f==207)down(648,153);
+        if(f>207&&f<=242)move(648+int(62*Liquid::smooth((f-207)/35.f)),153);
+        if(f==243)up(710,153);
+        if(f==263)down(90,99);
+        if(f==267)up(90,99);
+        QueryPerformanceCounter(&begin);
+        drawPrefs(canvas.dc);partial=true;GdiFlush();
+        QueryPerformanceCounter(&end);times[f]=(end.QuadPart-begin.QuadPart)*1000000/hz.QuadPart;
+        if(!f&&(light(728,221)<242||light(700,221)>95||light(43,420)>95))return 93;
+
+        if(f==89&&(!slide.active||navPosition(sampleClock)<=0||navPosition(sampleClock)>=1))return 95;
+        if(f==105&&(page!=1||slide.active||!glass))return 96;
+        if(f==149&&snap)return 97;
+        if(f==202&&page!=3)return 98;
+        if(f==261&&rate!=3)return 99;
+        if(f==314&&(page!=0||slide.active||gesture.id!=-1||ticking))return 100;
+        if(f==32&&!snapshot(canvas.bounds(),L"fdSnap-drag.png"))return 101;
+        if(f==32&&(!gesture.down||light(710,221)>155||light(727,221)<175))return 94;
+        if(f==169&&!snapshot(canvas.bounds(),L"fdSnap-nav.png"))return 102;
+        if(f==226&&!snapshot(canvas.bounds(),L"fdSnap-segment.png"))return 103;
+        if(movie){
+            DWORD n=0,bytes=canvas.w*canvas.h*4;
+            if(!WriteFile(stream,canvas.pixels,bytes,&n,nullptr)||bytes!=n)return 104;
+        }
+    }
+    if(movie)CloseHandle(stream);
+    for(int i=1;i<315;i++)for(int j=i;j&&times[j-1]>times[j];j--){
+        auto v=times[j];times[j]=times[j-1];times[j-1]=v;
+    }
+    auto perf=CreateFileW(L"motion-times.txt",GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(perf!=INVALID_HANDLE_VALUE){
+        char msg[160];DWORD n=0;StringCchPrintfA(msg,160,"995x638 315 frames median %lld us P95 %lld us",times[157],times[299]);
+        WriteFile(perf,msg,lstrlenA(msg),&n,nullptr);CloseHandle(perf);
+    }
+    // Interrupted switching, lost capture and cancellation cannot commit a setting.
+    down(728,221);move(705,221);SendMessageW(prefs,WM_KEYDOWN,VK_ESCAPE,0);up(705,221);
+    if(!glass)return 105;
+    useSetting(11);sampleClock+=65;float interrupted=navPosition(sampleClock);
+    useSetting(14);if(fabsf(navPosition(sampleClock)-interrupted)>.01f)return 106;
+    endMotion();page=3;rate=0;drawPrefs(canvas.dc);
+    down(707,153);sampleClock+=48;
+    float between=gesture.value(sampleClock);
+    if(between<=0||between>=3)return 107;
+    up(707,153);
+    if(rate!=3||fabsf(gesture.value(sampleClock)-between)>.01f)return 108;
+    down(520,153);
+    if(fabsf(gesture.value(sampleClock)-between)>.01f)return 109;
+    move(580,153);SendMessageW(prefs,WM_CAPTURECHANGED,0,0);
+    if(pressed!=-1||rate!=3)return 110;
+    endMotion();resources(false);DestroyWindow(prefs);prefs=nullptr;
+    UnregisterClassW(spec.lpszClassName,instance);return 0;
+}

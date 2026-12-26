@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="fdSnap" Language="2052" Codepage="936" Version="0.2.2" Manufacturer="fdSnap" UpgradeCode="DFC164C2-AC1C-46BC-8E8F-44E7067DD862">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited" Platform="x64" SummaryCodepage="936"/>
+    <MajorUpgrade MigrateFeatures="no" DowngradeErrorMessage="已安装更新版本的 fdSnap。"/>
+    <MediaTemplate EmbedCab="yes"/>
+    <Icon Id="App.ico" SourceFile="assets\fdSnap.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="App.ico"/>
+    <Property Id="WIXUI_INSTALLDIR" Value="APPDIR"/>
+    <Property Id="SNAPDESKTOP" Value="1" Secure="yes"/>
+    <Property Id="SNAPLOGIN" Secure="yes"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="UserPrograms" Name="Programs">
+          <Directory Id="APPDIR" Name="fdSnap">
+            <Component Id="AppFiles" Guid="1A1327AC-A616-43C0-912F-047004C96E91" Win64="yes">
+              <RegistryValue Root="HKCU" Key="Software\fdSnap\Installer" Name="App" Type="integer" Value="1" KeyPath="yes"/>
+              <File Id="Main" Source="fdSnap.exe"/>
+              <File Id="Reader" Source="fdSnap.TextReader.exe"/>
+              <File Id="Video" Source="fdSnap.Video.dll"/>
+              <File Id="Notices" Source="THIRD_PARTY_NOTICES.txt"/>
+              <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="fdSnap" Target="[#Main]" WorkingDirectory="APPDIR" Icon="App.ico"/>
+              <RemoveFolder Id="CleanApp" On="uninstall"/>
+            </Component>
+            <Directory Id="Assets" Name="assets">
+              <Component Id="Art" Guid="7F69B561-1692-49C2-8A8D-E0050006778A" Win64="yes">
+                <RegistryValue Root="HKCU" Key="Software\fdSnap\Installer" Name="Assets" Type="integer" Value="1" KeyPath="yes"/>
+                <!-- ASSETS -->
+                <RemoveFolder Id="CleanAssets" On="uninstall"/>
+              </Component>
+            </Directory>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder"/>
+      <Directory Id="DesktopFolder">
+        <Component Id="DesktopShortcut" Guid="C5020B5D-A6CC-4411-A82A-8EEECB7E4969" Win64="yes">
+          <RegistryValue Root="HKCU" Key="Software\fdSnap\Installer" Name="Desktop" Type="integer" Value="1" KeyPath="yes"/>
+          <Shortcut Id="DesktopEntry" Name="fdSnap" Target="[#Main]" WorkingDirectory="APPDIR" Icon="App.ico" Description="打开 fdSnap 设置"/>
+        </Component>
+      </Directory>
+      <Directory Id="StartupFolder">
+        <Component Id="LoginShortcut" Guid="718C358F-A0D1-453E-8AD1-44379A3E54A4" Win64="yes">
+          <RegistryValue Root="HKCU" Key="Software\fdSnap\Installer" Name="Login" Type="integer" Value="1" KeyPath="yes"/>
+          <Shortcut Id="LoginEntry" Name="fdSnap" Target="[#Main]" Arguments="--tray" WorkingDirectory="APPDIR" Icon="App.ico" Description="登录后启动 fdSnap"/>
+        </Component>
+      </Directory>
+    </Directory>
+    <Feature Id="MainFeature" Title="fdSnap" Level="1">
+      <ComponentRef Id="AppFiles"/><ComponentRef Id="Art"/>
+    </Feature>
+    <Feature Id="DesktopFeature" Title="桌面快捷方式" Level="1" AllowAdvertise="no" Display="hidden">
+      <Condition Level="200">NOT SNAPDESKTOP OR SNAPDESKTOP = "0"</Condition>
+      <ComponentRef Id="DesktopShortcut"/>
+    </Feature>
+    <Feature Id="LoginFeature" Title="登录启动" Level="200" AllowAdvertise="no" Display="hidden">
+      <Condition Level="1">SNAPLOGIN = "1"</Condition>
+      <ComponentRef Id="LoginShortcut"/>
+    </Feature>
+    <UI>
+      <Dialog Id="SnapOptionsDlg" Width="370" Height="270" Title="fdSnap 安装选项">
+        <Control Id="Banner" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="yes" Text="WixUI_Bmp_Banner"/>
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="285" Height="16" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}安装选项"/>
+        <Control Id="Subtitle" Type="Text" X="25" Y="24" Width="295" Height="15" Transparent="yes" Text="选择如何打开 fdSnap。"/>
+        <Control Id="Rule" Type="Line" X="0" Y="44" Width="370" Height="0"/>
+        <Control Id="DesktopToggle" Type="CheckBox" X="26" Y="70" Width="311" Height="18" Property="SNAPDESKTOP" CheckBoxValue="1" Text="在桌面创建 fdSnap 快捷方式"/>
+        <Control Id="DesktopDetail" Type="Text" X="38" Y="91" Width="308" Height="19" Text="也可以随时从开始菜单打开。"/>
+        <Control Id="LoginToggle" Type="CheckBox" X="26" Y="122" Width="310" Height="18" Property="SNAPLOGIN" CheckBoxValue="1" Text="登录 Windows 后自动启动"/>
+        <Control Id="LoginDetail" Type="Text" X="38" Y="143" Width="308" Height="29" Text="启动后驻留系统托盘，不会主动截屏。以后可以在通用设置中更改。"/>
+        <Control Id="Line" Type="Line" X="0" Y="234" Width="370" Height="0"/>
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="上一步(&amp;B)">
+          <Publish Event="NewDialog" Value="WelcomeDlg">1</Publish>
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="下一步(&amp;N)">
+          <Publish Event="AddLocal" Value="DesktopFeature" Order="1">SNAPDESKTOP = "1"</Publish>
+          <Publish Event="Remove" Value="DesktopFeature" Order="2">NOT SNAPDESKTOP OR SNAPDESKTOP = "0"</Publish>
+          <Publish Event="AddLocal" Value="LoginFeature" Order="3">SNAPLOGIN = "1"</Publish>
+          <Publish Event="Remove" Value="LoginFeature" Order="4">NOT SNAPLOGIN OR SNAPLOGIN = "0"</Publish>
+          <Publish Event="NewDialog" Value="InstallDirDlg" Order="5">1</Publish>
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="取消">
+          <Publish Event="SpawnDialog" Value="CancelDlg">1</Publish>
+        </Control>
+      </Dialog>
+      <UIRef Id="WixUI_InstallDir"/>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="SnapOptionsDlg" Order="3">NOT Installed</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="SnapOptionsDlg" Order="3">1</Publish>
+    </UI>
+  </Product>
+</Wix>

@@ -1,0 +1,167 @@
+#define UNICODE
+#define _UNICODE
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include "Video.h"
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <strsafe.h>
+#include <dwmapi.h>
+#include <stdint.h>
+
+template<class T> struct Ref {
+    T* v=nullptr;
+    ~Ref(){clear();}
+    void clear(){if(v)v->Release();v=nullptr;}
+    T* operator->(){return v;}
+};
+#define CHECK(x) do {HRESULT hr_=(x);if(FAILED(hr_))return hr_;}while(0)
+namespace {
+struct Capture {
+    HDC src=nullptr,dc=nullptr;
+    HBITMAP dib=nullptr;
+    HGDIOBJ old=nullptr;
+    BYTE* pixels=nullptr;
+    int w=0,h=0;
+    ~Capture(){
+        if(old)SelectObject(dc,old);
+        if(dib)DeleteObject(dib);
+        if(dc)DeleteDC(dc);
+        if(src)ReleaseDC(nullptr,src);
+    }
+    bool setup(VideoJob& job){
+        videoSize(job.area,job.quality,w,h);
+        if(w<32||h<32||w>3840||h>3840)return false;
+        if(!job.syntheticFrames&&!(src=GetDC(nullptr)))return false;
+        dc=CreateCompatibleDC(src);
+        BITMAPINFO bi{};bi.bmiHeader={sizeof(BITMAPINFOHEADER),w,h,1,32,BI_RGB};
+        dib=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,(void**)&pixels,nullptr,0);
+        if(!dc||!dib)return false;
+        old=SelectObject(dc,dib);
+        SetStretchBltMode(dc,HALFTONE);SetBrushOrgEx(dc,0,0,nullptr);
+        return old!=nullptr;
+    }
+    bool grab(VideoJob& job){
+        auto a=job.area;
+        int sw=a.right-a.left,sh=a.bottom-a.top;
+        if(job.syntheticFrames){
+            RECT bounds{0,0,w,h};
+            FillRect(dc,&bounds,(HBRUSH)GetStockObject(WHITE_BRUSH));
+            RECT marker{(LONG)((job.written*9)%(w-30)),8,0,h/3};
+            marker.right=marker.left+28;
+            FillRect(dc,&marker,(HBRUSH)GetStockObject(BLACK_BRUSH));
+            WCHAR n[64];StringCchPrintfW(n,64,L"fdSnap    %lu    %d fps",job.written,job.fps);
+            TextOutW(dc,35,h/2,n,lstrlenW(n));
+        }else{
+            if(sw==w&&sh==h){
+                if(!BitBlt(dc,0,0,w,h,src,a.left,a.top,SRCCOPY|CAPTUREBLT))return false;
+            }else if(!StretchBlt(dc,0,0,w,h,src,a.left,a.top,sw,sh,SRCCOPY|CAPTUREBLT))return false;
+        }
+        return GdiFlush()!=FALSE;
+    }
+};
+HRESULT type(IMFMediaType* t,GUID format,int w,int h,int fps){
+    CHECK(t->SetGUID(MF_MT_MAJOR_TYPE,MFMediaType_Video));
+    CHECK(t->SetGUID(MF_MT_SUBTYPE,format));
+    CHECK(t->SetUINT32(MF_MT_INTERLACE_MODE,MFVideoInterlace_Progressive));
+    CHECK(MFSetAttributeSize(t,MF_MT_FRAME_SIZE,w,h));
+    CHECK(MFSetAttributeRatio(t,MF_MT_FRAME_RATE,fps,1));
+    return MFSetAttributeRatio(t,MF_MT_PIXEL_ASPECT_RATIO,1,1);
+}
+HRESULT start(Ref<IMFSinkWriter>& writer,DWORD& stream,const WCHAR* file,int w,int h,int fps,int quality,bool hw){
+    Ref<IMFAttributes> opts;
+    CHECK(MFCreateAttributes(&opts.v,2));
+    CHECK(opts->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,hw));
+    CHECK(MFCreateSinkWriterFromURL(file,nullptr,opts.v,&writer.v));
+    Ref<IMFMediaType> output,input;
+    CHECK(MFCreateMediaType(&output.v));
+    CHECK(type(output.v,MFVideoFormat_H264,w,h,fps));
+    int bitrate=int((int64_t)w*h*(fps+30)*(quality==0?65:quality==1?90:128)/1000);
+    CHECK(output->SetUINT32(MF_MT_AVG_BITRATE,bitrate<700000?700000:bitrate>80000000?80000000:bitrate));
+    CHECK(writer->AddStream(output.v,&stream));
+    CHECK(MFCreateMediaType(&input.v));
+    CHECK(type(input.v,MFVideoFormat_RGB32,w,h,fps));
+    CHECK(input->SetUINT32(MF_MT_DEFAULT_STRIDE,(UINT32)(-4*w)));
+    CHECK(writer->SetInputMediaType(stream,input.v,nullptr));
+    return writer->BeginWriting();
+}
+HRESULT write(IMFSinkWriter* writer,DWORD stream,Capture& frame,LONGLONG index,int fps,bool gap){
+    const DWORD bytes=frame.w*frame.h*4;
+    Ref<IMFMediaBuffer> buffer;
+    Ref<IMFSample> sample;
+    CHECK(MFCreateMemoryBuffer(bytes,&buffer.v));
+    BYTE* p=nullptr;CHECK(buffer->Lock(&p,nullptr,nullptr));
+    CopyMemory(p,frame.pixels,bytes);
+    CHECK(buffer->Unlock());CHECK(buffer->SetCurrentLength(bytes));
+    CHECK(MFCreateSample(&sample.v));CHECK(sample->AddBuffer(buffer.v));
+    LONGLONG t=index*10000000/fps;
+    CHECK(sample->SetSampleTime(t));CHECK(sample->SetSampleDuration((index+1)*10000000/fps-t));
+    if(gap)CHECK(sample->SetUINT32(MFSampleExtension_Discontinuity,TRUE));
+    return writer->WriteSample(stream,sample.v);
+}
+LONGLONG ticks(){LARGE_INTEGER t;QueryPerformanceCounter(&t);return t.QuadPart;}
+HRESULT run(VideoJob& job,const WCHAR* file){
+    Capture frame;
+    if(!frame.setup(job))return E_INVALIDARG;
+    Ref<IMFSinkWriter> writer;DWORD stream=0;
+    HRESULT result=start(writer,stream,file,frame.w,frame.h,job.fps,job.quality,true);
+    if(FAILED(result)){
+        writer.clear();
+        CHECK(start(writer,stream,file,frame.w,frame.h,job.fps,job.quality,false));
+    }
+    if(!job.syntheticFrames)DwmFlush();
+    LARGE_INTEGER freq{};QueryPerformanceFrequency(&freq);
+    LONGLONG begin=ticks(),next=0;
+    while(WaitForSingleObject(job.stop,0)==WAIT_TIMEOUT){
+        if(job.syntheticFrames&&job.written>=job.syntheticFrames)break;
+        if(InterlockedCompareExchange(&job.paused,0,0)){
+            LONGLONG before=ticks();
+            while(InterlockedCompareExchange(&job.paused,0,0)&&WaitForSingleObject(job.stop,35)==WAIT_TIMEOUT){}
+            begin+=ticks()-before;
+            continue;
+        }
+        LONGLONG due=next;
+        if(!job.syntheticFrames){
+            LONGLONG elapsed=ticks()-begin;
+            LONGLONG left=next*freq.QuadPart/job.fps-elapsed;
+            if(left>0){
+                WaitForSingleObject(job.stop,(DWORD)((left*1000+freq.QuadPart-1)/freq.QuadPart));
+                continue;
+            }
+            due=elapsed*job.fps/freq.QuadPart;
+            if(due<next)due=next;
+        }
+        if(!frame.grab(job)){result=E_FAIL;break;}
+        result=write(writer.v,stream,frame,due,job.fps,due!=next);
+        if(FAILED(result))break;
+        job.missed+=(DWORD)(due-next);job.written++;next=due+1;
+    }
+    LONGLONG finish=ticks();
+    HRESULT closed=writer->Finalize();
+    writer.clear();
+    job.finishMs=(DWORD)((ticks()-finish)*1000/freq.QuadPart);
+    if(!job.written)return FAILED(result)?result:E_ABORT;
+    return FAILED(closed)?closed:FAILED(result)?S_FALSE:S_OK;
+}
+}
+extern "C" __declspec(dllexport) HRESULT WINAPI RecordVideo(VideoJob* job){
+    if(!job||job->fps<1||job->fps>60)return E_INVALIDARG;
+    WCHAR tmp[1152];
+    CHECK(StringCchPrintfW(tmp,1152,L"%s.%lu.%llu.partial.mp4",job->path,GetCurrentProcessId(),GetTickCount64()));
+    CHECK(CoInitializeEx(nullptr,COINIT_MULTITHREADED));
+    HRESULT result=MFStartup(MF_VERSION,MFSTARTUP_LITE);
+    if(SUCCEEDED(result)){
+        HANDLE file=CreateFileW(tmp,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(file==INVALID_HANDLE_VALUE)result=HRESULT_FROM_WIN32(GetLastError());
+        else{
+            CloseHandle(file);result=run(*job,tmp);
+            if(SUCCEEDED(result)){
+                if(!MoveFileExW(tmp,job->path,MOVEFILE_WRITE_THROUGH|(job->replace?MOVEFILE_REPLACE_EXISTING:0)))
+                    result=HRESULT_FROM_WIN32(GetLastError());
+            }else if(!job->written)DeleteFileW(tmp);
+        }
+        MFShutdown();
+    }
+    CoUninitialize();return result;
+}

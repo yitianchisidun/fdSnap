@@ -1,0 +1,91 @@
+#pragma once
+// Cache grayscale coverage only. Glass never touches the glyph shapes.
+// Pack misses into one narrow DWrite atlas with integer-pixel origins.
+struct TextCache {
+    struct Glyph {
+        TypeLayer::Run key{};
+        BYTE* coverage=nullptr;
+        unsigned stamp=0;
+        bool matches(const TypeLayer::Run& b)const{
+            return coverage&&b.bold==key.bold&&b.size==key.size&&b.align==key.align&&
+                wid(b.bounds)==wid(key.bounds)&&hgt(b.bounds)==hgt(key.bounds)&&
+                lstrcmpW(b.text,key.text)==0;
+        }
+        void clear(){
+            if(coverage){HeapFree(GetProcessHeap(),0,coverage);coverage=nullptr;}
+            SecureZeroMemory(&key,sizeof key);stamp=0;
+        }
+    } glyphs[96];
+    unsigned epoch=0;
+    void clear(){for(auto& a:glyphs)a.clear();}
+    void draw(HDC dc,RECT zone){
+        auto& layer=typeLayer;
+        int count=layer.used;
+        DIBSECTION img{};
+        if(!count)return;
+        if(GetObjectW(GetCurrentObject(dc,OBJ_BITMAP),sizeof(img),&img)!=sizeof(img)||
+           !img.dsBm.bmBits||img.dsBm.bmBitsPixel!=32){layer.flush(dc,zone);return;}
+        int pitch=img.dsBm.bmWidthBytes/4;
+        auto pixels=(U*)img.dsBm.bmBits;
+        struct Slot {Glyph* entry;RECT box;U ink;int row;};
+        Slot slots[48]{};
+        int w=0,h=0;
+        ++epoch;
+        for(int i=0;i<count;i++){
+            auto& a=layer.runs[i];RECT box=a.bounds;int n=wid(box),m=hgt(box);
+            if(n<1||m<1||n>4096||m>512){layer.flush(dc,zone);return;}
+            Glyph* selected=nullptr;Glyph* oldest=glyphs;
+            for(auto& item:glyphs){
+                if(item.matches(a)){selected=&item;break;}
+                if(item.stamp<oldest->stamp)oldest=&item;
+            }
+            int row=-1;
+            if(!selected){
+                selected=oldest;selected->clear();selected->key=a;
+                row=h;h+=m;w=hi(w,n);
+            }
+            selected->stamp=epoch;slots[i]={selected,box,a.color,row};
+        }
+        if(h){
+            Surface raster;
+            if(!raster.create(w,h)){clear();layer.flush(dc,zone);return;}
+            FillMemory(raster.pixels,w*h*4,255);
+            layer.used=0;
+            for(int i=0;i<count;i++)if(slots[i].row>=0){
+                auto& s=slots[i];auto& a=s.entry->key;
+                layer.add({0,s.row,wid(s.box),s.row+hgt(s.box)},a.text,a.size,0,a.bold,a.align);
+            }
+            layer.flush(raster.dc,raster.bounds());GdiFlush();
+            for(int i=0;i<count;i++)if(slots[i].row>=0){
+                auto& s=slots[i];int width=wid(s.box),height=hgt(s.box);
+                auto& dst=s.entry->coverage;
+                dst=(BYTE*)HeapAlloc(GetProcessHeap(),0,width*height);
+                if(!dst){
+                    layer.used=0;
+                    for(int j=0;j<count;j++){
+                        auto& b=slots[j];auto& a=b.entry->key;
+                        layer.add(b.box,a.text,a.size,b.ink,a.bold,a.align);
+                    }
+                    raster.clear();clear();layer.flush(dc,zone);return;
+                }
+                for(int y=0;y<height;y++)for(int x=0;x<width;x++)
+                    dst[y*width+x]=255-(raster.pixels[(s.row+y)*w+x]&255);
+            }
+            raster.clear();
+        }
+        layer.used=0;GdiFlush();
+        RECT bounds{0,0,img.dsBm.bmWidth,img.dsBm.bmHeight};
+        for(int i=0;i<count;i++){
+            auto& s=slots[i];RECT clip;
+            if(!IntersectRect(&clip,&bounds,&s.box))continue;
+            for(int y=clip.top;y<clip.bottom;y++){
+                auto alpha=s.entry->coverage+(y-s.box.top)*wid(s.box);
+                auto dst=pixels+y*pitch;
+                for(int x=clip.left;x<clip.right;x++){
+                    int a=alpha[x-s.box.left];
+                    if(a)dst[x]=a==255?s.ink:blend(dst[x],s.ink,a);
+                }
+            }
+        }
+    }
+} textCache;

@@ -1,0 +1,1246 @@
+#define UNICODE
+#define _UNICODE
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <windowsx.h>
+#include <commdlg.h>
+#include <objidl.h>
+#include <gdiplus.h>
+#include <d2d1.h>
+#include <dwrite.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <dwmapi.h>
+#include <strsafe.h>
+#include <math.h>
+#include <stdint.h>
+#include "Video.h"
+#include <stdio.h>
+using namespace Gdiplus;
+using U=uint32_t;
+void* operator new(size_t n){void* p=HeapAlloc(GetProcessHeap(),HEAP_GENERATE_EXCEPTIONS,n);return p;}
+void operator delete(void* p) noexcept {if(p)HeapFree(GetProcessHeap(),0,p);}
+void operator delete(void* p,size_t) noexcept {if(p)HeapFree(GetProcessHeap(),0,p);}
+constexpr UINT Tray=WM_APP+2, Result=WM_APP+3, Saved=WM_APP+4;
+constexpr int kStart=501,kSetup=502,kExit=503,kChoose=504,kAuto=505,kAsk=506,kSnap=507,kGlass=508,kOk=509;
+constexpr int kMax=1024;
+HINSTANCE instance;HWND host,screen,prefs,editor;
+HFONT font;NOTIFYICONDATAW tray{};UINT taskbar;bool hot=false,testing=false;
+WCHAR root[kMax],cfg[kMax],folder[kMax],startLink[kMax],fontFile[kMax];
+int rate=2,quality=1;
+bool automaticText=true,softDim=true;
+UINT keyMods=MOD_ALT,keyCode='A',keyId=1;
+constexpr int fpsList[]={15,24,30,60};
+bool glass=false,snap=true,ask=true;
+int thickness=4,diam=48,grain=16,style=0,txtSize=26;
+int lo(int a,int b){return a<b?a:b;}
+int hi(int a,int b){return a>b?a:b;}
+int limit(int v,int m,int n){return hi(m,lo(v,n));}
+int wid(RECT a){return a.right-a.left;}
+int hgt(RECT a){return a.bottom-a.top;}
+RECT between(POINT a,POINT b){return {lo(a.x,b.x),lo(a.y,b.y),hi(a.x,b.x),hi(a.y,b.y)};}
+void say(HWND w,const wchar_t* s){if(!testing)MessageBoxW(w,s,L"fdSnap",MB_OK|MB_ICONINFORMATION);}
+void filePath(WCHAR* out,const WCHAR* part){StringCchPrintfW(out,kMax,L"%s%s",root,part);}
+bool exists(const WCHAR* p){return GetFileAttributesW(p)!=INVALID_FILE_ATTRIBUTES;}
+bool isDir(const WCHAR* p){auto a=GetFileAttributesW(p);return a!=INVALID_FILE_ATTRIBUTES&&(a&FILE_ATTRIBUTE_DIRECTORY);}
+void paths(){
+    GetModuleFileNameW(nullptr,root,kMax);
+    wcsrchr(root,L'\\')[1]=0;
+    filePath(fontFile,L"assets\\fdSans.ttf");
+    WCHAR p[MAX_PATH];
+    SHGetFolderPathW(nullptr,CSIDL_LOCAL_APPDATA,nullptr,0,p);
+    StringCchPrintfW(cfg,kMax,L"%s\\fdSnap",p);
+    CreateDirectoryW(cfg,nullptr);StringCchCatW(cfg,kMax,L"\\prefs.ini");
+    SHGetFolderPathW(nullptr,CSIDL_STARTUP,nullptr,0,p);
+    StringCchPrintfW(startLink,kMax,L"%s\\fdSnap.lnk",p);
+    SHGetFolderPathW(nullptr,CSIDL_MYPICTURES,nullptr,0,p);
+    StringCchCatW(p,MAX_PATH,L"\\fdSnap");
+    GetPrivateProfileStringW(L"ui",L"folder",p,folder,kMax,cfg);
+    auto option=[](LPCWSTR key,int d,int a,int b){return limit(GetPrivateProfileIntW(L"ui",key,d,cfg),a,b);};
+    automaticText=option(L"ocr",1,0,1);softDim=option(L"shadeOutside",1,0,1);
+    keyMods=option(L"mods",MOD_ALT,1,7);keyCode=option(L"key",'A','A','Z');
+    if(!(keyMods&(MOD_ALT|MOD_CONTROL)))keyMods=MOD_ALT;
+    rate=option(L"rate",2,0,3);quality=option(L"quality",1,0,2);
+    snap=option(L"snap",1,0,1);glass=option(L"glassOptIn",0,0,1);ask=option(L"ask",1,0,1);
+    thickness=option(L"pen",4,1,16);diam=option(L"brush",48,6,160);grain=option(L"grain",16,4,48);
+    style=option(L"style",0,0,3)==3?3:0;txtSize=option(L"size",26,12,96);
+}
+bool remember(){
+    if(testing)return true;
+    WCHAR tmp[kMax],buf[1900];StringCchPrintfW(tmp,kMax,L"%s.new",cfg);
+    HRESULT hr=StringCchPrintfW(buf,1900,L"\xfeff[ui]\r\nfolder=%s\r\nsnap=%d\r\nglassOptIn=%d\r\nask=%d\r\npen=%d\r\nbrush=%d\r\ngrain=%d\r\nstyle=%d\r\nsize=%d\r\nrate=%d\r\nquality=%d\r\nocr=%d\r\nshadeOutside=%d\r\nmods=%u\r\nkey=%u\r\n",folder,snap,glass,ask,thickness,diam,grain,style,txtSize,rate,quality,automaticText,softDim,keyMods,keyCode);
+    if(FAILED(hr))return false;
+    HANDLE h=CreateFileW(tmp,GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(h==INVALID_HANDLE_VALUE)return false;
+    DWORD n=0,bytes=lstrlenW(buf)*2;
+    bool ok=WriteFile(h,buf,bytes,&n,nullptr)&&n==bytes&&FlushFileBuffers(h);CloseHandle(h);
+    if(ok&&MoveFileExW(tmp,cfg,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))return true;
+    DeleteFileW(tmp);return false;
+}
+// Only manage our own shortcut, and only after an explicit change in Settings.
+bool startup(bool enable){
+    if(enable==exists(startLink))return true;
+    if(!enable){
+        IShellLinkW* existing=nullptr;IPersistFile* data=nullptr;WCHAR path[kMax],current[kMax],args[128];
+        GetModuleFileNameW(nullptr,current,kMax);
+        bool mine=SUCCEEDED(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&existing)))&&
+            SUCCEEDED(existing->QueryInterface(IID_PPV_ARGS(&data)))&&SUCCEEDED(data->Load(startLink,STGM_READ))&&
+            SUCCEEDED(existing->GetPath(path,kMax,nullptr,SLGP_RAWPATH))&&!lstrcmpiW(current,path)&&
+            SUCCEEDED(existing->GetArguments(args,128))&&!lstrcmpW(args,L"--tray");
+        if(data)data->Release();if(existing)existing->Release();
+        return mine&&DeleteFileW(startLink)!=0;
+    }
+    IShellLinkW* link=nullptr;IPersistFile* f=nullptr;WCHAR exe[kMax];
+    GetModuleFileNameW(nullptr,exe,kMax);
+    bool ok=SUCCEEDED(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&link)))&&
+        SUCCEEDED(link->SetPath(exe))&&SUCCEEDED(link->SetWorkingDirectory(root))&&
+        SUCCEEDED(link->SetArguments(L"--tray"))&&SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&f)))&&
+        SUCCEEDED(f->Save(startLink,TRUE));
+    if(f)f->Release();if(link)link->Release();return ok;
+}
+void chooseFolder(){
+    IFileDialog* d=nullptr;
+    if(FAILED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&d))))return;
+    DWORD opts=0;d->GetOptions(&opts);d->SetOptions(opts|FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM|FOS_DONTADDTORECENT);
+    if(SUCCEEDED(d->Show(prefs))){
+        IShellItem* i=nullptr;PWSTR p=nullptr;
+        if(SUCCEEDED(d->GetResult(&i))){
+            if(SUCCEEDED(i->GetDisplayName(SIGDN_FILESYSPATH,&p))){StringCchCopyW(folder,kMax,p);CoTaskMemFree(p);}
+            i->Release();
+        }
+    }
+    d->Release();
+}
+enum Tool {Move,PenTool,Mask,TextTool,Undo,Adjust,Record,Save,Copy,Cancel,Count};
+int tool=Move,hover=-1;
+Bitmap* icons[Count];WCHAR const* iconFiles[]={L"move",L"pen",L"mask",L"type",L"undo",L"screen",L"record",L"save",L"copy",L"back"};
+void loadIcons(bool load){
+    for(int i=0;i<Count;i++){
+        if(i==Adjust)continue;
+        if(load&&!icons[i]){
+            WCHAR path[kMax];StringCchPrintfW(path,kMax,L"%sassets\\%s.png",root,iconFiles[i]);
+            icons[i]=Bitmap::FromFile(path);
+        }else if(!load){delete icons[i];icons[i]=nullptr;}
+    }
+}
+struct Surface{
+    HDC dc{};HBITMAP bmp{};HGDIOBJ prev{};U* pixels{};int w{},h{};
+    bool create(int width,int height){
+        clear();
+        if(width<1||height<1||int64_t(width)*height>64000000)return false;
+        w=width;h=height;
+        BITMAPINFO bi{};bi.bmiHeader={sizeof(BITMAPINFOHEADER),w,-h,1,32,BI_RGB};
+        dc=CreateCompatibleDC(nullptr);bmp=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,(void**)&pixels,nullptr,0);
+        if(!dc||!bmp){clear();return false;}
+        prev=SelectObject(dc,bmp);return true;
+    }
+    void clear(){
+        if(dc&&prev)SelectObject(dc,prev);
+        if(bmp)DeleteObject(bmp);if(dc)DeleteDC(dc);
+        bmp=nullptr;dc=nullptr;prev=nullptr;pixels=nullptr;
+    }
+    bool take(Surface& src,RECT a){
+        return create(wid(a),hgt(a))&&BitBlt(dc,0,0,w,h,src.dc,a.left,a.top,SRCCOPY);
+    }
+    RECT bounds()const{return {0,0,w,h};}
+};
+Surface frame,base,edit,history,strip;
+struct Word{RECT r;int line,n;WCHAR text[257];};
+struct Words{int id,count;bool formula;Word items[4096];};
+Words* words=nullptr;
+int generation=0,first=-1,last=-1,originX,originY,dragKind=0,hotEdge=0;
+bool selected=false,changed=false,saving=false,secureMode=true;
+RECT region{},bar{},oldRegion{},targets[512];int numTargets;
+POINT down{},previous{},textPos{};
+DWORD workerBusy=0;bool pendingFormula=false;
+struct ImageOptions{
+    int turns=0,radius=0;
+    bool mirrorX=false,mirrorY=false;
+    bool any()const{return turns||radius||mirrorX||mirrorY;}
+} imageEdit;
+void hidePanel();
+#include "Displays.h"
+void freeText(){
+    KillTimer(screen,1);pendingFormula=false;generation++;first=last=-1;
+    if(words){SecureZeroMemory(words,sizeof(Words));HeapFree(GetProcessHeap(),0,words);words=nullptr;}
+}
+void queueText(){freeText();if(selected&&!changed&&!imageEdit.any()&&automaticText)SetTimer(screen,1,285,nullptr);}
+VOID CALLBACK expireWorker(PVOID handle,BOOLEAN){TerminateProcess((HANDLE)handle,124);}
+struct Job{bool formula;int id,w,h;U data[1];};
+bool exact(HANDLE h,void* p,DWORD bytes){
+    DWORD n=0;while(bytes){if(!ReadFile(h,p,bytes,&n,nullptr)||!n)return false;bytes-=n;p=(BYTE*)p+n;}return true;
+}
+DWORD WINAPI recognize(LPVOID param){
+    auto j=(Job*)param;
+    auto found=(Words*)HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(Words));
+    if(found){found->id=j->id;found->formula=j->formula;}
+    SECURITY_ATTRIBUTES sa={sizeof(sa),nullptr,TRUE};
+    HANDLE inR=nullptr,inW=nullptr,outR=nullptr,outW=nullptr;
+    PROCESS_INFORMATION pi{};STARTUPINFOW si{};si.cb=sizeof si;
+    WCHAR exe[kMax]{},args[kMax*3]{};
+    if(j->formula){
+        DWORD bytes=sizeof exe;
+        WCHAR script[kMax];filePath(script,L"optional\\formula\\reader.py");
+        if(exists(script)&&RegGetValueW(HKEY_CURRENT_USER,L"Software\\Python\\PythonCore\\3.12\\InstallPath",L"ExecutablePath",RRF_RT_REG_SZ,nullptr,exe,&bytes)==ERROR_SUCCESS)
+            StringCchPrintfW(args,kMax*3,L"\"%s\" -I -B -S \"%s\"",exe,script);
+    }else{
+        filePath(exe,L"fdSnap.TextReader.exe");
+    }
+    if(found&&(!j->formula||args[0])&&CreatePipe(&inR,&inW,&sa,0)&&CreatePipe(&outR,&outW,&sa,0)&&
+        SetHandleInformation(inW,HANDLE_FLAG_INHERIT,0)&&SetHandleInformation(outR,HANDLE_FLAG_INHERIT,0)){
+        si.dwFlags=STARTF_USESTDHANDLES;si.hStdInput=inR;si.hStdOutput=outW;si.hStdError=outW;
+        HANDLE err=CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_WRITE|FILE_SHARE_READ,&sa,OPEN_EXISTING,0,nullptr);
+        if(err!=INVALID_HANDLE_VALUE)si.hStdError=err;
+        bool started=CreateProcessW(exe,args[0]?args:nullptr,nullptr,nullptr,TRUE,CREATE_NO_WINDOW,nullptr,root,&si,&pi)!=FALSE;
+        if(err!=INVALID_HANDLE_VALUE)CloseHandle(err);
+        if(started){
+            HANDLE watchdog=nullptr;
+            if(!CreateTimerQueueTimer(&watchdog,nullptr,expireWorker,pi.hProcess,j->formula?30000:15000,0,WT_EXECUTEONLYONCE))TerminateProcess(pi.hProcess,124);
+            CloseHandle(inR);inR=nullptr;CloseHandle(outW);outW=nullptr;
+            DWORD n=0,bytes=8+j->w*j->h*4;
+            bool sent=WriteFile(inW,&j->w,bytes,&n,nullptr)&&n==bytes;
+            CloseHandle(inW);inW=nullptr;
+            while(sent&&found->count<4096){
+                int v[6];if(!exact(outR,v,sizeof v)||v[5]<1||v[5]>256)break;
+                Word& w=found->items[found->count];
+                if(!exact(outR,w.text,v[5]*2))break;
+                w.r={v[0],v[1],v[0]+v[2],v[1]+v[3]};w.n=v[5];w.line=v[4];found->count++;
+            }
+            CloseHandle(outR);outR=nullptr;
+            DWORD status=0;
+            if(WaitForSingleObject(pi.hProcess,2000)!=WAIT_OBJECT_0){TerminateProcess(pi.hProcess,124);found->count=0;}
+            if(!GetExitCodeProcess(pi.hProcess,&status)||status!=0)found->count=0;
+            if(watchdog)DeleteTimerQueueTimer(nullptr,watchdog,INVALID_HANDLE_VALUE);
+            CloseHandle(pi.hThread);CloseHandle(pi.hProcess);
+        }
+    }
+    HANDLE handles[]={inR,inW,outR,outW};for(HANDLE h:handles)if(h)CloseHandle(h);
+    SecureZeroMemory(j->data,j->w*j->h*4);HeapFree(GetProcessHeap(),0,j);
+    if(!PostMessageW(host,Result,0,(LPARAM)found)&&found)HeapFree(GetProcessHeap(),0,found);
+    return 0;
+}
+void recognizeLater(){
+    if(workerBusy||dragKind)return;
+    KillTimer(screen,1);
+    int w=wid(region),h=hgt(region);
+    if(changed||imageEdit.any()||!selected||w<8||h<8||w>4096||h>4096||int64_t(w)*h>9000000)return;
+    auto j=(Job*)HeapAlloc(GetProcessHeap(),0,sizeof(Job)+w*h*4);if(!j)return;
+    j->formula=pendingFormula;pendingFormula=false;j->w=w;j->h=h;j->id=generation;GdiFlush();
+    for(int y=0;y<h;y++)CopyMemory(j->data+w*y,frame.pixels+frame.w*(region.top+y)+region.left,w*4);
+    bool math=j->formula;HANDLE thread=CreateThread(nullptr,0,recognize,j,0,nullptr);
+    if(thread){CloseHandle(thread);workerBusy=math?2:1;}else HeapFree(GetProcessHeap(),0,j);
+}
+int wordAt(POINT p,bool closest=false){
+    if(!words||words->formula||!PtInRect(&region,p)||changed)return -1;
+    int best=-1,dist=INT_MAX;
+    p.x-=region.left;p.y-=region.top;
+    for(int i=0;i<words->count;i++){
+        RECT a=words->items[i].r;InflateRect(&a,2,2);if(PtInRect(&a,p))return i;
+        if(closest){int score=abs((a.top+a.bottom)/2-p.y)*3+abs((a.left+a.right)/2-p.x);if(score<dist){best=i;dist=score;}}
+    }
+    return best;
+}
+#include "ImageEdit.h"
+bool copyOut(){
+    if(imageEdit.any())return copyTransformed();
+    bool text=words&&first>=0&&last>=0&&!changed;
+    HGLOBAL mem=GlobalAlloc(GMEM_MOVEABLE|GMEM_ZEROINIT,text?sizeof(WCHAR)*1100000:40+wid(region)*hgt(region)*4);
+    if(!mem)return false;
+    BYTE* p=(BYTE*)GlobalLock(mem);
+    if(!p){GlobalFree(mem);return false;}
+    if(text){
+        WCHAR* out=(WCHAR*)p;int row=-1;
+        for(int i=lo(first,last);i<=hi(first,last);i++){
+            const auto& w=words->items[i];
+            if(row>=0&&row!=w.line){*out++='\r';*out++='\n';}
+            else if(!words->formula&&row>=0&&out[-1]<128&&w.text[0]<128)*out++=' ';
+            CopyMemory(out,w.text,w.n*2);out+=w.n;row=w.line;
+        }
+    }else{
+        int w=wid(region),h=hgt(region);
+        *(BITMAPINFOHEADER*)p={40,w,h,1,32,BI_RGB};GdiFlush();
+        for(int y=0;y<h;y++)CopyMemory(p+40+(h-1-y)*w*4,frame.pixels+(region.top+y)*frame.w+region.left,w*4);
+    }
+    GlobalUnlock(mem);
+    bool ok=false;
+    if(OpenClipboard(screen)){if(EmptyClipboard())ok=SetClipboardData(text?CF_UNICODETEXT:CF_DIB,mem)!=nullptr;CloseClipboard();}
+    if(!ok)GlobalFree(mem);return ok;
+}
+
+struct SaveTask{Surface pixels;WCHAR path[kMax];bool replace,alpha=false;int stride=0;ImageOptions options{};};
+void borrowCrop(SaveTask& t,Surface& source,RECT r){
+    // The editor holds the frozen DIB and rejects edits/close until Saved.
+    t.pixels.w=wid(r);t.pixels.h=hgt(r);t.stride=source.w*4;
+    t.pixels.pixels=source.pixels+source.w*r.top+r.left;
+}
+bool writePng(SaveTask* t){
+    if(t->options.any()){
+        auto& s=t->pixels;
+        SaveTask rotated{};rotated.replace=t->replace;StringCchCopyW(rotated.path,kMax,t->path);
+        bool odd=t->options.turns%2;
+        if(!rotated.pixels.create(odd?s.h:s.w,odd?s.w:s.h))return false;
+        transformPixels(s.pixels,t->stride?t->stride/4:s.w,s.w,s.h,t->options,rotated.pixels.pixels);
+        rotated.alpha=true;
+        bool ok=writePng(&rotated);rotated.pixels.clear();return ok;
+    }
+    const CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0x00,0,0xf8,0x1e,0xf3,0x2e}};
+    WCHAR tmp[kMax];if(FAILED(StringCchPrintfW(tmp,kMax,L"%s.%lu.tmp",t->path,GetCurrentProcessId())))return false;
+    HANDLE file=CreateFileW(tmp,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(file==INVALID_HANDLE_VALUE)return false;
+    CloseHandle(file);
+    auto& s=t->pixels;Bitmap b(s.w,s.h,t->stride?t->stride:s.w*4,t->alpha?PixelFormat32bppARGB:PixelFormat32bppRGB,(BYTE*)s.pixels);
+    bool ok=b.Save(tmp,&png,nullptr)==Ok&&MoveFileExW(tmp,t->path,MOVEFILE_WRITE_THROUGH|(t->replace?MOVEFILE_REPLACE_EXISTING:0));
+    if(!ok)DeleteFileW(tmp);return ok;
+}
+DWORD WINAPI saveThread(LPVOID p){
+    auto t=(SaveTask*)p;bool ok=writePng(t);t->pixels.clear();delete t;
+    PostMessageW(host,Saved,ok,0);return 0;
+}
+void save(){
+    if(saving)return;
+    SYSTEMTIME d;GetLocalTime(&d);WCHAR name[100];
+    StringCchPrintfW(name,100,L"fdSnap-%04d%02d%02d-%02d%02d%02d-%03d.png",d.wYear,d.wMonth,d.wDay,d.wHour,d.wMinute,d.wSecond,d.wMilliseconds);
+    auto t=new SaveTask{};t->replace=ask;
+    if(ask){
+        StringCchCopyW(t->path,kMax,name);
+        OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.hwndOwner=screen;o.lpstrFile=t->path;o.nMaxFile=kMax;
+        o.lpstrFilter=L"PNG 图片\0*.png\0";o.lpstrDefExt=L"png";o.lpstrInitialDir=folder;
+        o.Flags=OFN_OVERWRITEPROMPT|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_DONTADDTORECENT;
+        if(!GetSaveFileNameW(&o)){delete t;return;}
+    }else{
+        if(!isDir(folder)&&SHCreateDirectoryExW(screen,folder,nullptr)!=ERROR_SUCCESS){
+            say(screen,L"保存目录不可用，请在设置中更改。");delete t;return;
+        }
+        if(FAILED(StringCchPrintfW(t->path,kMax,L"%s\\%s",folder,name))){delete t;return;}
+    }
+    if(!frame.dc||!selected){delete t;return;}
+    GdiFlush();borrowCrop(*t,frame,region);t->options=imageEdit;saving=true;
+    HANDLE h=CreateThread(nullptr,0,saveThread,t,0,nullptr);
+    if(h)CloseHandle(h);else{saving=false;t->pixels.clear();delete t;say(screen,L"无法启动保存任务。");}
+}
+BOOL CALLBACK enumTarget(HWND window,LPARAM){
+    if(!IsWindowVisible(window)||IsIconic(window)||window==GetShellWindow()||window==screen||window==host||numTargets>=512)return TRUE;
+    WCHAR cls[80]{};GetClassNameW(window,cls,80);
+    if(!lstrcmpW(cls,L"WorkerW")||!lstrcmpW(cls,L"Progman"))return TRUE;
+    int cloaked=0;DwmGetWindowAttribute(window,DWMWA_CLOAKED,&cloaked,sizeof cloaked);
+    if(cloaked||GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_TRANSPARENT)return TRUE;
+    RECT b,t;if(FAILED(DwmGetWindowAttribute(window,DWMWA_EXTENDED_FRAME_BOUNDS,&b,sizeof b))&&!GetWindowRect(window,&b))return TRUE;
+    OffsetRect(&b,-originX,-originY);RECT bounds=frame.bounds();
+    if(IntersectRect(&t,&b,&bounds)&&wid(t)>18&&hgt(t)>18){owners[numTargets]=window;targets[numTargets++]=t;}
+    return TRUE;
+}
+RECT target(POINT p){
+    RECT empty{};
+    if(!snap||(!testing&&GetKeyState(VK_MENU)<0))return empty;
+    for(int i=0;i<numTargets;i++)if(PtInRect(targets+i,p))return windowsOnly?targets[i]:elementAt(owners[i],p,targets[i]);
+    return empty;
+}
+int buttonWidth=40;
+int buttonAt(POINT p){return selected&&PtInRect(&bar,p)?limit((p.x-bar.left-5)/buttonWidth,0,Count-1):-1;}
+void getBar(){
+    auto d=displayFor(pointerPx,region);borderDpi=d.dpi;
+    RECT a=d.area,local{};if(!IntersectRect(&local,&region,&a))local=a;
+    buttonWidth=lo(42,hi(16,(wid(a)-24)/Count));
+    int w=Count*buttonWidth+10,h=buttonWidth+8;
+    int x=limit((local.left+local.right-w)/2,a.left+6,a.right-w-6);
+    int y=local.bottom+12;if(y+h>a.bottom-6)y=local.top-h-12;
+    if(y<a.top+6)y=hi(a.top+6,a.bottom-h-8);
+    bar={x,y,x+w,y+h};
+}
+U blend(U a,U b,int t){
+    int f=256-t;
+    return ((((a&0xff00ff)*f+(b&0xff00ff)*t)>>8)&0xff00ff)|((((a&0x00ff00)*f+(b&0x00ff00)*t)>>8)&0x00ff00);
+}
+U average(int l,int t,int r,int b,const Surface& src){
+    int red=0,green=0,blue=0,n=0;
+    for(int y=hi(t,0);y<lo(src.h,b);y++)for(int x=hi(l,0);x<lo(src.w,r);x++){
+        U v=src.pixels[y*src.w+x];red+=(v>>16)&255;green+=(v>>8)&255;blue+=v&255;n++;
+    }
+    return n?((red/n)<<16)|((green/n)<<8)|(blue/n):0;
+}
+// One low-resolution local sample grid per settled selection, no timer-driven animation.
+bool night=false,panelNight=false;
+Surface panel;RECT pane{};
+#include "Liquid.h"
+#include "Optics.h"
+#include "TypeLayer.h"
+#include "Selection.h"
+void lens(){getBar();material(strip,bar,night,false);}
+void hidePanel(){
+    if(panel.dc){panel.clear();if(screen)redrawPart(pane);}
+    if(tool==Record||tool==Adjust){tool=Move;if(screen)redrawPart(bar);}
+    sliding=hotChoice=0;opening=1;panelMotion={};
+}
+bool showPanel(){
+    HIGHCONTRASTW hc{};hc.cbSize=sizeof hc;
+    RECT a=displayFor({bar.left,bar.top}).area;
+    if(tool==Move||wid(a)<360||hgt(a)<390||(tool!=Record&&tool!=Adjust&&
+       (SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof hc,&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON))))return false;
+    int x=limit((bar.left+bar.right)/2-173,a.left+5,a.right-351),h=tool==Mask?146:tool==Record?156:tool==Adjust?126:56;
+    int y=bar.bottom+10+h<a.bottom-6?bar.bottom+10:hi(a.top+4,bar.top-10-h);
+    pane={x,y,x+346,y+h};material(panel,pane,panelNight,true);
+    if(panel.dc&&screen&&motion()){openedAt=GetTickCount64();opening=0;animate();}
+    return panel.dc!=nullptr;
+}
+int pointX=0;
+int panelControl(POINT pt,HDC dc=nullptr){
+    if(!panel.dc||(!dc&&!PtInRect(&pane,pt)))return 0;
+    bool dark=panelNight;
+    int x=pane.left,y=pane.top;
+    if(dc){
+        if(opening<1){
+            int anchor=limit(bar.left+5+tool*buttonWidth+buttonWidth/2-x,24,320);
+            int dy=(pane.top>bar.top?-1:1)*int(10*(1-opening));
+            int dx=int((anchor-173)*(1-opening)*.12f);
+            x+=dx;y+=dy;
+        }
+        Graphics g(dc);drawGlass(g,panel,x,y);
+    }
+    auto hit=[&](RECT r){return PtInRect(&r,pt)!=FALSE;};
+    int state=0;
+    if(dc){state=SaveDC(dc);SelectObject(dc,font);SetBkMode(dc,TRANSPARENT);}
+    auto text=[&](RECT a,LPCWSTR title,bool chosen){
+        if(!dc)return;
+        if(chosen){
+            Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
+            int l=a.left,t=a.top,w=wid(a),h=hgt(a);
+            if((hotChoice>=10&&hotChoice<=13)||(hotChoice>=70&&hotChoice<=76)){
+                int left=hotChoice<70?9:hotChoice<=73?75:84;
+                if(l>=x+left-1&&l+w/2<=x+335&&
+                   ((hotChoice<=13&&a.top<y+30)||(hotChoice>=70&&hotChoice<=73&&a.top<y+30)||
+                    (hotChoice>=74&&hotChoice<=76&&a.top>y+35&&a.top<y+78))){
+                    int delta=limit(pointX-l-w/2,-w/2,w/2);
+                    l=limit(l+delta,x+left,x+337-w);
+                    w+=4;t-=1;h+=2;
+                }
+            }
+            if(transparent){
+                float p=panelMotion.choice&&((hotChoice&&hotChoice==panelMotion.choice)||hit(a)||
+                    (panelMotion.choice>=10&&panelMotion.choice<=13&&tool==Mask&&t<y+35)||
+                    (panelMotion.choice>=70&&panelMotion.choice<=76&&tool==Record&&t<y+83))?panelMotion.force:0;
+                float height=h+p*3;
+                Liquid::lens(dc,l+w*.5f,t+h*.5f,w+p*3,height,height*.5f,1,dark?Liquid::Dark:Liquid::Selection,p);
+            }else{
+                GraphicsPath path;path.AddArc(l,t,h,h,90,180);path.AddArc(l+w-h,t,h,h,270,180);path.CloseFigure();
+                SolidBrush plain(Color(255,222,228,237));g.FillPath(&plain,&path);
+            }
+        }
+        typeLayer.add(a,title,15,dark?0xf6f7fa:0x242731,false,DT_CENTER);
+    };
+    int id=-1;
+    auto cell=[&](int row,int col,int cmd,LPCWSTR title,bool active,bool wide){
+        int l=x+(wide?9:84)+col*(wide?82:85),t=y+9+row*37;
+        RECT a={l,t,l+(wide?80:83),t+33};text(a,title,hotChoice>0&&hotChoice<61?cmd==hotChoice:hotChoice>=74&&hotChoice<=76?cmd==hotChoice:active||cmd==hotChoice);
+        if(PtInRect(&a,pt))id=cmd;
+    };
+    auto sizes=[&](int row,LPCWSTR title,int cmd,int value,int min,int max){
+        int t=y+10+row*37;
+        text({x+6,t,x+69,t+33},title,false);
+        RECT track={x+68,t,x+280,t+33};
+        if(hit(track))id=cmd;
+        if(dc){
+            int l=x+80,r=x+269,cy=t+16,m=l+MulDiv(value-min,r-l,max-min);
+            {
+            Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
+            Pen line(dark?Color(65,255,255,255):Color(49,30,46,72),4);
+            line.SetStartCap(LineCapRound);line.SetEndCap(LineCapRound);g.DrawLine(&line,l,cy,r,cy);
+            Pen ink(dark?Color(220,248,249,251):Color(215,43,48,62),4);
+            ink.SetStartCap(LineCapRound);ink.SetEndCap(LineCapRound);g.DrawLine(&ink,l,cy,m,cy);
+            }
+            float p=panelMotion.thumb==cmd?panelMotion.force:0;
+            if(transparent){
+                float h=14+11*p,w=22+(9+3*fabsf(panelMotion.velocity))*p;
+                Liquid::lens(dc,m,cy,w,h,h/2,1,Liquid::Thumb,p,panelMotion.velocity);
+            }else{
+                Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
+                GraphicsPath path;path.AddArc(m-11,cy-7,14,14,90,180);path.AddArc(m-3,cy-7,14,14,270,180);path.CloseFigure();
+                SolidBrush fill(Color(255,255,255,255));Pen rim(Color(68,22,33,56),1.f);
+                g.FillPath(&fill,&path);g.DrawPath(&rim,&path);
+            }
+        }
+        WCHAR valueText[22];StringCchPrintfW(valueText,22,L"%d px",value);
+        text({x+277,t,x+342,t+33},valueText,false);
+    };
+    if(tool==Adjust){
+        sizes(0,L"圆角",65,imageEdit.radius,0,radiusLimit());
+        cell(1,0,81,L"左转 90°",false,true);cell(1,1,82,L"右转 90°",false,true);
+        cell(1,2,83,L"水平翻转",imageEdit.mirrorX,true);cell(1,3,84,L"垂直翻转",imageEdit.mirrorY,true);
+        WCHAR size[64];bool odd=imageEdit.turns%2;
+        StringCchPrintfW(size,64,L"输出    %d × %d px",odd?hgt(region):wid(region),odd?wid(region):hgt(region));
+        text({x+9,y+83,x+248,y+116},size,false);
+        cell(2,3,85,L"重置",false,true);
+    }else if(tool==Record){
+        text({x+9,y+7,x+77,y+39},L"帧率",false);
+        for(int i=0;i<4;i++){
+            int l=x+75+65*i;RECT a={l,y+8,l+62,y+39};
+            WCHAR fps[20];StringCchPrintfW(fps,20,L"%d",fpsList[i]);
+            text(a,fps,hotChoice>=70&&hotChoice<=73?hotChoice==70+i:i==rate);if(hit(a))id=70+i;
+        }
+        text({x+6,y+46,x+79,y+79},L"清晰度",false);
+        cell(1,0,74,L"720p",!quality,false);cell(1,1,75,L"1080p",quality==1,false);cell(1,2,76,L"原尺寸",quality==2,false);
+        int w,h;videoSize(region,quality,w,h);
+        WCHAR desc[80];StringCchPrintfW(desc,80,L"%d × %d    ·    %d fps    ·    MP4 无声",w,h,fpsList[rate]);
+        text({x+6,y+80,x+340,y+111},desc,false);
+        RECT go={x+12,y+112,x+334,y+147};if(dc&&hotChoice==77)InflateRect(&go,-4,-2);
+        text(go,L"开始录制     ·     Alt + R 停止",true);if(hit(go))id=77;
+    }else     if(tool==Mask){
+        cell(0,0,10,L"深色遮盖",style==0,true);cell(0,1,13,L"浅色遮盖",style==3,true);
+        cell(0,2,11,L"像素化",style==1,true);cell(0,3,12,L"模糊",style==2,true);
+        sizes(1,L"笔刷",61,diam,6,160);sizes(2,style==2?L"强度":L"颗粒",62,grain,4,48);
+        text({x+8,y+116,x+338,y+141},L"敏感信息请用深色或浅色遮盖",false);
+    }else if(tool==PenTool)sizes(0,L"线宽",63,thickness,1,16);
+    else sizes(0,L"字号",64,txtSize,12,96);
+    if(dc){typeLayer.flush(dc,{x,y,x+346,y+hgt(pane)});RestoreDC(dc,state);}return id;
+}
+void drawToolbar(HDC dc){
+    if(!strip.dc)return;
+    Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+    int x0=bar.left,y0=bar.top;
+    drawGlass(g,strip,x0,y0);g.SetPixelOffsetMode(PixelOffsetModeHalf);
+    float selectedX=x0+5+(panelMotion.position(GetTickCount64())+.5f)*buttonWidth;
+    float size=buttonWidth-6.f;
+    if(transparent){
+        g.Flush(FlushIntentionSync);
+        float p=held==tool?1.f:bounce==tool?Liquid::unit(pressAmount):0.f;
+        Liquid::lens(dc,selectedX,y0+4+buttonWidth*.5f,size+5*p,size+3*p,size,1,night?Liquid::Dark:Liquid::Selection,p);
+    }else{
+        SolidBrush flat(Color(255,222,227,234));
+        g.FillEllipse(&flat,selectedX-size*.5f,float(y0+7),size,size);
+    }
+    ColorMatrix mat={{{0,0,0,0,0},{0,0,0,0,0},{0,0,0,0,0},{0,0,0,1,0},{.97f,.97f,.98f,0,1}}};
+    ImageAttributes light;light.SetColorMatrix(&mat);
+    for(int i=0;i<Count;i++){
+        int x=bar.left+5+i*buttonWidth,y=bar.top+4,n=buttonWidth;
+        float depth=held==i?1.f:bounce==i?pressAmount:0.f;
+        if(i!=tool&&(i==hover||depth>0)){
+            SolidBrush active(transparent?Color(int(49+depth*51),255,255,255):Color(255,230,234,240));
+            g.FillEllipse(&active,x+3,y+3,n-6,n-6);
+        }
+        int sz=20-int(2.5f*depth);
+        if(i==Adjust){
+            Pen pen(night?Color(248,248,250):Color(35,39,46),1.65f);
+            pen.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
+            float cx=x+n*.5f,cy=y+n*.5f,r=sz*.36f;
+            g.DrawArc(&pen,cx-r,cy-r,r*2,r*2,-136.f,266.f);
+            g.DrawLine(&pen,cx-r*.75f,cy-r*.66f,cx-r*.75f,cy-r*1.2f);
+            g.DrawLine(&pen,cx-r*.75f,cy-r*.66f,cx-r*.2f,cy-r*.66f);
+            g.DrawLine(&pen,cx-r,cy-.5f,cx-r,cy+r*.33f);
+            g.DrawLine(&pen,cx-r,cy+r*.33f,cx-r*.65f,cy+r*.33f);
+        }else if(icons[i])g.DrawImage(icons[i],Rect(x+(n-sz)/2,y+(n-sz)/2,sz,sz),0,0,(int)icons[i]->GetWidth(),(int)icons[i]->GetHeight(),UnitPixel,night?&light:nullptr);
+    }
+}
+void present(HDC front,RECT dirty){
+    RECT r{},bounds=frame.bounds();
+    if(!base.dc||!IntersectRect(&r,&dirty,&bounds))return;
+    // Composite in an opaque private DIB. Never expose intermediate unshaded pixels.
+    HDC dc=base.dc;int state=SaveDC(dc);
+    IntersectClipRect(dc,r.left,r.top,r.right,r.bottom);
+    BitBlt(dc,r.left,r.top,wid(r),hgt(r),frame.dc,r.left,r.top,SRCCOPY);
+    {
+        Graphics g(dc);SolidBrush dim(Color(79,12,16,24));
+        bool hasRegion=!IsRectEmpty(&region);
+        if(softDim){
+            if(hasRegion)g.SetClip(Rect(region.left,region.top,wid(region),hgt(region)),CombineModeExclude);
+            g.FillRectangle(&dim,(int)r.left,(int)r.top,wid(r),hgt(r));g.ResetClip();
+        }
+        if(hasRegion){
+            RECT visible;
+            if(selected&&!dragKind&&imageEdit.any()&&(tool==Move||tool==Adjust)&&IntersectRect(&visible,&region,&r))
+                previewImage(g);
+            selectionOutline(g);
+        }
+        if(words&&!words->formula&&first>=0&&last>=0){
+            SolidBrush selection(Color(105,82,135,250));
+            for(int i=lo(first,last);i<=hi(first,last);i++){
+                RECT a=words->items[i].r;g.FillRectangle(&selection,(int)(a.left+region.left),(int)(a.top+region.top),wid(a),hgt(a));
+            }
+        }
+    }
+    drawSize(dc,r);
+    if(selected&&!dragKind){
+        drawToolbar(dc);panelControl({},dc);
+        if(!panel.dc&&((words&&words->formula&&first>=0)||pendingFormula||workerBusy==2)){
+            WCHAR text[2304]=L"正在识别公式…";
+            if(words&&words->formula&&first>=0){
+                StringCchCopyW(text,2304,L"Ctrl+C    ");
+                for(int i=0;i<words->count;i++)StringCchCatW(text,2304,words->items[i].text);
+            }
+            int y=bar.bottom+48<frame.h?bar.bottom+6:bar.top-42;
+            RECT r={hi(0,bar.left-120),y,lo(frame.w,bar.right+120),y+36};
+            FillRect(dc,&r,(HBRUSH)GetStockObject(WHITE_BRUSH));InflateRect(&r,-12,0);
+            int state=SaveDC(dc);SelectObject(dc,font);SetTextColor(dc,RGB(42,44,48));SetBkMode(dc,TRANSPARENT);
+            DrawTextW(dc,text,-1,&r,DT_SINGLELINE|DT_CENTER|DT_VCENTER|DT_NOPREFIX|DT_END_ELLIPSIS);
+            RestoreDC(dc,state);
+        }
+    }
+    RestoreDC(dc,state);
+    BitBlt(front,r.left,r.top,wid(r),hgt(r),dc,r.left,r.top,SRCCOPY);
+}
+void refreshOutline(HWND w,RECT a){
+    if(IsRectEmpty(&a))return;
+    if(softDim){InflateRect(&a,10,10);InvalidateRect(w,&a,FALSE);return;}
+    RECT lines[]={{a.left-8,a.top-8,a.right+8,a.top+8},{a.left-8,a.bottom-8,a.right+8,a.bottom+8},
+                  {a.left-8,a.top-8,a.left+8,a.bottom+8},{a.right-8,a.top-8,a.right+8,a.bottom+8}};
+    for(auto line:lines)InvalidateRect(w,&line,FALSE);
+}
+void closeCapture(){
+    if(saving)return;
+    if(editor){DestroyWindow(editor);editor=nullptr;}
+    typeLayer.release();KillTimer(screen,7);held=bounce=-1;barOptics.reset();menuOptics.reset();hidePanel();freeText();ShowWindow(screen,SW_HIDE);ReleaseCapture();dragKind=0;
+    frame.clear();base.clear();edit.clear();history.clear();strip.clear();loadIcons(false);
+    selected=changed=false;region={};hover=-1;tool=Move;
+}
+#include "Recording.h"
+void capture(){
+    if(recording)return;
+    if(IsWindowVisible(screen)||saving)return;
+    if(IsWindowVisible(prefs)){ShowWindow(prefs,SW_HIDE);DwmFlush();}
+    originX=GetSystemMetrics(SM_XVIRTUALSCREEN);originY=GetSystemMetrics(SM_YVIRTUALSCREEN);
+    int width=GetSystemMetrics(SM_CXVIRTUALSCREEN),height=GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if(!frame.create(width,height)||!base.create(width,height)){frame.clear();base.clear();say(host,L"屏幕过大或内存不足。");return;}
+    readDisplays();
+    HDC desktop=GetDC(nullptr);
+    bool ok=desktop&&BitBlt(frame.dc,0,0,width,height,desktop,originX,originY,SRCCOPY|CAPTUREBLT);
+    GdiFlush();if(desktop)ReleaseDC(nullptr,desktop);
+    if(!ok){closeCapture();say(host,L"当前桌面不可用。");return;}
+    if(displayCount>1){
+        // Undefined pixels between staggered monitors must not reach the export.
+        int state=SaveDC(frame.dc);
+        for(int i=0;i<displayCount;i++){
+            RECT a=displays[i].area;ExcludeClipRect(frame.dc,a.left,a.top,a.right,a.bottom);
+        }
+        PatBlt(frame.dc,0,0,width,height,BLACKNESS);RestoreDC(frame.dc,state);GdiFlush();
+    }
+    numTargets=0;EnumWindows(enumTarget,0);loadIcons(true);
+    POINT p;GetCursorPos(&p);
+    beginSelection({p.x-originX,p.y-originY});
+    SetWindowPos(screen,HWND_TOPMOST,originX,originY,width,height,SWP_SHOWWINDOW);
+    SetForegroundWindow(screen);SetFocus(screen);RedrawWindow(screen,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW|RDW_NOERASE);
+}
+
+bool checkpoint(){
+    if(!history.take(frame,region))return false;
+    GdiFlush();freeText();changed=true;return true;
+}
+void commitText(bool accept){
+    if(!editor)return;
+    WCHAR input[2048]{};GetWindowTextW(editor,input,2048);
+    DestroyWindow(editor);editor=nullptr;SetFocus(screen);
+    if(accept&&*input&&checkpoint()){
+        HFONT face=CreateFontW(-txtSize,0,0,0,FW_MEDIUM,0,0,0,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Microsoft YaHei UI");
+        int saved=SaveDC(frame.dc);IntersectClipRect(frame.dc,region.left,region.top,region.right,region.bottom);
+        SelectObject(frame.dc,face);SetBkMode(frame.dc,TRANSPARENT);
+        SetTextColor(frame.dc,RGB(212,66,45));
+        RECT a={textPos.x,textPos.y,region.right,region.bottom};
+        DrawTextW(frame.dc,input,-1,&a,DT_TOP|DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);
+        RestoreDC(frame.dc,saved);DeleteObject(face);InvalidateRect(screen,nullptr,FALSE);
+    }
+}
+WNDPROC oldInput;
+LRESULT CALLBACK inputProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
+    if(msg==WM_KEYDOWN&&(wp==VK_ESCAPE||(wp==VK_RETURN&&GetKeyState(VK_SHIFT)>=0))){
+        commitText(wp==VK_RETURN);return 0;
+    }
+    return CallWindowProcW(oldInput,w,msg,wp,lp);
+}
+void addText(POINT p){
+    textPos=p;
+    int width=lo(350,frame.w-p.x),height=lo(92,frame.h-p.y);
+    editor=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",nullptr,WS_VISIBLE|WS_CHILD|ES_MULTILINE|ES_WANTRETURN|ES_AUTOVSCROLL,p.x,p.y,width,height,screen,nullptr,instance,nullptr);
+    SendMessageW(editor,WM_SETFONT,(WPARAM)font,TRUE);SendMessageW(editor,EM_SETLIMITTEXT,2047,0);
+    oldInput=(WNDPROC)SetWindowLongPtrW(editor,GWLP_WNDPROC,(LONG_PTR)inputProc);SetFocus(editor);
+}
+void brush(POINT p){
+    int rad=diam/2+1;
+    RECT bounds=between(previous,p);InflateRect(&bounds,rad+2,rad+2);
+    RECT area;if(!IntersectRect(&area,&bounds,&region))return;
+    if(tool==PenTool){
+        Graphics g(frame.dc);g.SetClip(Rect(region.left,region.top,wid(region),hgt(region)));
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        Pen pen(Color(255,213,70,44),float(thickness));pen.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
+        g.DrawLine(&pen,Point(previous.x,previous.y),Point(p.x,p.y));
+        SolidBrush dot(Color(255,213,70,44));g.FillEllipse(&dot,int(p.x)-thickness/2,int(p.y)-thickness/2,thickness,thickness);
+    }else{
+        GdiFlush();
+        int vx=p.x-previous.x,vy=p.y-previous.y,len=hi(1,vx*vx+vy*vy);
+        for(int y=area.top;y<area.bottom;y++)for(int x=area.left;x<area.right;x++){
+            int dx=x-previous.x,dy=y-previous.y;
+            float t=float(limit(dx*vx+dy*vy,0,len))/len;
+            if((dx-t*vx)*(dx-t*vx)+(dy-t*vy)*(dy-t*vy)>rad*rad)continue;
+            int a=x-region.left,b=y-region.top;
+            frame.pixels[y*frame.w+x]=edit.dc?edit.pixels[b*edit.w+a]:0x24262a;
+        }
+    }
+    previous=p;InvalidateRect(screen,&area,FALSE);
+}
+void prepareMask(){
+    edit.clear();if(style==0)return; // opaque, default
+    int w=history.w,h=history.h;
+    if(!edit.create(w,h))return; // safe fallback
+    if(style==1){
+        for(int y=0;y<h;y+=grain)for(int x=0;x<w;x+=grain){
+            U v=average(x,y,x+grain,y+grain,history);
+            for(int j=y;j<lo(h,y+grain);j++)for(int i=x;i<lo(w,x+grain);i++)edit.pixels[j*w+i]=v;
+        }
+    }else if(style==2){
+        // Three sliding box filters approximate Gaussian blur in linear time.
+        Surface work;if(!work.create(w,h)){edit.clear();return;}
+        int r=hi(2,grain/2);
+        for(int pass=0;pass<6;pass++){
+            bool vert=pass%2;int rows=vert?w:h,cols=vert?h:w,stride=vert?w:1;
+            U* src=pass==0?history.pixels:vert?work.pixels:edit.pixels;
+            U* dst=vert?edit.pixels:work.pixels;
+            for(int row=0;row<rows;row++){
+                int idx=vert?row:row*w;int red=0,green=0,blue=0,n=2*r+1;
+                auto add=[&](int pos,int scale){
+                    U c=src[idx+limit(pos,0,cols-1)*stride];
+                    red+=int((c>>16)&255)*scale;green+=int((c>>8)&255)*scale;blue+=int(c&255)*scale;
+                };
+                for(int i=-r;i<=r;i++)add(i,1);
+                for(int x=0;x<cols;x++){dst[idx+x*stride]=((red/n)<<16)|((green/n)<<8)|(blue/n);add(x-r,-1);add(x+r+1,1);}
+            }
+        }
+        work.clear();
+    }else{
+        // Fill uses the explicitly chosen background tone, never the brushed pixels.
+        U v=0xf7f7f5;
+        for(int i=0;i<w*h;i++)edit.pixels[i]=v;
+    }
+}
+void toolMenu(POINT pt,int v=0){
+    if(!v){
+    HMENU m=CreatePopupMenu();
+    auto item=[&](int id,LPCWSTR label,bool check){AppendMenuW(m,MF_STRING|(check?MF_CHECKED:0),id,label);};
+    if(tool==Mask){
+        item(10,L"深色遮盖",style==0);item(11,L"像素化（不保密）",style==1);
+        item(12,L"柔化模糊（不保密）",style==2);item(13,L"浅色遮盖",style==3);
+        AppendMenuW(m,MF_SEPARATOR,0,nullptr);
+        item(21,L"笔刷 24 px",diam==24);item(22,L"笔刷 48 px",diam==48);item(23,L"笔刷 72 px",diam==72);
+        item(31,L"颗粒 8 px",grain==8);item(32,L"颗粒 16 px",grain==16);item(33,L"颗粒 24 px",grain==24);
+    }else if(tool==PenTool){
+        item(41,L"细线 2 px",thickness==2);item(42,L"中线 4 px",thickness==4);item(43,L"粗线 6 px",thickness==6);
+    }else if(tool==TextTool){
+        item(51,L"字号 18",txtSize==18);item(52,L"字号 26",txtSize==26);item(53,L"字号 38",txtSize==38);
+    }else{DestroyMenu(m);return;}
+    ClientToScreen(screen,&pt);v=TrackPopupMenu(m,TPM_RETURNCMD|TPM_RIGHTBUTTON,pt.x,pt.y,0,screen,nullptr);DestroyMenu(m);
+    }
+    if(v<1)return;
+    if(v<20)style=v-10;else if(v<30)diam=(v-20)*24;else if(v<40)grain=(v-30)*8;
+    else if(v<50)thickness=(v-40)*2;else txtSize=v==51?18:v==52?26:38;
+    if(!remember())say(screen,L"设置未能保存，本次仍然有效。");
+}
+void command(int cmd,POINT p){
+    float prior=panelMotion.position(GetTickCount64());
+    bool toggle=panel.dc&&tool==cmd;hidePanel();
+    if(cmd==Adjust){
+        if(!toggle){
+            tool=Adjust;first=last=-1;
+            if(!showPanel()){tool=Move;say(screen,L"当前屏幕无法展开图片调整。");}
+        }
+    }else if(cmd==Record){
+        if(changed||imageEdit.any()){say(screen,L"为避免录到被遮盖的原始内容，请退出编辑并重新框选录制区域。");return;}
+        if(!toggle){
+            tool=Record;first=last=-1;
+            if(!showPanel()){tool=Move;say(screen,L"当前屏幕无法展开录制选项。");}
+        }
+    }else if(cmd<=TextTool){
+        bool repeat=tool==cmd;tool=cmd;first=last=-1;
+        if(!toggle&&cmd!=Move&&!showPanel()&&repeat)toolMenu(p);
+    }else if(cmd==Save){save();return;}
+    else if(cmd==Copy){if(copyOut())closeCapture();else say(screen,L"剪贴板正忙，请重试。");return;}
+    else if(cmd==Cancel){closeCapture();return;}
+    else if(cmd==Undo&&history.dc){
+        BitBlt(frame.dc,region.left,region.top,history.w,history.h,history.dc,0,0,SRCCOPY);history.clear();
+    }
+    if(prior!=tool&&motion()){panelMotion.moveTime=GetTickCount64();panelMotion.toolFrom=prior;animate();}
+    InvalidateRect(screen,nullptr,FALSE);
+}
+int edgeAt(POINT p){
+    if(!selected||changed||tool!=Move)return 0;
+    int pad=MulDiv(6,borderDpi,96);RECT a=region;InflateRect(&a,pad,pad);if(!PtInRect(&a,p))return 0;
+    return (abs(p.x-region.left)<pad?1:abs(p.x-region.right)<pad?2:0)|(abs(p.y-region.top)<pad?4:abs(p.y-region.bottom)<pad?8:0);
+}
+void slideTo(int x){
+    int p=limit(x-pane.left-80,0,189);
+    if(sliding==65){
+        int radius=MulDiv(p,radiusLimit(),189);
+        if(radius!=imageEdit.radius){imageEdit.radius=radius;queueText();InvalidateRect(screen,&region,FALSE);}
+    }
+    if(sliding==61)diam=6+MulDiv(p,154,189);
+    if(sliding==62)grain=4+MulDiv(p,44,189);
+    if(sliding==63)thickness=1+MulDiv(p,15,189);
+    if(sliding==64)txtSize=12+MulDiv(p,84,189);
+    redrawPart(pane);
+}
+LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
+    POINT p={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+    if(m==WM_ERASEBKGND)return TRUE;
+    if(m==WM_PAINT){
+        PAINTSTRUCT ps;HDC dc=BeginPaint(w,&ps);if(frame.dc)present(dc,ps.rcPaint);EndPaint(w,&ps);return 0;
+    }
+    if(m==WM_DISPLAYCHANGE||m==WM_CLOSE||m==WM_CANCELMODE){if(m!=WM_CANCELMODE||dragKind)closeCapture();return 0;}
+    if(m==WM_TIMER&&key==7){animateStep();return 0;}
+    if(m==WM_TIMER&&key==1){recognizeLater();return 0;}
+    if(saving||!frame.dc)return DefWindowProcW(w,m,key,lp);
+    if(m==WM_CAPTURECHANGED&&dragKind){
+        dragKind=0;edit.clear();closeCapture();return 0;
+    }
+    if(m==WM_MOUSEWHEEL&&selected&&!dragKind&&!changed&&tool==Move&&held<0){
+        p.x-=originX;p.y-=originY;
+        if(!PtInRect(&region,p)||PtInRect(&bar,p))return 0;
+        wheelDelta+=GET_WHEEL_DELTA_WPARAM(key);
+        int steps=wheelDelta/WHEEL_DELTA;wheelDelta%=WHEEL_DELTA;
+        if(!steps)return 0;
+        pointerPx=p;
+        auto resize=[&](LONG& a,LONG& b,int extent){
+            int delta=limit(steps*hi(1,(b-a)/24),-(b-a-4)/2,extent);
+            a=hi(0,a-delta);b=lo(extent,b+delta);
+        };
+        resize(region.left,region.right,frame.w);resize(region.top,region.bottom,frame.h);
+        imageEdit.radius=lo(imageEdit.radius,radiusLimit());
+        lens();queueText();InvalidateRect(w,nullptr,FALSE);return 0;
+    }
+    if(m==WM_MOUSEMOVE||m==WM_LBUTTONDOWN||m==WM_LBUTTONUP){
+        if(m==WM_MOUSEMOVE&&!selected&&!dragKind&&p.x==pointerPx.x&&p.y==pointerPx.y)return 0;
+        pointerPx=p;
+    }
+    if(m==WM_CAPTURECHANGED&&(held>=0||hotChoice||sliding)){
+        held=-1;hotChoice=sliding=0;panelMotion={};redrawPart(bar);if(panel.dc)redrawPart(pane);return 0;
+    }
+    static bool altBypass=false;
+    if((m==WM_SYSKEYDOWN||m==WM_SYSKEYUP)&&key==VK_MENU&&!selected&&!dragKind&&!fullMode){
+        if(m==WM_SYSKEYDOWN){region={};InvalidateRect(w,nullptr,FALSE);}
+        else if(altBypass){region=target(pointerPx);InvalidateRect(w,nullptr,FALSE);}
+        altBypass=m==WM_SYSKEYDOWN;
+        return 0;
+    }
+    if(m==WM_KEYDOWN){
+        if(held>=0||hotChoice||sliding)return 0;
+        if(key==VK_ESCAPE){if(panel.dc)hidePanel();else closeCapture();return 0;}
+        if(dragKind)return 0;
+        if(key=='A'&&GetKeyState(VK_CONTROL)<0){if(!(lp&(1LL<<30)))selectAllCandidate();return 0;}
+        if(!selected){
+            if(key==VK_TAB&&!(lp&(1LL<<30))){
+                fullMode=0;windowsOnly=!windowsOnly;region=target(pointerPx);
+                borderDpi=displayFor(pointerPx).dpi;InvalidateRect(w,nullptr,FALSE);
+            }
+            return 0;
+        }
+        if(key==VK_APPS||(key==VK_F10&&GetKeyState(VK_SHIFT)<0)){hidePanel();toolMenu({bar.left,bar.bottom});return 0;}
+        bool ctrl=GetKeyState(VK_CONTROL)<0;
+        if(key=='I'&&!ctrl&&!(lp&(1LL<<30)))command(Adjust,p);
+        else if(key=='R'&&!ctrl&&!(lp&(1LL<<30)))command(Record,p);
+        else if(tool==Record){
+            if(key==VK_RETURN&&!(lp&(1LL<<30)))startMovie();
+            else if(key==VK_LEFT||key==VK_RIGHT)rate=limit(rate+(key==VK_LEFT?-1:1),0,3);
+            else if(key==VK_UP||key==VK_DOWN)quality=limit(quality+(key==VK_UP?1:-1),0,2);
+            if(panel.dc)redrawPart(pane);
+        }
+        else if(key==VK_RETURN||(ctrl&&key=='C'))command(Copy,p);
+        else if(key=='F'&&!ctrl&&!(lp&(1LL<<30))){
+            if(changed||imageEdit.any()||wid(region)<8||hgt(region)<8||wid(region)>4096||hgt(region)>4096||int64_t(wid(region))*hgt(region)>9000000)
+                say(screen,L"请在标注前框住单个公式。");
+            else if(workerBusy!=2){freeText();pendingFormula=true;SetTimer(screen,1,60,nullptr);InvalidateRect(w,&bar,FALSE);}
+        }
+        else if(ctrl&&key=='S')command(Save,p);
+        else if(ctrl&&key=='Z')command(Undo,p);
+        else if(key=='T'||key=='M'||key=='B'||key=='V')command(key=='T'?TextTool:key=='M'?Mask:key=='B'?PenTool:Move,down);
+        return 0;
+    }
+    if(m==WM_RBUTTONUP){if(panel.dc&&(tool==Record||tool==Adjust)){hidePanel();redrawPart(bar);return 0;}hidePanel();if(selected&&tool!=Move)toolMenu(p);else closeCapture();return 0;}
+    if(m==WM_LBUTTONDOWN){
+        if(editor)commitText(true);
+        int option=panelControl(p);
+        if(option){
+            if(option<0)return 0;
+            SetCapture(w);hotChoice=option;pointX=p.x;panelMotion.begin(option);
+            if(option>=61&&option<=65){sliding=option;slideTo(p.x);}
+            redrawPart(pane);return 0;
+        }
+        int cmd=buttonAt(p);if(cmd>=0){held=cmd;bounce=-1;SetCapture(w);redrawPart(bar);return 0;}
+        hidePanel();
+        first=last=-1;down=previous=p;oldRegion=region;hotEdge=edgeAt(p);
+        if(hotEdge){freeText();dragKind=2;}
+        else if(!selected||!PtInRect(&region,p)){
+            if(changed)return 0;
+            if(!fullMode&&(selected||!PtInRect(&region,p)||(!testing&&GetKeyState(VK_MENU)<0)))region=target(p);
+            fullMode=0;manualDrag=false;imageEdit={};tool=Move;
+            dragKind=1;selected=false;freeText();
+        }else if(tool==TextTool){addText(p);return 0;}
+        else if(tool==PenTool||tool==Mask){
+            if(!checkpoint())return 0;
+            if(tool==Mask)prepareMask();
+            dragKind=3;brush(p);
+        }else if((first=wordAt(p))>=0&&GetKeyState(VK_SPACE)>=0){last=first;dragKind=4;}
+        else if(!changed){freeText();dragKind=5;}
+        if(dragKind)SetCapture(w);
+        InvalidateRect(w,nullptr,FALSE);return 0;
+    }
+    if(m==WM_MOUSEMOVE||m==WM_LBUTTONUP){
+        if(m==WM_MOUSEMOVE&&dragKind&&dragKind!=3&&dragKind!=4)borderDpi=displayFor(p).dpi;
+        if(held>=0){
+            int cmd=held;
+            if(m==WM_LBUTTONUP){
+                held=-1;ReleaseCapture();
+                if(motion()){bounce=cmd;pressAmount=1;releasedAt=GetTickCount64();animate();}
+                redrawPart(bar);
+                if(buttonAt(p)==cmd)command(cmd,p);
+            }
+            return 0;
+        }
+        if(hotChoice){
+            panelMotion.velocity=tanhf((p.x-pointX)*.14f);pointX=p.x;int next=panelControl(p);
+            if(sliding)slideTo(p.x);
+            if(next>=10&&next<=13&&hotChoice>=10&&hotChoice<=13)hotChoice=next;
+            if((next>=70&&next<=73&&hotChoice>=70&&hotChoice<=73)||
+               (next>=74&&next<=76&&hotChoice>=74&&hotChoice<=76))hotChoice=next;
+            if(m==WM_LBUTTONUP){
+                int cmd=hotChoice;bool wasSliding=sliding!=0;
+                panelMotion.choice=wasSliding?0:cmd;panelMotion.finish();
+                sliding=hotChoice=0;ReleaseCapture();
+                if(wasSliding){if(cmd!=65&&!remember())say(screen,L"参数未能保存。");}
+                else if(cmd==next){
+                    if(cmd==77){startMovie();return 0;}
+                    if(cmd>=81)adjustImage(cmd);
+                    else if(cmd>=70){
+                        if(cmd<74)rate=cmd-70;else quality=cmd-74;
+                        if(!remember())say(screen,L"参数未能保存。");
+                    }else toolMenu(p,cmd);
+                }
+            }
+            redrawPart(pane);return 0;
+        }
+        if(!dragKind){
+            if(panelControl(p)){SetCursor(LoadCursorW(nullptr,IDC_HAND));return 0;}
+            int b=buttonAt(p);if(hover!=b){hover=b;InvalidateRect(w,&bar,FALSE);}
+            if(!selected&&!fullMode){
+                borderDpi=displayFor(p).dpi;
+                RECT a=target(p);
+                if(!EqualRect(&a,&region)){refreshOutline(w,region);region=a;refreshOutline(w,region);}
+            }
+            int edge=edgeAt(p);
+            SetCursor(LoadCursorW(nullptr,b>=0?IDC_HAND:edge?((edge&3)&&(edge&12)?((edge==5||edge==10)?IDC_SIZENWSE:IDC_SIZENESW):edge&3?IDC_SIZEWE:IDC_SIZENS):
+                selected&&(tool==TextTool||(tool==Move&&wordAt(p)>=0))?IDC_IBEAM:IDC_CROSS));
+            return 0;
+        }
+        RECT before=region;
+        p.x=limit(p.x,0,frame.w);p.y=limit(p.y,0,frame.h);
+        if(dragKind==1){
+            manualDrag|=abs(p.x-down.x)>3||abs(p.y-down.y)>3;
+            if(manualDrag)region=between(p,down);
+        }else if(dragKind==2){
+            if(hotEdge&1)region.left=lo(p.x,region.right-4);
+            if(hotEdge&2)region.right=hi(p.x,region.left+4);
+            if(hotEdge&4)region.top=lo(p.y,region.bottom-4);
+            if(hotEdge&8)region.bottom=hi(p.y,region.top+4);
+        }else if(dragKind==3)brush(p);
+        else if(dragKind==4){int idx=wordAt(p,true);if(idx>=0)last=idx;}
+        else{
+            region=oldRegion;
+            OffsetRect(&region,limit(p.x-down.x,-region.left,frame.w-region.right),limit(p.y-down.y,-region.top,frame.h-region.bottom));
+        }
+        if(m==WM_LBUTTONUP){
+            int k=dragKind;dragKind=0;ReleaseCapture();edit.clear();
+            selected=wid(region)>=4&&hgt(region)>=4;
+            if(!selected)region={};
+            imageEdit.radius=lo(imageEdit.radius,radiusLimit());
+            if(selected){lens();if(k!=4&&k!=3)queueText();}
+            InvalidateRect(w,nullptr,FALSE);
+        }else if(dragKind==4)InvalidateRect(w,&region,FALSE);
+        else if(dragKind!=3&&!EqualRect(&before,&region)){
+            RECT dirty{};UnionRect(&dirty,&before,&region);InflateRect(&dirty,hi(10,MulDiv(154,borderDpi,96)),MulDiv(46,borderDpi,96));
+            InvalidateRect(w,&dirty,FALSE);
+        }
+        return 0;
+    }
+    return DefWindowProcW(w,m,key,lp);
+}
+
+#include "Update.h"
+#include "Settings.h"
+LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
+    if(m==WM_APP+0x61){
+        if(Update::busy())return 2;
+        if(wp==1)PostMessageW(w,WM_APP+0x62,0,0);
+        return 1;
+    }
+    if(m==WM_APP+0x62){if(!Update::busy())SendMessageW(w,WM_CLOSE,0,0);return 0;}
+    if(m==taskbar&&taskbar){Shell_NotifyIconW(NIM_ADD,&tray);return 0;}
+    if(m==Result){
+        workerBusy=0;auto found=(Words*)lp;
+        if(found&&found->id==generation&&selected&&!changed){
+            words=found;
+            if(found->formula){
+                if(found->count){first=0;last=found->count-1;}
+                else {say(screen,L"未能读取公式，请检查可选组件或缩小选区。");queueText();}
+            }
+            InvalidateRect(screen,nullptr,FALSE);
+        }
+        else if(found){SecureZeroMemory(found,sizeof(Words));HeapFree(GetProcessHeap(),0,found);}
+        return 0;
+    }
+    if(m==Saved){saving=false;if(wp)closeCapture();else say(screen,L"PNG 写入失败，请检查文件名、权限和剩余空间。选区已保留。");return 0;}
+    if(m==Finished){finishMovie((HRESULT)wp);return 0;}
+    if(recording&&(m==WM_DISPLAYCHANGE||m==WM_ENDSESSION)){SetEvent(movie.stop);return 0;}
+    if(recording&&(m==WM_HOTKEY||m==WM_COMMAND)){
+        if((m==WM_HOTKEY&&wp==2)||(m==WM_COMMAND&&wp==stopVideo))SetEvent(movie.stop);
+        if((m==WM_HOTKEY&&wp==3)||(m==WM_COMMAND&&wp==pauseVideo))pauseMovie();
+        if(m==WM_COMMAND&&wp==kExit){quitting=true;SetEvent(movie.stop);}
+        return 0;
+    }
+    if(m==WM_HOTKEY){if(wp==keyId&&!listening){
+        if(IsWindowVisible(screen)&&keyCode=='A'&&keyMods==MOD_CONTROL)selectAllCandidate();
+        else capture();
+    }return 0;}
+    if(m==WM_COMMAND){
+        if(wp==kStart)capture();if(wp==kSetup)showSettings();
+        if(wp==510){Pref::page=6;showSettings();}if(wp==kExit)PostMessageW(w,WM_CLOSE,0,0);return 0;
+    }
+    if(m==Tray){
+        if(lp==WM_LBUTTONUP){if(recording)SetEvent(movie.stop);else capture();}
+        if(lp==WM_RBUTTONUP){
+            HMENU menu=CreatePopupMenu();
+            if(recording){
+                AppendMenuW(menu,MF_STRING,stopVideo,L"停止并保存");
+                AppendMenuW(menu,MF_STRING,pauseVideo,movie.paused?L"继续录制":L"暂停录制");
+            }else{AppendMenuW(menu,MF_STRING,kStart,L"截图");AppendMenuW(menu,MF_STRING,kSetup,L"设置");AppendMenuW(menu,MF_STRING,510,L"版本与更新");}
+            AppendMenuW(menu,MF_STRING,kExit,L"退出");POINT p;GetCursorPos(&p);SetForegroundWindow(w);
+            TrackPopupMenu(menu,TPM_RIGHTBUTTON,p.x,p.y,0,w,nullptr);DestroyMenu(menu);
+        }return 0;
+    }
+    if(m==WM_CLOSE){if(recording){quitting=true;SetEvent(movie.stop);return 0;}if(saving)return 0;closeCapture();PostQuitMessage(0);return 0;}
+    return DefWindowProcW(w,m,wp,lp);
+}
+// Reproducible visual test, with no desktop access or OS preferences.
+int sample(bool menu=false,bool video=false){
+    glass=true;
+    GetModuleFileNameW(nullptr,root,kMax);wcsrchr(root,L'\\')[1]=0;
+    loadIcons(true);tool=PenTool;SaveTask result{};
+    if(!frame.create(512,396)||!result.pixels.create(512,396))return 30;
+    for(int y=0;y<396;y++)for(int x=0;x<512;x++){
+        int row=y/132;
+        float v=(y%132)+27*sinf(.013f*x+.65f*row)+18*cosf(.023f*x)+.065f*(x-256);
+        U a=row==0?0x4383dc:row==1?0xf5f6fa:0x0c1427;
+        U b=row==0?0xa5d7ff:row==1?0xfefeff:0x234676;
+        U c=row==0?0xffd5af:row==1?0xe3e8ef:0x483552;
+        U col=blend(a,b,limit(int(3*v),0,256));
+        U ridge=blend(c,b,limit(int((v-60)*3),0,256));
+        col=blend(col,ridge,limit(int((v-57)*112),0,256));
+        if(row==1&&x>36&&x<476&&(y%132)==98)col=0xd4d8e0;
+        if(menu){
+            // A continuous, softly folded background crossing the center of both surfaces.
+            float p=y+.35f*x+57.f*sinf(.011f*x+.006f*y+1.1f);
+            float v=(x-240)*.43f-y;
+            auto smooth=[](float t){t=t<0?0.f:t>1?1.f:t;return int(256*t*t*(3-2*t));};
+            col=blend(0x739bd2,0xcfdffa,smooth((p+60)/210));
+            col=blend(col,0x7ba8df,smooth((p-90)/100));
+            col=blend(col,0xffe4cf,smooth((p-169)/6));
+            col=blend(col,0xb3c4e6,smooth((p-171)/83));
+            col=blend(col,0x6b8bbc,smooth((p-254)/142));
+            col=blend(col,0xebf6ff,smooth((-v-237)/140));
+            float ribbon=y-242-54*sinf(.012f*x-1.1f)-.12f*x;
+            col=blend(col,blend(0xe9f7ff,0x668ed0,smooth(ribbon/150)),smooth(ribbon/4));
+        }
+        frame.pixels[y*512+x]=col;
+    }
+    BitBlt(result.pixels.dc,0,0,512,396,frame.dc,0,0,SRCCOPY);
+    for(int i=0;i<3;i++){
+        if(menu&&i!=0)continue;
+        region=menu?RECT{32,123,480,375}:RECT{70,1,442,i*132+29};lens();
+        if(menu)tool=video?Record:Mask;
+        drawToolbar(result.pixels.dc);
+        if(menu&&showPanel()){
+            panelControl({},result.pixels.dc);
+            if(!video){
+                SaveTask active{};
+                if(!active.pixels.take(result.pixels,frame.bounds()))return 32;
+                panelMotion.thumb=61;panelMotion.force=1;panelMotion.velocity=.4f;
+                BitBlt(active.pixels.dc,0,0,512,396,frame.dc,0,0,SRCCOPY);
+                drawToolbar(active.pixels.dc);panelControl({},active.pixels.dc);GdiFlush();
+                StringCchCopyW(active.path,kMax,L"fdSnap-slider.png");
+                if(!writePng(&active))return 33;
+                active.pixels.clear();
+            }
+            hidePanel();
+        }
+    }
+    GdiFlush();StringCchCopyW(result.path,kMax,video?L"fdSnap-video.png":menu?L"fdSnap-options.png":L"fdSnap-glass.png");
+    bool ok=writePng(&result);loadIcons(false);result.pixels.clear();frame.clear();strip.clear();return ok?0:31;
+}
+// Pipe integration test. Expects a synthetic BGRA fixture in the working directory.
+int testReader(bool math){
+    testing=true;GetModuleFileNameW(nullptr,root,kMax);wcsrchr(root,L'\\')[1]=0;
+    HANDLE f=CreateFileW(math?L"math.dat":L"text.dat",GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+    if(f==INVALID_HANDLE_VALUE)return 40;
+    int wh[2]{};bool ok=exact(f,wh,8)&&wh[0]>0&&wh[1]>0&&wh[0]<=4096&&wh[1]<=4096&&int64_t(wh[0])*wh[1]<=9000000&&
+        frame.create(wh[0],wh[1])&&exact(f,frame.pixels,wh[0]*wh[1]*4);
+    CloseHandle(f);if(!ok)return 41;
+    host=CreateWindowW(L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,instance,nullptr);
+    screen=host;region=frame.bounds();selected=true;pendingFormula=math;
+    recognizeLater();if(!workerBusy)return 42;
+    MSG msg;int result=43;
+    if(GetMessageW(&msg,host,Result,Result)>0){
+        auto output=(Words*)msg.lParam;
+        if(output){
+            WCHAR value[1024]{};
+            for(int i=0;i<output->count;i++)StringCchCatW(value,1024,output->items[i].text);
+            result=wcsstr(value,math?L"\\frac":L"1234")?0:44;
+            HeapFree(GetProcessHeap(),0,output);
+        }
+    }
+    DestroyWindow(host);frame.clear();return result;
+}
+int benchPng(){
+    if(!frame.create(1952,1112))return 1;
+    for(int y=0;y<1112;y++)for(int x=0;x<1952;x++)frame.pixels[y*1952+x]=
+        ((x>>3)<<16)|((y>>3)<<8)|((x+y)&255);
+    RECT crop={11,8,1931,1088};SaveTask t{};borrowCrop(t,frame,crop);
+    WCHAR dir[kMax];GetTempPathW(kMax,dir);
+    StringCchPrintfW(t.path,kMax,L"%sfdSnap-bench-%lu.png",dir,GetCurrentProcessId());
+    LARGE_INTEGER a,b,f;QueryPerformanceFrequency(&f);QueryPerformanceCounter(&a);
+    bool ok=writePng(&t);QueryPerformanceCounter(&b);
+    if(!ok)return 2;
+    {Bitmap png(t.path);Color pixel;png.GetPixel(0,0,&pixel);
+     ok=png.GetWidth()==1920&&png.GetHeight()==1080&&pixel.GetRed()==1&&pixel.GetGreen()==1&&pixel.GetBlue()==19;}
+    DeleteFileW(t.path);frame.clear();
+    return ok?int((b.QuadPart-a.QuadPart)*1000000LL/f.QuadPart):3;
+}
+#include "../tests/SelectionChecks.h"
+#include "../tests/MotionChecks.h"
+int selfCheck(){
+    testing=true;
+    screen=CreateWindowW(L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,instance,nullptr);
+    if(!screen||!frame.create(640,480))return 2;
+    for(int y=0;y<480;y++)for(int x=0;x<640;x++)frame.pixels[x+y*640]=x*333+y*17;
+    region={10,10,410,210};selected=true;
+    targets[0]={-8,5,80,90};numTargets=1;
+    if(target({35,33}).right!=80)return 3;
+    snap=false;if(wid(target({35,33})))return 4;
+    lens();if(!strip.dc||bar.right>640||glass||transparent)return 5;
+    int center=(strip.h/2)*strip.w+strip.w/2;
+    U solid=strip.pixels[center];if((solid&0xffffff)!=0xf6f6f5)return 74;
+    glass=true;lens();
+    if(transparent&&strip.pixels[center]==solid)return 75;
+    glass=false;lens();if(transparent||strip.pixels[center]!=solid)return 76;
+    if(!base.create(640,480))return 29;
+    Surface output;if(!output.create(640,480))return 30;
+    for(int step=0;step<160;step++){
+        softDim=step>=80;
+        region={10,10,410+step,210};dragKind=step%2?1:0;
+        present(output.dc,frame.bounds());GdiFlush();
+        if((output.pixels[100*640+90]&0xffffff)!=(frame.pixels[100*640+90]&0xffffff))return 31;
+        int index=390*640+310;
+        if(((output.pixels[index]&0xffffff)==(frame.pixels[index]&0xffffff))==softDim)return 32;
+        if(frame.pixels[10*640+10]!=10*333+10*17)return 77;
+    }
+    dragKind=0;region={10,10,410,210};output.clear();base.clear();
+    int tw,th;videoSize({0,0,1920,1080},0,tw,th);
+    if(tw!=1280||th!=720)return 22;
+    tool=Mask;
+    if(showPanel()){
+        sliding=61;
+        if(panelControl({pane.left+120,pane.top+55})!=61)return 24;
+        slideTo(pane.left+269);if(diam!=160)return 23;
+        sliding=0;hidePanel();diam=48;
+    }
+    tool=Move;
+    auto mouse=[](UINT msg,int x,int y){captureProc(screen,msg,0,MAKELPARAM(x,y));};
+    int rx=bar.left+5+Record*buttonWidth+20,ry=bar.top+20;
+    mouse(WM_LBUTTONDOWN,rx,ry);if(held!=Record||tool!=Move)return 25;
+    mouse(WM_LBUTTONUP,rx,ry-80);if(held!=-1||tool!=Move)return 26;
+    mouse(WM_LBUTTONDOWN,rx,ry);mouse(WM_LBUTTONUP,rx,ry);
+    if(tool!=Record||!panel.dc)return 27;
+    mouse(WM_LBUTTONDOWN,pane.left+96,pane.top+20);
+    mouse(WM_MOUSEMOVE,pane.left+291,pane.top+20);
+    mouse(WM_LBUTTONUP,pane.left+291,pane.top+20);
+    if(rate!=3)return 28;
+    hidePanel();DestroyWindow(screen);screen=nullptr;
+    for(style=0;style<4;style++){
+        if(!history.take(frame,region))return 6;
+        GdiFlush();prepareMask();if(style!=0&&!edit.dc)return 7;
+        tool=Mask;previous={80,40};brush({330,130});
+        if(!style&&frame.pixels[40*640+80]!=0x24262a)return 8;
+    }
+    SaveTask test{};if(!test.pixels.take(frame,region))return 9;GdiFlush();
+    GetTempPathW(kMax,test.path);WCHAR name[96];StringCchPrintfW(name,96,L"fdSnap-check-%lu.png",GetCurrentProcessId());StringCchCatW(test.path,kMax,name);
+    if(!writePng(&test))return 10;bool ok=false;
+    { Bitmap png(test.path);ok=png.GetWidth()==400&&png.GetHeight()==200; }
+    DeleteFileW(test.path);test.pixels.clear();history.clear();edit.clear();strip.clear();frame.clear();return ok?0:11;
+}
+int WINAPI wWinMain(HINSTANCE app,HINSTANCE,LPWSTR args,int){
+    instance=app;auto dpi=(BOOL(WINAPI*)(HANDLE))GetProcAddress(GetModuleHandleW(L"user32.dll"),"SetProcessDpiAwarenessContext");
+    if(!dpi||!dpi((HANDLE)-4)){
+        auto lib=LoadLibraryExW(L"shcore.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        auto set=lib?(HRESULT(WINAPI*)(int))GetProcAddress(lib,"SetProcessDpiAwareness"):nullptr;
+        if(!set||FAILED(set(2)))SetProcessDPIAware();
+        if(lib)FreeLibrary(lib);
+    }
+    GdiplusStartupInput in;ULONG_PTR token;if(GdiplusStartup(&token,&in,nullptr)!=Ok)return 1;
+    if(!lstrcmpW(args,L"--check-text")||!lstrcmpW(args,L"--check-math")){
+        int code=testReader(!lstrcmpW(args,L"--check-math"));GdiplusShutdown(token);return code;
+    }
+    if(!lstrcmpW(args,L"--test-720"))return movieTest(1);
+    if(!lstrcmpW(args,L"--test-native"))return movieTest(2);
+    if(!lstrcmpW(args,L"--test-60s"))return movieTest(3);
+    if(!lstrcmpW(args,L"--video-sample")||!lstrcmpW(args,L"--glass-sample")||!lstrcmpW(args,L"--menu-sample")){
+        GetModuleFileNameW(nullptr,root,kMax);wcsrchr(root,L'\\')[1]=0;
+        filePath(fontFile,L"assets\\fdSans.ttf");AddFontResourceExW(fontFile,FR_PRIVATE,nullptr);
+        font=CreateFontW(-15,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Microsoft YaHei UI");
+        int code=sample(lstrcmpW(args,L"--glass-sample")!=0,!lstrcmpW(args,L"--video-sample"));DeleteObject(font);RemoveFontResourceExW(fontFile,FR_PRIVATE,nullptr);GdiplusShutdown(token);return code;}
+    if(!lstrcmpW(args,L"--bench-png")){int code=benchPng();GdiplusShutdown(token);return code;}
+    if(!lstrcmpW(args,L"--bench-glass")){
+        glass=true;
+        if(!frame.create(640,480))return 1;
+        for(int i=0;i<640*480;i++)frame.pixels[i]=i*333;
+        region={10,10,410,210};lens();LARGE_INTEGER freq,a,b;
+        QueryPerformanceFrequency(&freq);QueryPerformanceCounter(&a);
+        for(int i=0;i<400;i++){region.left=i%100;lens();}
+        QueryPerformanceCounter(&b);strip.clear();frame.clear();GdiplusShutdown(token);
+        return (int)((b.QuadPart-a.QuadPart)*1000000LL/freq.QuadPart/400);
+    }
+    if(!lstrcmpW(args,L"--motion-test")||!lstrcmpW(args,L"--motion-demo")){
+        int code=motionChecks(!lstrcmpW(args,L"--motion-demo"));typeLayer.release();GdiplusShutdown(token);return code;
+    }
+    if(!lstrcmpW(args,L"--settings-sample")){int code=settingsSample();if(!code&&!typeLayer.verified)code=66;typeLayer.release();GdiplusShutdown(token);return code;}
+    if(!lstrcmpW(args,L"--border-sample")){int code=selectionSample();typeLayer.release();GdiplusShutdown(token);return code;}
+    if(!lstrcmpW(args,L"--selection-test")){
+        GetModuleFileNameW(nullptr,root,kMax);wcsrchr(root,L'\\')[1]=0;
+        font=CreateFontW(-15,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Microsoft YaHei UI");
+        int code=selectionChecks();DeleteObject(font);typeLayer.release();GdiplusShutdown(token);return code;
+    }
+    if(!lstrcmpW(args,L"--self-test")){int code=selfCheck();typeLayer.release();GdiplusShutdown(token);return code;}
+    if(!lstrcmpW(args,L"--update-test"))return Update::test();
+    HANDLE maintenance=OpenMutexW(SYNCHRONIZE,FALSE,L"Local\\fdSnap.Maintenance");
+    if(maintenance){CloseHandle(maintenance);return 0;}
+    HANDLE single=CreateMutexW(nullptr,FALSE,L"Local\\fdSnapPreview32");
+    if(GetLastError()==ERROR_ALREADY_EXISTS){
+        HWND old=FindWindowW(L"fdSnapPreviewHost",nullptr);
+        if(old)PostMessageW(old,WM_COMMAND,kSetup,0);return 0;
+    }
+    CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);paths();
+    AddFontResourceExW(fontFile,FR_PRIVATE,nullptr);
+    font=CreateFontW(-15,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Microsoft YaHei UI");
+    WNDCLASSW wc{};wc.hInstance=instance;wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
+    wc.hIcon=LoadIconW(app,MAKEINTRESOURCEW(1));wc.lpfnWndProc=hostProc;wc.lpszClassName=L"fdSnapPreviewHost";
+    RegisterClassW(&wc);host=CreateWindowW(wc.lpszClassName,L"fdSnap",0,0,0,0,0,nullptr,nullptr,app,nullptr);
+    wc.lpfnWndProc=captureProc;wc.lpszClassName=L"fdSnapCapture";wc.hCursor=nullptr;RegisterClassW(&wc);
+    screen=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,wc.lpszClassName,L"fdSnap",WS_POPUP|WS_CLIPCHILDREN,0,0,0,0,nullptr,nullptr,app,nullptr);
+    wc.hbrBackground=nullptr;wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.lpfnWndProc=prefProc;wc.lpszClassName=L"fdPrefs";RegisterClassW(&wc);
+    if(!host||!screen)return 12;
+    taskbar=RegisterWindowMessageW(L"TaskbarCreated");
+    tray.cbSize=sizeof(tray);tray.hWnd=host;tray.uID=1;tray.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP;tray.uCallbackMessage=Tray;
+    normalIcon=wc.hIcon;recIcon=LoadIconW(app,MAKEINTRESOURCEW(2));tray.hIcon=wc.hIcon;StringCchCopyW(tray.szTip,128,L"fdSnap");bool trayOk=Shell_NotifyIconW(NIM_ADD,&tray);
+    hot=RegisterHotKey(host,keyId,keyMods|MOD_NOREPEAT,keyCode);
+    if(lstrcmpW(args,L"--tray")||!trayOk){showSettings();if(!hot)say(prefs,L"截图热键已被占用，可在快捷键页更改。");}
+    MSG msg;
+    while(GetMessageW(&msg,nullptr,0,0)>0){
+        if(prefs&&IsWindowVisible(prefs)&&(msg.message==WM_KEYDOWN||msg.message==WM_SYSKEYDOWN)&&msg.hwnd==prefs){DispatchMessageW(&msg);continue;}
+        if(prefs&&IsWindowVisible(prefs)&&IsDialogMessageW(prefs,&msg))continue;
+        TranslateMessage(&msg);DispatchMessageW(&msg);
+    }
+    if(hot)UnregisterHotKey(host,keyId);Shell_NotifyIconW(NIM_DELETE,&tray);if(prefs)DestroyWindow(prefs);
+    DestroyWindow(screen);DestroyWindow(host);DeleteObject(font);RemoveFontResourceExW(fontFile,FR_PRIVATE,nullptr);
+    typeLayer.release();CoUninitialize();CloseHandle(single);GdiplusShutdown(token);return 0;
+}
