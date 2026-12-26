@@ -1,5 +1,5 @@
 #pragma once
-namespace Pref {extern Surface canvas;}
+namespace Pref {extern Surface canvas;extern bool partial;}
 namespace Ink {
 constexpr int W=324,H=400;
 constexpr int padTop=50,padBottom=240,hueY=281;
@@ -101,7 +101,7 @@ bool pasteColor(){
     return success;
 }
 void live(){
-    if(owner==prefs&&owner)InvalidateRect(prefs,nullptr,FALSE);
+    if(owner==prefs&&owner){if(appearance)Pref::partial=false;InvalidateRect(prefs,nullptr,FALSE);}
     if(owner==screen&&owner){
         if(editor)Draft::update(true);
         if(panel.dc)redrawPart(pane);
@@ -118,15 +118,17 @@ void sync(bool resetField=true){
 void select(int i){index=i;hsv.set(draft[i]);sync();typing=false;}
 void release(){
     face.clear();plate.clear();field.clear();fieldHue=-1;contact={};
-    dialog=nullptr;owner=nullptr;covering=false;held=over=-1;picking=typing=shown=false;
+    if(appearance)Pref::partial=false;
+    dialog=nullptr;owner=nullptr;appearance=covering=false;held=over=-1;picking=typing=shown=false;
 }
 void dismiss(bool apply){
     HWND w=dialog,parent=owner;
     if(!w)return;
     if(apply){
         if(invalid)return;
-        U* colors=covering?covers:wells;
-        int& selectedIndex=covering?maskIndex:markInk;
+        static_assert(ARRAYSIZE(draft)==Theme::count);
+        U* colors=appearance?Theme::colors:covering?covers:wells;
+        int& selectedIndex=appearance?Theme::slot:covering?maskIndex:markInk;
         U backup[6];CopyMemory(backup,colors,sizeof backup);
         int prior=selectedIndex,previousStyle=style;
         selectedIndex=index;CopyMemory(colors,draft,sizeof draft);
@@ -135,6 +137,7 @@ void dismiss(bool apply){
             selectedIndex=prior;style=previousStyle;CopyMemory(colors,backup,sizeof backup);
             StringCchCopyW(status,48,L"保存失败，请重试");return;
         }
+        if(appearance)Theme::select(index);
     }
     bool restore=GetForegroundWindow()==w||GetForegroundWindow()==parent;
     dialog=nullptr;shown=false;picking=false;
@@ -275,7 +278,7 @@ bool render(){
             g.DrawEllipse(&edge,x,y,2*r,2*r);
         }
     };
-    label(rect(12,7,48,35),covering?L"遮盖":L"标注",14,ink,true);
+    label(rect(12,7,48,35),appearance?L"界面":covering?L"遮盖":L"标注",14,ink,true);
     bool scrub=contact.wells();
     for(int i=0;i<6;i++){
         bool chosen=i==index&&!scrub;
@@ -370,7 +373,7 @@ bool render(){
     auto button=[&](int id,RECT a,LPCWSTR name){
         bool active=held==id,primary=id==8;
         if(active)InflateRect(&a,-px(1),-px(1));
-        U bg=primary?(dim?0xdfe5ee:0x282c33):(dim?0xffffff:0x404655);
+        U bg=primary?(dim?Theme::ink(0xdfe5ee,true):Theme::primary(0x282c33)):(dim?0xffffff:0x404655);
         capsule(a,bg,16,primary?244:dim?(active?60:over==id?48:29):(active?49:over==id?34:20));
         if(optical&&active)
             Liquid::lens(dc,(a.left+a.right)*.5f,(a.top+a.bottom)*.5f,float(wid(a)),float(hgt(a)),16*k,k,
@@ -386,7 +389,7 @@ bool render(){
     button(5,rect(218,302,90,34),L"复制 RGB");
     if(*status||invalid)label(rect(12,338,300,16),invalid?L"请填写 3 或 6 位十六进制色值":status,11,invalid?(dim?0xffb3a9:0x942819):secondary);
     if(owner==screen)button(6,rect(16,356,103,32),L"从截图取色");
-    else label(rect(10,356,122,32),L"点色位可编辑",12,secondary);
+    else label(rect(10,356,122,32),appearance?L"仅改变界面颜色":L"点色位可编辑",12,secondary);
     button(7,rect(138,356,78,32),L"取消");button(8,rect(222,356,86,32),L"完成");
     typeLayer.flush(dc,face.bounds());GdiFlush();
     return true;
@@ -424,7 +427,7 @@ void activate(int id){
     if(id==7){dismiss(false);return;}
     if(id==8){dismiss(true);return;}
     if(id>=10&&id<=15){select(id-10);return;}
-    if(id==9){hsv.set(covering?maskDefaults[index]:defaults[index]);sync();return;}
+    if(id==9){hsv.set(appearance?Theme::defaults[index]:covering?maskDefaults[index]:defaults[index]);sync();return;}
     if(id==6){beginSample();return;}
     if(invalid)return;
     if(id==4||id==5){
@@ -502,7 +505,7 @@ LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM key,LPARAM lp){
     }
     return DefWindowProcW(w,msg,key,lp);
 }
-void show(HWND parent,POINT anchor,bool sample,bool mask){
+void show(HWND parent,POINT anchor,bool sample,bool mask,bool theme){
     if(dialog){if(!picking)SetForegroundWindow(dialog);return;}
     WNDCLASSW wc{};wc.lpfnWndProc=proc;wc.hInstance=instance;wc.lpszClassName=L"fdSnapColor";
     if(!RegisterClassW(&wc)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return;
@@ -523,9 +526,9 @@ void show(HWND parent,POINT anchor,bool sample,bool mask){
     if(GetWindowLongPtrW(parent,GWL_EXSTYLE)&WS_EX_TOPMOST)flags|=WS_EX_TOPMOST;
     dialog=CreateWindowExW(flags,wc.lpszClassName,L"fdSnap 调色盘",WS_POPUP,location.x,location.y,px(W),px(H),parent,nullptr,instance,nullptr);
     if(!dialog){say(parent,L"无法打开调色盘。");return;}
-    optical=glass&&Popup::allowed();covering=mask;
-    int slot=mask?active(true):markInk;
-    owner=parent;CopyMemory(draft,mask?covers:wells,sizeof draft);
+    optical=glass&&Popup::allowed();covering=mask;appearance=theme;
+    int slot=theme?hi(0,Theme::slot):mask?active(true):markInk;
+    owner=parent;CopyMemory(draft,theme?Theme::colors:mask?covers:wells,sizeof draft);
     select(slot<0?maskIndex:slot);
     if(sample){beginSample();return;}
     paint();

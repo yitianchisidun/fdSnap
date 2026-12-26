@@ -9,13 +9,12 @@ const sizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
 
 async function build() {
   const svg = fs.readFileSync(path.join(design, 'fdSnap.svg'), 'utf8')
-  // Leave enough negative space to see both handles at tray sizes.
-  const small = svg.replace('stroke-width="7"', 'stroke-width="8"')
-    .replaceAll('stroke-width="5.4"', 'stroke-width="6.8"')
-    .replaceAll('r="7"', 'r="7.9"')
-    .replace('translate(28 27) scale(.67)', 'translate(25 24) scale(.72)')
-    .replace(/<circle cx="55.3".*\/>/, '')
-  if (small === svg || !small.includes('scale(.72)')) throw Error('Review small icon geometry')
+  // At 16 px the four arms need a little more weight and a full 5 x 4 px center.
+  const small = svg.replace('stroke-width="7.5"', 'stroke-width="8.5"')
+    .replace('x="34" y="36" width="28"', 'x="33" y="36" width="30"')
+  if (!small.includes('stroke-width="8.5"') || !small.includes('width="30"')) {
+    throw Error('Review small icon geometry')
+  }
   const normalIcon = await loadImage(Buffer.from(svg))
   const smallIcon = await loadImage(Buffer.from(small))
   const pngs = []

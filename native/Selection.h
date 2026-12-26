@@ -26,7 +26,7 @@ void selectionOutline(Graphics& g){
     bool light=total>32*148;
     int opacity=hoverOnly?134:85;
     float length=lo(14*scale,lo(w,h)/4),radius=length>6?4*scale:0;
-    Pen line(light?Color(opacity,48,73,103):Color(opacity+49,245,249,255),1.f);
+    Pen line(Theme::paint(Theme::ink(light?0x304967:0xf5f9ff,!light),light?opacity:opacity+49),1.f);
     Pen contrast(light?Color(70,255,255,255):Color(41,10,20,35),1.f);
     g.DrawLine(&line,x0+length,y0,x1-length,y0);g.DrawLine(&line,x0+length,y1,x1-length,y1);
     g.DrawLine(&line,x0,y0+length,x0,y1-length);g.DrawLine(&line,x1,y0+length,x1,y1-length);
@@ -41,13 +41,13 @@ void selectionOutline(Graphics& g){
         p.AddLine(x,y+dy*radius,x,y+dy*length);
         float stroke=(sizing?2.35f:1.6f)*scale;
         Pen halo(light?Color(152,255,255,255):Color(115,18,26,39),stroke+1.65f);
-        Pen grip(light?Color(hoverOnly?137:209,48,73,104):Color(230,248,251,255),stroke);
+        Pen grip(Theme::paint(Theme::ink(light?0x304968:0xf8fbff,!light),light?(hoverOnly?137:209):230),stroke);
         halo.SetLineCap(LineCapRound,LineCapRound,DashCapRound);grip.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
         g.DrawPath(&halo,&p);g.DrawPath(&grip,&p);
     }
     if(!settled||!sizing)return;
     auto bar=[&](float x,float y,float dx,float dy){
-        Pen rim(Color(140,59,73,92),5.2f*scale),core(Color(254,251,253,255),3.55f*scale);
+        Pen rim(Theme::paint(Theme::ink(0x3b495c),140),5.2f*scale),core(Color(254,251,253,255),3.55f*scale);
         rim.SetLineCap(LineCapRound,LineCapRound,DashCapRound);core.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
         g.DrawLine(&rim,x-dx,y-dy,x+dx,y+dy);g.DrawLine(&core,x-dx,y-dy,x+dx,y+dy);
     };

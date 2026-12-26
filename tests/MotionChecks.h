@@ -52,6 +52,73 @@ int motionChecks(bool movie,bool sliders=false){
             if(brushValue(id)!=brushLimit(id,false))return 119;
             brushValue(id)=initial;endMotion();
         }
+        page=0;partial=false;drawPrefs(canvas.dc);
+        auto choose=[&](int i){
+            int x=swatchX+swatchStep*(i+1);
+            down(x,swatchY);up(x,swatchY);endMotion();over=-1;
+        };
+        if(Theme::tone.enabled||Theme::slot!=-1)return 460;
+        U beforeWells[6],beforeMasks[6];
+        CopyMemory(beforeWells,Ink::wells,sizeof beforeWells);
+        CopyMemory(beforeMasks,Ink::covers,sizeof beforeMasks);
+        for(int i=0;i<Theme::count;i++){
+            choose(i);
+            if(Theme::slot!=i||!Theme::tone.enabled||Theme::tone.source!=Theme::defaults[i])return 461;
+            drawPrefs(canvas.dc);GdiFlush();
+        }
+        choose(-1);
+        down(405,289);move(479,289);sampleClock+=100;
+        drawPrefs(canvas.dc);GdiFlush();
+        if(Theme::tone.enabled||Theme::slot!=-1)return 462;
+        SendMessageW(prefs,WM_KEYDOWN,VK_ESCAPE,0);up(479,289);endMotion();
+        if(Theme::slot!=-1)return 463;
+        down(405,289);move(479,289);up(479,289);endMotion();
+        if(Theme::slot!=1)return 464;
+        for(int i=0;i<count;i++)if(hits[i].id==swatchFirst+2)focus=i;
+        keyboard=true;SendMessageW(prefs,WM_KEYDOWN,VK_LEFT,0);keyboard=false;over=-1;
+        if(Theme::slot!=0)return 465;
+        drawPrefs(canvas.dc);GdiFlush();
+        auto buttonPixel=[](){return canvas.pixels[px(422)*canvas.w+px(45)]&0xffffff;};
+        U blue=buttonPixel();
+        if((blue&255)<(blue>>16)+80)return 484;
+        if(!snapshot(canvas.bounds(),L"fdSnap-theme-blue.png"))return 466;
+        auto edit=[](){
+            useSetting(54);
+            if(!Ink::dialog||!Ink::appearance)return false;
+            Ink::keyDown('F');Ink::keyDown('E');Ink::keyDown('D');
+            return !Ink::invalid&&Ink::draft[Ink::index]==0xffeedd;
+        };
+        if(!edit())return 467;
+        drawPrefs(canvas.dc);GdiFlush();
+        if(buttonPixel()==blue)return 485;
+        Ink::keyDown(VK_ESCAPE);
+        drawPrefs(canvas.dc);GdiFlush();
+        if(buttonPixel()!=blue)return 486;
+        if(Ink::appearance||Theme::colors[0]!=Theme::defaults[0]||Theme::tone.source!=Theme::defaults[0])return 468;
+        if(!edit())return 469;
+        Ink::keyDown(VK_RETURN);
+        if(Ink::appearance||Theme::colors[0]!=0xffeedd||Theme::tone.source!=0xffeedd)return 470;
+        if(memcmp(beforeWells,Ink::wells,sizeof beforeWells)||memcmp(beforeMasks,Ink::covers,sizeof beforeMasks))return 471;
+        for(int i=0;i<=4095;i++){
+            auto a=Theme::make((i%16+((i>>4)%16)*256+(i>>8)*65536)*17u);
+            if(Theme::light(a.primary)>.13f||Theme::light(a.ink)>.08f||Theme::light(a.pale)<.68f)return 472;
+        }
+        WCHAR temp[MAX_PATH],file[MAX_PATH],buf[256]=L"\xfeff";
+        if(!GetTempPathW(MAX_PATH,temp)||!GetTempFileNameW(temp,L"fds",0,file))return 473;
+        HANDLE h=CreateFileW(file,GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_TEMPORARY,nullptr);
+        DWORD n=0;
+        bool saved=h!=INVALID_HANDLE_VALUE&&Theme::write(buf,ARRAYSIZE(buf))&&
+            WriteFile(h,buf,lstrlenW(buf)*2,&n,nullptr)&&n==lstrlenW(buf)*2;
+        if(h!=INVALID_HANDLE_VALUE)CloseHandle(h);
+        Theme::select(-1);Theme::colors[0]=0;Theme::read(file);DeleteFileW(file);
+        if(!saved||Theme::slot!=0||Theme::tone.source!=0xffeedd)return 474;
+        useSetting(54);
+        if(!Ink::dialog)return 475;
+        Ink::activate(9);Ink::keyDown(VK_RETURN);
+        if(Theme::colors[0]!=Theme::defaults[0])return 476;
+        glass=false;choose(2);drawPrefs(canvas.dc);GdiFlush();
+        if(!snapshot(canvas.bounds(),L"fdSnap-theme-violet.png"))return 477;
+        choose(-1);if(Theme::tone.enabled)return 478;
         resources(false);DestroyWindow(prefs);prefs=nullptr;
         UnregisterClassW(spec.lpszClassName,instance);return 0;
     }

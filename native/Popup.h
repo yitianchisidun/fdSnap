@@ -68,7 +68,7 @@ void paint(HDC dest,RECT rect,const Row& row,int dpi,bool selected,bool clear,in
     if(selected){
         if(clear)Liquid::lens(face.dc,w*.5f,h*.5f,w-10*k,h-3*k,13*k,k,Liquid::Selection,.35f);
         else{
-            RECT r{4,1,w-4,h-1};SetDCBrushColor(face.dc,RGB(225,225,231));
+            RECT r{4,1,w-4,h-1};SetDCBrushColor(face.dc,Theme::brush(Theme::tint(0xe1e1e7,42)));
             FillRect(face.dc,&r,(HBRUSH)GetStockObject(DC_BRUSH));
         }
     }
@@ -82,11 +82,11 @@ void paint(HDC dest,RECT rect,const Row& row,int dpi,bool selected,bool clear,in
     int size=MulDiv(13,dpi,96);
     int stop=right-(row.accel?row.accel+MulDiv(2,dpi,96):MulDiv(89,dpi,96));
     if(shortcut)typeLayer.add({stop,0,right,h},shortcut,size,0x5d5e67,false,DT_RIGHT);
-    typeLayer.add({left,0,shortcut?stop-MulDiv(12,dpi,96):right,h},title,size,0x202024,row.checked);
+    typeLayer.add({left,0,shortcut?stop-MulDiv(12,dpi,96):right,h},title,size,selected||row.checked?Theme::ink(0x202024):0x202024,row.checked);
     typeLayer.flush(face.dc,face.bounds());
     if(row.checked){
         Graphics g(face.dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
-        Pen ink(Color(44,55,70),1.65f*k);ink.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
+        Pen ink(Theme::paint(Theme::ink(0x2c3746)),1.65f*k);ink.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
         g.DrawLine(&ink,13*k,h*.5f,16*k,h*.5f+3*k);g.DrawLine(&ink,16*k,h*.5f+3*k,22*k,h*.5f-4*k);
     }
     BitBlt(dest,rect.left,rect.top,w,h,face.dc,0,0,SRCCOPY);face.clear();

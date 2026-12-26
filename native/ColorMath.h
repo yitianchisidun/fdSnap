@@ -5,7 +5,7 @@ U wells[6]={defaults[0],defaults[1],defaults[2],defaults[3],defaults[4],defaults
 constexpr U maskDefaults[]={0x24262a,0xf7f7f5,0x4e637e,0xa6bbce,0x121212,0xffffff};
 U covers[6]={maskDefaults[0],maskDefaults[1],maskDefaults[2],maskDefaults[3],maskDefaults[4],maskDefaults[5]};
 int maskIndex=0;
-bool covering=false;
+bool covering=false,appearance=false;
 U solid(){return style==3?maskDefaults[1]:style==0?maskDefaults[0]:covers[maskIndex];}
 void read(LPCWSTR file){
     maskIndex=limit(GetPrivateProfileIntW(L"colors",L"cover",0,file),0,5);
@@ -64,13 +64,13 @@ int index=0;
 bool picking=false;
 POINT sampleAt{};
 int active(bool mask=false){
-    if(owner&&mask==covering)return index;
+    if(owner&&!appearance&&mask==covering)return index;
     if(!mask)return markInk;
     if(style==4)return maskIndex;
     if(style==0||style==3)for(int i=0;i<6;i++)if(covers[i]==solid())return i;
     return -1;
 }
-U atWell(int i,bool mask=false){return owner&&mask==covering?draft[i]:mask?covers[i]:wells[i];}
+U atWell(int i,bool mask=false){return owner&&!appearance&&mask==covering?draft[i]:mask?covers[i]:wells[i];}
 U current(bool mask=false){
     int i=active(mask);
     return i<0?solid():atWell(i,mask);
@@ -79,7 +79,7 @@ bool darkText(U value){
     auto channel=[](int v){float n=v/255.f;return n<.04045f?n/12.92f:powf((n+.055f)/1.055f,2.4f);};
     return .2126f*channel(value>>16)+.7152f*channel(value>>8&255)+.0722f*channel(value&255)>.179f;
 }
-void show(HWND parent,POINT anchor,bool sample=false,bool mask=false);
+void show(HWND parent,POINT anchor,bool sample=false,bool mask=false,bool theme=false);
 void dismiss(bool apply);
 void rainbow(HDC dc,int x,int y,int radius,bool mask=false);
 }

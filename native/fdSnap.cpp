@@ -49,6 +49,7 @@ void filePath(WCHAR* out,const WCHAR* part){StringCchPrintfW(out,kMax,L"%s%s",ro
 bool exists(const WCHAR* p){return GetFileAttributesW(p)!=INVALID_FILE_ATTRIBUTES;}
 bool isDir(const WCHAR* p){auto a=GetFileAttributesW(p);return a!=INVALID_FILE_ATTRIBUTES&&(a&FILE_ATTRIBUTE_DIRECTORY);}
 #include "Bundle.h"
+#include "Theme.h"
 #include "ColorMath.h"
 void paths(){
     GetModuleFileNameW(nullptr,root,kMax);
@@ -66,7 +67,7 @@ void paths(){
     gifMode=option(L"gif",0,0,1);
     markInk=option(L"ink",0,0,5);markKind=option(L"geometry",2,0,9);
     automaticText=option(L"ocr",1,0,1);softDim=option(L"shadeOutside",1,0,1);
-    Keys::read(cfg);Ink::read(cfg);
+    Keys::read(cfg);Ink::read(cfg);Theme::read(cfg);
     rate=option(L"rate",2,0,3);quality=option(L"quality",1,0,2);
     glass=option(L"glassOptIn",0,0,1);ask=option(L"ask",1,0,1);
     thickness=option(L"pen",4,1,16);diam=option(L"brush",48,6,160);grain=option(L"grain",16,4,48);
@@ -79,7 +80,7 @@ bool remember(){
     if(testing)return true;
     WCHAR tmp[kMax],buf[6144];StringCchPrintfW(tmp,kMax,L"%s.new",cfg);
     HRESULT hr=StringCchPrintfW(buf,6144,L"\xfeff[ui]\r\nfolder=%s\r\nglassOptIn=%d\r\nask=%d\r\npen=%d\r\nbrush=%d\r\ngrain=%d\r\nstyle=%d\r\nsize=%d\r\nrate=%d\r\nquality=%d\r\nocr=%d\r\nshadeOutside=%d\r\nink=%d\r\ngeometry=%d\r\ngif=%d\r\n",folder,glass,ask,thickness,diam,grain,style,txtSize,rate,quality,automaticText,softDim,markInk,markKind,gifMode);
-    if(FAILED(hr)||!Keys::write(buf,6144)||!Ink::write(buf,6144))return false;
+    if(FAILED(hr)||!Keys::write(buf,6144)||!Ink::write(buf,6144)||!Theme::write(buf,6144))return false;
     HANDLE h=CreateFileW(tmp,GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(h==INVALID_HANDLE_VALUE)return false;
     DWORD n=0,bytes=lstrlenW(buf)*2;
@@ -591,7 +592,7 @@ void insetTrack(HDC dc,int x,int y,int w,int h,bool dark,int alpha=28){
     GraphicsPath path;int d=lo(h-1,38);
     path.AddArc(x,y,d,d,180,90);path.AddArc(x+w-d,y,d,d,270,90);
     path.AddArc(x+w-d,y+h-d,d,d,0,90);path.AddArc(x,y+h-d,d,d,90,90);path.CloseFigure();
-    SolidBrush ink(dark?Color(alpha,245,246,255):Color(alpha,33,34,43));
+    SolidBrush ink(Theme::paint(dark?Theme::ink(0xf5f6ff,true):Theme::primary(0x21222b),alpha));
     g.FillPath(&ink,&path);
     Pen edge(dark?Color(20,255,255,255):Color(10,34,35,44),1.f);g.DrawPath(&edge,&path);
 }
@@ -657,19 +658,20 @@ int panelControl(POINT pt,HDC dc=nullptr){
                 GraphicsPath shape;float size=float(h-1);
                 shape.AddArc(float(l),float(t),size,size,90.f,180.f);
                 shape.AddArc(float(l+w-h),float(t),size,size,-90.f,180.f);shape.CloseFigure();
-                SolidBrush fill(pressed?Color(238,238,241):Color(255,255,255));flat.FillPath(&fill,&shape);
+                SolidBrush fill(Theme::paint(Theme::tint(pressed?0xeeeef1:0xffffff,36)));flat.FillPath(&fill,&shape);
             }
         }
         if(cmd>=90&&cmd<100){
             shapeSymbol(dc,cmd-90,a.left+14,(a.top+a.bottom)/2,dark);
             a.left+=19;
-            menuLabel(a,title,13,dark?0xf8f8fa:0x202024,chosen&&!hotChoice,DT_CENTER);
+            U glyphColor=dark?0xf8f8fa:0x202024;
+            menuLabel(a,title,13,chosen&&!dark?Theme::ink(glyphColor):glyphColor,chosen&&!hotChoice,DT_CENTER);
             return;
         }
         const bool hint=!cmd&&tool==Mask&&a.top>=y+116;
         const bool detail=!cmd&&(hint||a.left>=x+275||wid(a)>150);
         U color=dark?(detail?0xe3e5ea:0xfafafa):(detail?0x383a41:0x1c1c20);
-        menuLabel(a,title,detail?13:14,color,chosen&&!hotChoice,DT_CENTER);
+        menuLabel(a,title,detail?13:14,chosen&&!dark?Theme::ink(color):color,chosen&&!hotChoice,DT_CENTER);
     };
     int id=-1;
     auto cell=[&](int row,int col,int cmd,LPCWSTR title,bool active,bool wide){
@@ -689,7 +691,7 @@ int panelControl(POINT pt,HDC dc=nullptr){
             Graphics g(dc);menuSpace(g);g.SetSmoothingMode(SmoothingModeAntiAlias);
             Pen line(dark?Color(65,255,255,255):Color(74,36,37,48),4);
             line.SetStartCap(LineCapRound);line.SetEndCap(LineCapRound);g.DrawLine(&line,l,cy,r,cy);
-            Pen ink(dark?Color(220,248,249,251):Color(215,41,41,48),4);
+            Pen ink(Theme::paint(Theme::ink(dark?0xf8f9fb:0x292930,dark),dark?220:215),4);
             ink.SetStartCap(LineCapRound);ink.SetEndCap(LineCapRound);g.DrawLine(&ink,l,cy,m,cy);
             }
             float p=panelMotion.thumb==cmd?panelMotion.force:0;
@@ -838,7 +840,7 @@ void drawToolbar(HDC dc){
         // A panel launcher is not a persistent drawing tool. Emphasize
         // its symbol without leaving a white disc on the toolbar.
         float dot=1.45f*k;
-        SolidBrush active(night?Color(232,246,247,250):Color(217,25,29,34));
+        SolidBrush active(Theme::paint(Theme::ink(night?0xf6f7fa:0x191d22,night),night?232:217));
         g.FillEllipse(&active,panelAnchor()-dot,y0+hgt(bar)-7*k-dot,dot*2,dot*2);
     }else if(transparent){
         g.Flush(FlushIntentionSync);
@@ -846,7 +848,7 @@ void drawToolbar(HDC dc){
         refraction.follow(selectedX,y0+toolPx(4)+buttonWidth*.5f,size+34*p*k,size+18*p*k,k,p,tracking?heldLean:0);
         Liquid::lens(dc,selectedX,y0+toolPx(4)+buttonWidth*.5f,size+34*p*k,size+18*p*k,size,k,night?Liquid::Dark:Liquid::Selection,p,tracking?heldLean:0);
     }else{
-        SolidBrush flat(Color(255,222,227,234));
+        SolidBrush flat(Theme::paint(Theme::tint(0xdee3ea,62)));
         g.FillEllipse(&flat,selectedX-size*.5f,float(y0+toolPx(7)),size,size);
     }
     Liquid::Flow selector=refraction;refraction={};
@@ -929,7 +931,7 @@ void present(HDC front,RECT dirty){
             selectionOutline(g);
         }
         if(words&&!words->formula&&first>=0&&last>=0){
-            SolidBrush selection(Color(105,82,135,250));
+            SolidBrush selection(Theme::paint(Theme::primary(0x5287fa),105));
             for(int i=TextRange::index(lo(first,last));i<=TextRange::index(hi(first,last));i++){
                 RECT a=TextRange::bounds(*words,i,first,last);g.FillRectangle(&selection,(int)(a.left+region.left),(int)(a.top+region.top),wid(a),hgt(a));
             }
@@ -949,7 +951,7 @@ void present(HDC front,RECT dirty){
             RECT r={hi(0,bar.left-120),y,lo(frame.w,bar.right+120),y+36};
             if(transparent)Liquid::lens(dc,(r.left+r.right)*.5f,y+18,float(wid(r)),36,18,1,Liquid::Segment,0);
             else{
-                SetDCBrushColor(dc,RGB(235,239,245));FillRect(dc,&r,(HBRUSH)GetStockObject(DC_BRUSH));
+                SetDCBrushColor(dc,Theme::brush(Theme::tint(0xebeff5,27)));FillRect(dc,&r,(HBRUSH)GetStockObject(DC_BRUSH));
             }
             InflateRect(&r,-12,0);typeLayer.add(r,text,15,0x232733,false,DT_CENTER);typeLayer.flush(dc,r);
         }
@@ -1778,7 +1780,10 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,LPWSTR args,int){
     if(!host||!screen)return 12;
     taskbar=RegisterWindowMessageW(L"TaskbarCreated");
     tray.cbSize=sizeof(tray);tray.hWnd=host;tray.uID=1;tray.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP;tray.uCallbackMessage=Tray;
-    normalIcon=wc.hIcon;recIcon=LoadIconW(app,MAKEINTRESOURCEW(2));tray.hIcon=wc.hIcon;StringCchCopyW(tray.szTip,128,L"fdSnap");bool trayOk=Shell_NotifyIconW(NIM_ADD,&tray);
+    // Select the small optical master directly at the taskbar's requested size.
+    HICON small=(HICON)LoadImageW(app,MAKEINTRESOURCEW(1),IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),0);
+    normalIcon=small?small:wc.hIcon;recIcon=LoadIconW(app,MAKEINTRESOURCEW(2));tray.hIcon=normalIcon;StringCchCopyW(tray.szTip,128,L"fdSnap");bool trayOk=Shell_NotifyIconW(NIM_ADD,&tray);
     bool keysOK=Keys::start();
     if(lstrcmpW(args,L"--tray")||!trayOk||!keysOK){
         if(!keysOK)Pref::page=5;showSettings();
@@ -1792,7 +1797,7 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,LPWSTR args,int){
            !Draft::composing&&Keys::event(Keys::Typing,msg.wParam)!=Keys::None){DispatchMessageW(&msg);continue;}
         TranslateMessage(&msg);DispatchMessageW(&msg);
     }
-    Keys::stop();Shell_NotifyIconW(NIM_DELETE,&tray);if(prefs)DestroyWindow(prefs);
+    Keys::stop();Shell_NotifyIconW(NIM_DELETE,&tray);if(small)DestroyIcon(small);if(prefs)DestroyWindow(prefs);
     DestroyWindow(screen);DestroyWindow(host);DeleteObject(font);
     typeLayer.release();CoUninitialize();CloseHandle(single);GdiplusShutdown(token);return 0;
 }

@@ -131,6 +131,8 @@ bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float s
     float reach=(thumb?3.6f:4.95f)*scale;
     float invX=1.f/hx,invY=1.f/hy;
     float press=hold*(.85f+.15f*hold);
+    const U action=Theme::primary(0x15181f);
+    const U glaze=Theme::tint(0xffffff,kind==Selection?70:42);
     float fall=1.f/(scale*scale*(thumb?6.f+10*hold:9.f));
     for(int j=t;j<b;j++)for(int i=l;i<r;i++){
         float x=i+.5f-cx,y=j+.5f-cy;
@@ -191,12 +193,12 @@ bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float s
             color=mix(color,0xffffff,(.33f*shelf+.075f*unit(y*invY))*press);
             if(rim>.01f)color=mix(color,sample(cx+x*.66f,cy+y*.53f),rim*press*unit(-ny+.12f)*.56f);
         }else if(kind==Primary){
-            color=mix(color,0x15181f,.91f-.1f*press);
+            color=mix(color,action,.91f-.1f*press);
         }else if(kind==Dark){
-            color=mix(color,0xffffff,.15f-.134f*hold);
+            color=mix(color,Theme::ink(0xffffff,true),.15f-.134f*hold);
         }else{
             float tint=kind==Selection?.54f:kind==Segment?.78f:.11f;
-            color=mix(color,0xffffff,tint*(1-(kind==Segment?.36f:.59f)*press));
+            color=mix(color,kind==Key?0xffffff:glaze,tint*(1-(kind==Segment?.36f:.59f)*press));
         }
         if(!thumb&&press>.01f){
             // Moving contact light. The body stays neutral once the user lets go.

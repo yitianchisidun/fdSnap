@@ -74,7 +74,7 @@ struct State {
             if(!clear||!Liquid::lens(tile.dc,tile.w*.5f,tile.h*.5f,tile.w-2*d,tile.h-2*d,16*k,k,
                                     primary?Liquid::Primary:Liquid::Key,down?1.f:0.f)){
                 Graphics g(tile.dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
-                SolidBrush b(primary?Color(39,45,55):Color(221,227,235));
+                SolidBrush b(primary?Theme::paint(Theme::primary(0x272d37)):Color(221,227,235));
                 GraphicsPath p;int h=tile.h-2*d;
                 p.AddArc(d,d,h,h,90,180);p.AddArc(tile.w-d-h,d,h,h,-90,180);p.CloseFigure();
                 g.FillPath(&b,&p);
@@ -98,7 +98,7 @@ struct State {
         }
         if(!label&&(item.itemState&ODS_FOCUS)&&!(item.itemState&ODS_NOFOCUSRECT)){
             Graphics g(tile.dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
-            Pen ring(Color(69,86,116),1.35f*dpi/96.f);
+            Pen ring(Theme::paint(Theme::ink(0x455674)),1.35f*dpi/96.f);
             GraphicsPath path;int r=tile.h-4;
             path.AddArc(2,2,r,r,90,180);path.AddArc(tile.w-2-r,2,r,r,-90,180);path.CloseFigure();
             g.DrawPath(&ring,&path);

@@ -158,7 +158,7 @@ struct Pin {
         }
         Graphics g(dc);
         if(text&&start>=0&&end>=0){
-            SolidBrush wash(Color(88,90,145,236));
+            SolidBrush wash(Theme::paint(Theme::primary(0x5a91ec),88));
             for(int i=TextRange::index(lo(start,end));i<=TextRange::index(hi(start,end));i++){
                 auto r=TextRange::bounds(*text,i,start,end);
                 g.FillRectangle(&wash,REAL(r.left*zoom),REAL(r.top*zoom),REAL(wid(r)*zoom),REAL(hgt(r)*zoom));

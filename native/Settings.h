@@ -22,6 +22,7 @@ struct LensCache {
         float cx,cy,w,h;
         int count;
         Liquid::Kind kind;
+        U accent;
         U* source;
     } tiles[12]{};
     void clear(){
@@ -38,7 +39,9 @@ struct LensCache {
         auto& a=tiles[id];GdiFlush();
         auto row=[&](int j){return canvas.pixels+(t+j)*canvas.w+l;};
         int rows=b-t;
-        if(a.source&&a.count==n&&a.cx==x&&a.cy==y&&a.w==w&&a.h==h&&a.kind==kind){
+        // Even identical background pixels can produce a different colored lens.
+        U accent=Theme::tone.enabled?Theme::tone.source:0x1000000;
+        if(a.source&&a.accent==accent&&a.count==n&&a.cx==x&&a.cy==y&&a.w==w&&a.h==h&&a.kind==kind){
             bool same=true;
             for(int j=0;j<rows&&same;j++)same=memcmp(row(j),a.source+width*j,width*4)==0;
             if(same){
@@ -51,7 +54,7 @@ struct LensCache {
             a.source=(U*)HeapAlloc(GetProcessHeap(),0,n*8);
             if(!a.source){paint();return;}
         }
-        a.count=n;a.cx=x;a.cy=y;a.w=w;a.h=h;a.kind=kind;
+        a.count=n;a.cx=x;a.cy=y;a.w=w;a.h=h;a.kind=kind;a.accent=accent;
         for(int j=0;j<rows;j++)CopyMemory(a.source+width*j,row(j),width*4);
         if(!paint()){HeapFree(GetProcessHeap(),0,a.source);a={};return;}
         for(int j=0;j<rows;j++)CopyMemory(a.source+n+width*j,row(j),width*4);
@@ -128,12 +131,29 @@ void toggleFace(HDC dc,int id,int y){
     float x=708.5f+17*v;
     // A single continuous rail stays visible through the moving lens.
     float tint=Liquid::smooth((v-.15f)/.70f);
-    roundBox(dc,694,center-10,46,21,10,Liquid::mix(0xd3d3d7,0x303036,tint));
+    roundBox(dc,694,center-10,46,21,10,Liquid::mix(0xd3d3d7,Theme::primary(0x303036),tint));
     if(frosted){
         float width=25+h*(18+2.5f*fabsf(bias)),height=16+14*h;
         lensCache.draw(id-20,dc,x*k,(center+.45f)*k,width*k,height*k,height*k*.5f,k,Liquid::Thumb,h,bias,2*Liquid::unit(v)-1);
     }else roundBox(dc,int(x-12.5f+.5f),center-8,25,17,8,0xffffff);
 }
+constexpr int swatchFirst=70,swatchLast=swatchFirst+Theme::count;
+constexpr int swatchX=405,swatchY=289,swatchStep=37;
+bool swatch(int id){return id>=swatchFirst&&id<=swatchLast;}
+struct PreviewTone {
+    Theme::Tone saved=Theme::tone;
+    int choice=Theme::slot;
+    const U* colors=Theme::colors;
+    explicit PreviewTone(bool preview){
+        if(!preview)return;
+        if(Ink::appearance){choice=Ink::index;colors=Ink::draft;}
+        else if(gesture.down&&swatch(pressed)&&swatch(over))choice=over-swatchFirst-1;
+        else return;
+        if(choice<0)Theme::tone={};
+        else if(!saved.enabled||saved.source!=colors[choice])Theme::tone=Theme::make(colors[choice]);
+    }
+    ~PreviewTone(){Theme::tone=saved;}
+};
 constexpr int keyRows=Keys::rowsPerPage;
 int keyCount(){
     int n=0;for(auto& b:Keys::items)if(b.tab==Keys::tab)n++;
@@ -195,6 +215,7 @@ void drawPrefs(HDC dc){
     if(!compact)count=0;
     const auto now=clockMs();
     const float k=dpi/96.f;
+    PreviewTone preview(page==0);
     auto target=[&](int id,int x,int y,int w,int h){if(!compact)hits[count++]={box(x,y,w,h),id};};
     auto icon=[&](int i,int x,int y,int n){
         if(!glyph[i])return;
@@ -216,7 +237,7 @@ void drawPrefs(HDC dc){
             lensCache.draw(main?7:id==22?8:9,dc,(x+shift+w*.5f)*k,(y+h*.5f)*k,(w+4*p)*k,(h+4*p)*k,
                          (r+2*p)*k,k,main?Liquid::Primary:Liquid::Key,p,live?tanhf((gesture.contact-x-w*.5f)/float(w)*2.f+shift*.35f):0.f);
         }else{
-            U fill=main?(over==id?0x46484e:0x292a30):over==id?0xdcdce1:0xe7e7eb;
+            U fill=main?(over==id?Theme::tint(0x46484e,202):Theme::primary(0x292a30)):over==id?0xdcdce1:0xe7e7eb;
             roundBox(dc,x+z+dx,y+z,w-2*z,h-2*z,r-z,fill);
         }
         label(dc,title,x+dx,y,w,h,(main||w<40)?15:14,main?0xffffff:0x27292e,main,DT_CENTER);
@@ -239,7 +260,7 @@ void drawPrefs(HDC dc){
             target(id+i,l,y+15,width,38);
             bool on=i==int(roundf(v));
             // Keep label origins stationary. The moving surface handles the optical displacement.
-            label(dc,options[i],l,y,width,68,14,on?0x1e1e22:0x414146,on,DT_CENTER);
+            label(dc,options[i],l,y,width,68,14,on?Theme::ink(0x1e1e22):0x414146,on,DT_CENTER);
         }
     };
     if(segmentOnly){
@@ -279,13 +300,13 @@ void drawPrefs(HDC dc){
         pill.AddArc(right-d,bottom-d,d,d,0.f,90.f);pill.AddArc(left,bottom-d,d,d,90.f,90.f);pill.CloseFigure();
         SolidBrush shade(Color(7,31,36,46));
         g.TranslateTransform(0.f,1.45f*k);g.FillPath(&shade,&pill);g.ResetTransform();
-        SolidBrush body(Color(int(194-76*lensForce),255,255,255));g.FillPath(&body,&pill);
+        SolidBrush body(Theme::paint(Theme::tint(0xffffff,42),int(194-76*lensForce)));g.FillPath(&body,&pill);
         if(lensForce>.015f){
             LinearGradientBrush rim(PointF(left,top),PointF(left+w,top+d),
                 Color(int(203*lensForce),255,255,255),Color(int(96*lensForce),255,255,255));
             Pen edge(&rim,k*.95f);g.DrawPath(&edge,&pill);
         }
-    }else roundBox(dc,18,int(cy-18),162,36,10,0xe1e1e6);
+    }else roundBox(dc,18,int(cy-18),162,36,10,Theme::tint(0xe1e1e6,38));
     // Only the traveling selector bends ink. At rest all glyphs remain on their native grid.
     Liquid::Flow navLens=refraction;refraction={};
     for(int i=0;i<7;i++){
@@ -301,7 +322,7 @@ void drawPrefs(HDC dc){
             g.DrawLine(&ink,px(41),px(y+19),px(41),px(y+23));
             g.DrawLine(&ink,px(41),px(y+16),px(41)+1,px(y+16));
         }
-        label(dc,names[i],62,y-1,114,39,15,0x202126,fabsf(nav-i)<.49f);
+        label(dc,names[i],62,y-1,114,39,15,fabsf(nav-i)<.49f?Theme::ink(0x202126):0x202126,fabsf(nav-i)<.49f);
     }
     if(rail){textCache.draw(dc,navArea);navLens.apply(dc,true);transition(dc,now);return;}
     button(100,L"开始截图",24,405,150,34,true);
@@ -328,12 +349,51 @@ void drawPrefs(HDC dc){
     };
     auto note=[&](LPCWSTR msg,int y){label(dc,msg,224,y,540,24,13,mutedInk);};
     if(page==0){
-        title(L"启动与外观",88);group(119,2);
+        title(L"启动与外观",88);group(119,3);
         row(119,L"登录时启动 fdSnap",L"启动后在系统托盘中运行");toggle(20,119);
         row(187,L"液态玻璃",L"让侧栏、工具栏和菜单呈现半透明效果");toggle(21,187);
-        title(L"常用设置",287);group(318,2);
-        row(318,L"截图快捷键",!Keys::items[Keys::Start].value?L"单击托盘图标也可截图":hot?L"在任意窗口按下组合键即可截图":L"此组合键已被占用，请更改");button(51,key.text,563,336,178,32);
-        row(386,L"默认保存位置",folder);button(22,L"更改…",659,404,85,32);
+        WCHAR custom[32];
+        int choice=preview.choice;
+        LPCWSTR name=L"石墨 · 默认";
+        if(choice>=0){
+            name=Theme::names[choice];
+            if(preview.colors[choice]!=Theme::defaults[choice]){
+                StringCchPrintfW(custom,32,L"自定 · #%06X",preview.colors[choice]);name=custom;
+            }
+        }
+        row(255,L"颜色风格",name);
+        for(int i=0;i<=Theme::count;i++){
+            int id=swatchFirst+i,x=swatchX+i*swatchStep;
+            target(id,x-18,swatchY-19,swatchStep,38);
+            bool on=i==choice+1;
+            U color=i?preview.colors[i-1]:Theme::graphite;
+            float press=swatch(gesture.id)&&(gesture.down?over==id:gesture.id==id)?gesture.force(now):0;
+            float radius=(11.5f+(over==id?1.f:0.f)+press*1.5f)*k;
+            float cx=float(px(x)),cy=float(px(swatchY));
+            if(frosted&&press>0)Liquid::lens(dc,cx,cy,35*k,35*k,17.5f*k,k,Liquid::Key,press,gesture.lean);
+            Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
+            SolidBrush fill(Theme::paint(color));
+            g.FillEllipse(&fill,cx-radius,cy-radius,2*radius,2*radius);
+            Pen edge(Color(40,23,24,31),k);
+            g.DrawEllipse(&edge,cx-radius,cy-radius,2*radius,2*radius);
+            if(on){
+                U fg=Theme::light(color)>.179f?0:0xffffff;
+                Pen check(Theme::paint(fg),2*k);
+                check.SetLineCap(LineCapRound,LineCapRound,DashCapRound);check.SetLineJoin(LineJoinRound);
+                PointF path[]={{cx-4.5f*k,cy},{cx-k,cy+3.1f*k},{cx+5*k,cy-3.3f*k}};
+                g.DrawLines(&check,path,3);
+            }
+        }
+        button(54,L"自定…",660,273,84,32);
+        title(L"常用设置",342);
+        roundBox(dc,220,371,546,110,14,groupColor);
+        auto divider=box(237,426,510,1);divider.bottom=divider.top+1;fillSolid(dc,divider,0xe3e3e7);
+        label(dc,L"截图快捷键",237,371,140,55);
+        if(Keys::items[Keys::Start].value&&!hot)label(dc,L"已被占用",383,371,145,55,13,0xb53027);
+        button(51,key.text,563,383,178,32);
+        label(dc,L"默认保存位置",237,426,116,55);
+        label(dc,folder,366,426,275,55,13,mutedInk,false,DT_RIGHT);
+        button(22,L"更改…",659,438,85,32);
     }else if(page==1){
         title(L"选区",88);group(119,2);
         WCHAR desc[232];
@@ -358,7 +418,7 @@ void drawPrefs(HDC dc){
             target(code,391,y+14,176,40);
             int mid=y+34,end=408+int(roundf(143*at));
             roundBox(dc,408,mid-2,143,4,2,0xd3d3da);
-            if(end-408>3)roundBox(dc,408,mid-2,end-408,4,2,0x37373d);
+            if(end-408>3)roundBox(dc,408,mid-2,end-408,4,2,Theme::primary(0x37373d));
             if(frosted){
                 float width=(22+12*power)*k,height=(15+10*power)*k;
                 Liquid::lens(dc,end*k,mid*k,width,height,height*.5f,k,Liquid::Thumb,power,gesture.lean);
@@ -418,7 +478,7 @@ void drawPrefs(HDC dc){
             bool active=int(roundf(index))==i;
             target(200+i,x,75,90,36);
             if(!active&&!slidingTabs&&over==200+i)roundBox(dc,x,78,90,30,15,0xe3e4ea);
-            label(dc,Keys::groups[i],x,74,90,36,14,active?0x19191e:0x54545c,active,DT_CENTER);
+            label(dc,Keys::groups[i],x,74,90,36,14,active?Theme::ink(0x19191e):0x54545c,active,DT_CENTER);
         }
         int n=keyCount(),firstRow=keyRows*Keys::offset,rows=lo(n-firstRow,keyRows);
         int lastPage=(n-1)/keyRows;
@@ -499,6 +559,11 @@ void useSetting(int action){
     else if(action>=300&&action<300+Keys::Count){Keys::target=action-300;listening=true;}
     else if(action>=400&&action<400+Keys::Count){int id=action-400;Keys::assign(id,Keys::items[id].initial);}
     if(action>=200){InvalidateRect(prefs,nullptr,FALSE);return;}
+    if(action==54){
+        endMotion();
+        POINT at{px(702),px(swatchY)};ClientToScreen(prefs,&at);
+        Ink::show(prefs,at,false,false,true);return;
+    }
     if(action==52||action==53){POINT at{px(action==52?490:670),px(428)};ClientToScreen(prefs,&at);Ink::show(prefs,at,false,action==53);return;}
     if(action==110){ShowWindow(prefs,SW_MINIMIZE);return;}
     if(action==111){ShowWindow(prefs,SW_HIDE);return;}
@@ -512,6 +577,7 @@ void useSetting(int action){
             autoStart=!autoStart;
         }
         if(brushTrack(action))brushValue(action)=brushReading(action,gesture.at);
+        if(swatch(action))Theme::select(action-swatchFirst-1);
         if(action==21)glass=!glass;
         if(action==22)chooseFolder();
         if(action==24)softDim=!softDim;
@@ -598,6 +664,7 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     if(m==WM_MOUSEMOVE){
         if(pressed>=0){
             track(pt);
+            if(swatch(pressed)){over=hit(pt);partial=false;}
             refreshMotion(w);return 0;
         }
         int id=hit(pt);SetCursor(LoadCursorW(nullptr,id>=0?IDC_HAND:IDC_ARROW));
@@ -608,7 +675,7 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     if(m==WM_LBUTTONDOWN){
         keyboard=false;partial=false;pressed=hit(pt);
         if(pressed>=0){
-            startGesture(pressed,pt);
+            over=pressed;startGesture(pressed,pt);
             if(!simulated){SetCapture(w);SetFocus(w);}
             InvalidateRect(w,nullptr,FALSE);
         }
@@ -617,7 +684,8 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     if(m==WM_LBUTTONUP&&pressed>=0){
         int a=pressed,next=hit(pt);track(pt);
         int action=next==a?a:-1;
-        if(brushTrack(a))action=a;
+        if(swatch(a)&&swatch(next))action=next;
+        else if(brushTrack(a))action=a;
         else if(toggleId(a)&&gesture.dragged&&gesture.anchor>=681){
             action=(gesture.at>=.5f)!=switchState(a)?a:-1;
         }else if(segStart(a)>=0&&segStart(next)==segStart(a))action=next;
@@ -644,6 +712,11 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         }
         if(wp==VK_ESCAPE){ShowWindow(w,SW_HIDE);return 0;}
         if(page==5&&(wp==VK_PRIOR||wp==VK_NEXT)){scrollKeys(wp==VK_PRIOR?-1:1);return 0;}
+        if(keyboard&&focus>=0&&focus<count&&swatch(hits[focus].id)&&(wp==VK_LEFT||wp==VK_RIGHT)){
+            int next=focus+(wp==VK_LEFT?-1:1);
+            if(next>=0&&next<count&&swatch(hits[next].id)){focus=next;useSetting(hits[focus].id);}
+            return 0;
+        }
         if(keyboard&&focus>=0&&focus<count&&brushTrack(hits[focus].id)&&(wp==VK_LEFT||wp==VK_RIGHT)){
             int id=hits[focus].id;
             useSetting(30+(id-60)*2+(wp==VK_RIGHT));return 0;
@@ -699,6 +772,9 @@ int settingsSample(){
         if(!frosted)return 78;
         if(luminance(shot.pixels.pixels[px(141)*px(W)+px(585)])<155)return 79;
         if(hit({px(710),px(212)})!=21)return 65;
+        for(int id=swatchFirst;id<=swatchLast;id++)
+            if(hit({px(swatchX+(id-swatchFirst)*swatchStep),px(swatchY)})!=id)return 479;
+        if(hit({px(702),px(swatchY)})!=54||hit({px(702),px(453)})!=22)return 480;
         if(luminance(shot.pixels.pixels[px(221)*px(W)+px(728)])<232||
            luminance(shot.pixels.pixels[px(422)*px(W)+px(45)])>105)return 84;
         if(hit({px(714),px(38)})!=110||hit({px(756),px(38)})!=111||hit({px(390),px(38)})!=-1)return 80;

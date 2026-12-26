@@ -253,10 +253,14 @@ int surfaceChecks(bool movie){
     if(!atlas.create(traySkin.width,traySkin.height*5))return 451;
     for(int i=0;i<5;i++)Popup::paint(atlas.dc,{0,i*traySkin.height,atlas.w,(i+1)*traySkin.height},traySkin.rows[i],96,i==0,true,i,5);
     if(!shot(atlas,L"fdSnap-tray.png"))return 452;
+    Theme::select(0);
+    for(int i=0;i<5;i++)Popup::paint(atlas.dc,{0,i*traySkin.height,atlas.w,(i+1)*traySkin.height},traySkin.rows[i],96,i==0,true,i,5);
+    if(!shot(atlas,L"fdSnap-theme-tray.png"))return 481;
+    Theme::select(-1);
     atlas.clear();
     // Real controls and WM_DRAWITEM in a hidden modeless instance. No installer or user interaction.
     for(int k=0;k<2;k++){
-        Notice::State dialog{k?L"更新到 fdSnap 0.3.4？":L"fdSnap",
+        Notice::State dialog{k?L"更新到 fdSnap 0.3.5？":L"fdSnap",
             k?L"安装前会请你退出应用。现有设置将保留。":L"剪贴板正忙，请重试。",k?L"开始更新":nullptr,k==1};
         alignas(4) Notice::Template layout{};layout.dlg.style=WS_POPUP|WS_CLIPCHILDREN|DS_NOIDLEMSG;
         HWND win=CreateDialogIndirectParamW(instance,&layout.dlg,nullptr,Notice::handle,(LPARAM)&dialog);
@@ -323,6 +327,14 @@ int surfaceChecks(bool movie){
                 WCHAR name[80];
                 StringCchPrintfW(name,80,L"fdSnap-%s-%d.png",t==ShapeTool?L"shapes":L"record",MulDiv(dpi,100,96));
                 if(!atlas.take(out,shotBounds)||!shot(atlas,name))return 245;
+                if(t==ShapeTool&&dpi==120){
+                    Theme::select(0);
+                    BitBlt(out.dc,0,0,frame.w,frame.h,frame.dc,0,0,SRCCOPY);
+                    drawToolbar(out.dc);panelControl({},out.dc);GdiFlush();
+                    if(!source.take(out,shotBounds)||!shot(source,L"fdSnap-theme-tools.png"))return 482;
+                    if(!memcmp(atlas.pixels,source.pixels,atlas.w*atlas.h*4))return 483;
+                    source.clear();Theme::select(-1);
+                }
                 atlas.clear();
             }
             hidePanel();
