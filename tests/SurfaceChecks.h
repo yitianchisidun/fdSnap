@@ -218,49 +218,142 @@ int surfaceChecks(bool movie){
     if(!showPanel()||memcmp(panel.pixels,opaque.pixels,panel.w*panel.h*4))return 212;
     hidePanel();opaque.clear();glass=true;
     atlas.clear();
+    int scalesForMenus[]={96,120,144,192};
+    RECT scrollArea{-2560,-60,0,1380},captureArea{-2110,18,-740,912},controlArea{},overlap{};
+    for(int scale:scalesForMenus){
+        if(!Stitch::placePanel(scrollArea,captureArea,scale,controlArea)||Stitch::panelDpi!=scale||
+           IntersectRect(&overlap,&captureArea,&controlArea))return 548;
+        for(int i=0;i<8;i++)
+            if(Stitch::indexAt(Stitch::localPoint({Stitch::px(173+i*57),Stitch::px(29)}))!=i)return 549;
+        if(!atlas.create(Stitch::px(606),Stitch::px(58)))return 550;
+        Stitch::buffer.w=860;Stitch::buffer.h=2420;Stitch::buffer.n=2;
+        Stitch::hoverIndex=4;Stitch::paint(atlas.dc);
+        if(scale==144&&!shot(atlas,L"fdSnap-scroll-150.png"))return 551;
+        atlas.clear();
+    }
+    if(!Stitch::placePanel(scrollArea,{-2560,-60,0,1316},192,controlArea)||Stitch::panelDpi!=96)return 552;
+    if(Stitch::placePanel(scrollArea,scrollArea,192,controlArea))return 553;
+    Stitch::stop();
     if(!atlas.create(606,58))return 206;
     Stitch::buffer.w=860;Stitch::buffer.h=2420;Stitch::buffer.n=2;
     Stitch::hoverIndex=4;Stitch::paint(atlas.dc);
     if(!shot(atlas,L"fdSnap-scroll.png"))return 207;
     atlas.clear();Stitch::stop();
-    if(!atlas.create(328,170))return 208;
-    const WCHAR* titles[]={L"复制图片\tCtrl+C",L"保存图片\tCtrl+S",L"画笔\tB",L"深色遮盖\tM",L"关闭贴图\tEsc"};
-    for(int i=0;i<5;i++){
-        Popup::Row row{};StringCchCopyW(row.label,112,titles[i]);row.checked=i==2;
-        Popup::paint(atlas.dc,{0,34*i,328,34*(i+1)},row,96,i==3,true,i,5);
-    }
-    if(!shot(atlas,L"fdSnap-popup.png"))return 209;
-    Popup::Skin testSkin{};testSkin.count=1;testSkin.clear=true;Popup::active=&testSkin;
-    StringCchCopyW(testSkin.rows[0].label,112,titles[0]);
-    Popup::measure(testSkin);
-    MEASUREITEMSTRUCT measure{};measure.CtlType=ODT_MENU;measure.itemData=Popup::tag;
-    if(!captureProc(screen,WM_MEASUREITEM,0,(LPARAM)&measure)||measure.itemHeight!=28||measure.itemWidth<148||measure.itemWidth>210)return 214;
-    DRAWITEMSTRUCT item{};item.CtlType=ODT_MENU;item.itemData=Popup::tag;
-    item.rcItem={0,0,328,34};item.hDC=atlas.dc;item.itemState=ODS_SELECTED;
-    if(!hostProc(screen,WM_DRAWITEM,0,(LPARAM)&item))return 215;
-    item.itemData=Popup::tag+1;
-    if(Popup::handle(WM_DRAWITEM,(LPARAM)&item))return 216;
-    Popup::active=nullptr;
-    atlas.clear();
-    Popup::Skin traySkin{};traySkin.count=5;
-    const WCHAR* entries[]={L"截图\tAlt + A",L"贴出剪贴板内容",L"设置",L"版本与更新",L"退出"};
-    for(int i=0;i<5;i++)StringCchCopyW(traySkin.rows[i].label,112,entries[i]);
-    const int trayScales[]={192,144,120,96};
-    for(int scale:trayScales){
-        traySkin.dpi=scale;Popup::measure(traySkin);
-        if(traySkin.height!=MulDiv(28,scale,96)||traySkin.width>MulDiv(183,scale,96))return 450;
-    }
-    if(!atlas.create(traySkin.width,traySkin.height*5))return 451;
-    for(int i=0;i<5;i++)Popup::paint(atlas.dc,{0,i*traySkin.height,atlas.w,(i+1)*traySkin.height},traySkin.rows[i],96,i==0,true,i,5);
-    if(!shot(atlas,L"fdSnap-tray.png"))return 452;
+    // Exercise the actual builders, including keyboard-only traversal and
+    // separator hit testing. Save the same premultiplied surface used on screen.
+    int menuFailure=209;
+    auto fail=[&](int code){menuFailure=code;return false;};
+    Surface lineup;
+    int col=0,offset=0;
+    auto menuTest=[&](HMENU menu,LPCWSTR file,bool optical,int focus,int scale=96,bool tray=false){
+        Popup::Sheet s;s.glassy=optical;
+        bool ok=s.layout(menu,scale);DestroyMenu(menu);
+        if(!ok||s.height<s.px(40))return fail(530);
+        RECT work={-1720,-220,0,1000};
+        if(!s.place({-1,999},work)||s.pos.x<work.left||s.pos.x+s.width>0||s.pos.y+s.height>1000)return fail(531);
+        if(s.hit({0,0})!=-1)return fail(532);
+        for(int i=0;i<s.count;i++){
+            auto& row=s.rows[i];int center=(row.top+row.bottom)/2;
+            if(s.hit({s.width/2,center})!=(row.id?i:-1))return fail(533);
+            if(row.bottom-row.top!=s.px(row.id?MenuStyle::row:MenuStyle::gap))return fail(534);
+            if(!row.id)continue;
+            if(i&&row.top!=s.rows[i-1].bottom)return fail(534);
+            s.key(VK_DOWN);if(s.hot!=i)return fail(535);
+        }
+        s.key(VK_DOWN);if(s.hot!=0)return fail(536);
+        s.key(VK_END);if(s.hot!=s.count-1)return fail(537);
+        s.key(VK_HOME);s.key(VK_RETURN);if(!s.done||s.result!=s.rows[0].id)return fail(538);
+        s.done=false;s.result=0;s.key(VK_ESCAPE);if(!s.done||s.result)return fail(539);
+        s.hot=focus;
+        RECT below{s.pos.x,s.pos.y,s.pos.x+frame.w,s.pos.y+frame.h};
+        if(!s.prepare(tray?nullptr:&frame,below))return fail(540);
+        if(!optical&&(s.night||s.plate.pixels[s.inset*s.width+s.inset]!=MenuStyle::solid))return fail(554);
+        s.draw();
+        if(s.face.pixels[0]||s.face.pixels[s.height*s.width-1])return fail(541);
+        // A normal selection must never inherit the filled primary button.
+        // Sample the clear space inside the row between the check and label.
+        int probe=int(s.center(focus))*s.width+s.pad+s.px(24);
+        if((tray&&s.night)||(!s.night&&luminance(s.face.pixels[probe])<150))return fail(557);
+        if(optical){
+            U rest=s.face.pixels[probe];
+            s.pressed=focus;s.draw();
+            if(s.face.pixels[probe]==rest||(!s.night&&luminance(s.face.pixels[probe])<150))return fail(560);
+            s.pressed=-1;s.draw();
+            if(s.face.pixels[probe]!=rest)return fail(561);
+        }
+        if(!atlas.create(s.width,s.height))return fail(542);
+        for(int i=0;i<s.width*s.height;i++){
+            U v=s.face.pixels[i];int alpha=v>>24;
+            atlas.pixels[i]=(v&0xffffff)+blend(0xd5dce6,0,alpha+(alpha==255));
+        }
+        if(lineup.dc){
+            if(atlas.w*3!=lineup.w||atlas.h+offset>lineup.h)return fail(543+col);
+            BitBlt(lineup.dc,col*atlas.w,offset,atlas.w,atlas.h,atlas.dc,0,0,SRCCOPY);
+            GdiFlush();
+        }
+        ok=!file||shot(atlas,file);
+        atlas.clear();return ok;
+    };
+    Pins::Pin samplePin{};samplePin.mode=1;samplePin.start=0;
     Theme::select(0);
-    for(int i=0;i<5;i++)Popup::paint(atlas.dc,{0,i*traySkin.height,atlas.w,(i+1)*traySkin.height},traySkin.rows[i],96,i==0,true,i,5);
-    if(!shot(atlas,L"fdSnap-theme-tray.png"))return 481;
+    if(!menuTest(Pins::contextMenu(&samplePin),L"fdSnap-popup.png",true,4))return menuFailure;
+    // Compare the same menus at the same scale and with the same accent.
+    for(int mode=0;mode<=1;mode++){
+        if(!lineup.create((MenuStyle::bodyWidth+18)*3,446))return 546;
+        for(int i=0;i<lineup.w*lineup.h;i++)lineup.pixels[i]=0xd5dce6;
+        col=0;offset=0;
+        if(!menuTest(Pins::contextMenu(&samplePin),nullptr,mode,1))return menuFailure;
+        col=1;tool=Mask;
+        if(!menuTest(toolCommands(),nullptr,mode,1))return menuFailure;
+        col=2;
+        if(!menuTest(trayMenu(),nullptr,mode,1,96,true))return menuFailure;
+        recording=true;offset=208;
+        bool captured=menuTest(trayMenu(),nullptr,mode,1,96,true);
+        recording=false;
+        if(!captured)return menuFailure;
+        if(!shot(lineup,mode?L"fdSnap-menu-glass.png":L"fdSnap-menu-solid.png"))return 547;
+        lineup.clear();
+    }
+    samplePin.mode=0;
+    if(!menuTest(Pins::contextMenu(&samplePin),L"fdSnap-pin-flat.png",false,1))return 214;
+    if(!menuTest(trayMenu(),L"fdSnap-theme-tray.png",true,0,96,true))return 481;
     Theme::select(-1);
-    atlas.clear();
+    if(!menuTest(trayMenu(),L"fdSnap-menu-graphite.png",true,0,96,true))return menuFailure;
+    if(!menuTest(trayMenu(),L"fdSnap-tray.png",false,0,96,true))return 452;
+    {
+        Popup::Sheet compact;
+        HMENU actions=Pins::contextMenu(&samplePin);
+        bool ok=compact.layout(actions,192);DestroyMenu(actions);
+        if(!ok||!compact.place({-920,-100},{-1200,-350,0,400})||compact.height>750)return 555;
+        canvas(0x101624,0x202335);
+        RECT edge{compact.pos.x-24,compact.pos.y-30,compact.pos.x+62,compact.pos.y+112};
+        compact.glassy=true;
+        if(!compact.prepare(&frame,edge)||!compact.night)return 556;
+        compact.hot=1;compact.draw();
+        int probe=int(compact.center(1))*compact.width+compact.pad+compact.px(24);
+        if(luminance(compact.face.pixels[probe])<=luminance(compact.plate.pixels[probe]))return 558;
+        compact.began=100;compact.from=compact.center(0);
+        if(compact.position(155,1)<=compact.from||compact.position(155,1)>=compact.center(1)||
+           compact.position(210,1)!=compact.center(1))return 559;
+        if(!menuTest(Pins::contextMenu(&samplePin),L"fdSnap-menu-dark.png",true,1))return menuFailure;
+        canvas(0x121725,0xa8ddee);
+    }
+    for(int scale:scalesForMenus){
+        if(!menuTest(trayMenu(),nullptr,true,1,scale,true)||
+           !menuTest(Pins::contextMenu(&samplePin),nullptr,true,1,scale))return 450;
+    }
+    recording=true;
+    bool recordMenuOK=menuTest(trayMenu(),L"fdSnap-record-menu.png",true,1,96,true);
+    recording=false;
+    if(!recordMenuOK)return 451;
+    for(int t=ShapeTool;t<=TextTool;t++){
+        tool=t;
+        if(!menuTest(toolCommands(),t==Mask?L"fdSnap-mask-menu.png":nullptr,true,0))return 216;
+    }
+    tool=Mask;
     // Real controls and WM_DRAWITEM in a hidden modeless instance. No installer or user interaction.
     for(int k=0;k<2;k++){
-        Notice::State dialog{k?L"更新到 fdSnap 0.3.5？":L"fdSnap",
+        Notice::State dialog{k?L"更新到 fdSnap 0.3.6？":L"fdSnap",
             k?L"安装前会请你退出应用。现有设置将保留。":L"剪贴板正忙，请重试。",k?L"开始更新":nullptr,k==1};
         alignas(4) Notice::Template layout{};layout.dlg.style=WS_POPUP|WS_CLIPCHILDREN|DS_NOIDLEMSG;
         HWND win=CreateDialogIndirectParamW(instance,&layout.dlg,nullptr,Notice::handle,(LPARAM)&dialog);

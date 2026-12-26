@@ -54,10 +54,11 @@ void selectionOutline(Graphics& g){
     if(w>90*scale){bar((x0+x1)/2,y0,5.5f*scale,0);bar((x0+x1)/2,y1,5.5f*scale,0);}
     if(h>90*scale){bar(x0,(y0+y1)/2,0,5.5f*scale);bar(x1,(y0+y1)/2,0,5.5f*scale);}
 }
-void drawSize(HDC dc,RECT dirty){
-    if(IsRectEmpty(&region)||dragKind==3||dragKind==4)return;
+RECT lastSizeBox{};
+RECT sizeBox(){
+    if(IsRectEmpty(&region)||dragKind==3||dragKind==4)return {};
     bool preview=!selected&&!dragKind&&!fullMode;
-    POINT anchor=selected&&!dragKind?POINT{bar.left,bar.top}:pointerPx;
+    POINT anchor=selected&&!dragKind?POINT{region.left,region.top}:pointerPx;
     RECT a=displayFor(anchor,region).area;
     int unit=MulDiv(13,borderDpi,96),height=2*unit;
     int width=unit*(fullMode==2?16:fullMode?15:preview?14:11);
@@ -70,11 +71,41 @@ void drawSize(HDC dc,RECT dirty){
         if(right-left>=width*2)x=(left+right-width)/2;
     }
     y=limit(y,a.top+4,a.bottom-height-4);
-    RECT box{x,y,x+width,y+height},hit;
-    if(!IntersectRect(&hit,&box,&dirty)||
-       (selected&&!dragKind&&(IntersectRect(&hit,&box,&bar)||(panel.dc&&IntersectRect(&hit,&box,&pane)))))return;
+    if(width+16>wid(a)||height+8>hgt(a))return {};
+    // Try the other end and the bottom before hiding the badge. Never split it.
+    int right=limit(region.right-width,a.left+8,a.right-width-8);
+    int below=region.bottom+9;
+    POINT options[]={{x,y},{right,y},{x,below},{right,below}};
+    for(auto at:options){
+        RECT box={at.x,at.y,at.x+width,at.y+height};
+        if(box.bottom>a.bottom-4)continue;
+        if(selected&&!dragKind){
+            RECT pad=box,hit{};InflateRect(&pad,6,6);
+            if(IntersectRect(&hit,&pad,&bar)||(panel.dc&&IntersectRect(&hit,&pad,&pane)))continue;
+        }
+        return box;
+    }
+    return {};
+}
+// A menu can move or suppress a complete label even if it crosses only one pixel.
+// Extend the update region before BeginPaint, while the window clip can still grow.
+bool sizeDamage(RECT& oldBox,RECT& nextBox){
+    oldBox=lastSizeBox;nextBox=sizeBox();
+    if(EqualRect(&oldBox,&nextBox))return false;
+    lastSizeBox=nextBox;
+    if(!IsRectEmpty(&oldBox))InflateRect(&oldBox,2,2);
+    if(!IsRectEmpty(&nextBox))InflateRect(&nextBox,2,2);
+    return true;
+}
+void drawSize(HDC dc,RECT dirty){
+    RECT box=sizeBox(),hit{};
+    if(!IntersectRect(&hit,&box,&dirty))return;
+    bool preview=!selected&&!dragKind&&!fullMode;
+    int x=box.left,y=box.top,width=wid(box),height=hgt(box),unit=height/2;
     WCHAR label[80];
-    StringCchPrintfW(label,80,L"%s%d × %d px",fullMode==2?L"全部屏幕   ":fullMode?L"当前屏   ":preview?(pathUnderMouse.at?L"控件   ":L"窗口   "):L"",wid(region),hgt(region));
+    const auto& path=pathUnderMouse;
+    LPCWSTR scope=path.at==path.paragraph?L"段落   ":path.at==path.line?L"文字行   ":path.at?L"控件   ":L"窗口   ";
+    StringCchPrintfW(label,80,L"%s%d × %d px",fullMode==2?L"全部屏幕   ":fullMode?L"当前屏   ":preview?scope:L"",wid(region),hgt(region));
     {
         Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);GraphicsPath path;
         path.AddArc(x,y,height,height,90,180);path.AddArc(x+width-height,y,height,height,270,180);path.CloseFigure();

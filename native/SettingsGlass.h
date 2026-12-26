@@ -2,13 +2,9 @@
 // One private backdrop spans every page. No desktop pixels are sampled.
 Surface backdrop;
 bool frosted=false;
-bool glassAllowed(){
-    HIGHCONTRASTW hc{};hc.cbSize=sizeof hc;
-    return glass&&(testing||(!GetSystemMetrics(SM_REMOTESESSION)&&
-        !(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof hc,&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON))));
-}
+bool glassAllowed(){return glass&&(testing||MenuStyle::available());}
 // Content stays matte. Only the inset navigation receives ambient light.
-constexpr U paperColor=0xffffff,groupColor=0xf5f5f7,mutedInk=0x60616a;
+constexpr U paperColor=0xffffff,groupColor=MenuStyle::solid,mutedInk=0x60616a;
 U ambient(float x,float y){
     using namespace Liquid;
     float d=y+.72f*x;

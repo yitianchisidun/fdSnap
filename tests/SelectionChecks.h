@@ -79,6 +79,60 @@ int selectionChecks(){
     paint();
     SaveTask sample{};borrowCrop(sample,out.pixels,displays[1].area);
     StringCchCopyW(sample.path,kMax,L"fdSnap-selection.png");if(!writePng(&sample))return 106;
+    // Exercise real grip input, but present only damaged rectangles, just like BeginPaint.
+    // Re-render the full frame independently to catch a stale strip of the old badge.
+    {
+        Surface reference;
+        if(!reference.create(frame.w,frame.h))return 500;
+        RECT savedRegion=region,savedBar=bar;
+        region={990,264,1208,369};lens();
+        auto damage=[&](RECT previous,RECT previousPane){
+            RECT dirty=previous;
+            UnionRect(&dirty,&dirty,&bar);
+            if(!IsRectEmpty(&previousPane))UnionRect(&dirty,&dirty,&previousPane);
+            if(panel.dc)UnionRect(&dirty,&dirty,&pane);
+            InflateRect(&dirty,fringe+2,fringe+2);
+            RECT oldBadge{},nextBadge{};
+            if(sizeDamage(oldBadge,nextBadge)){
+                if(!IsRectEmpty(&oldBadge))UnionRect(&dirty,&dirty,&oldBadge);
+                if(!IsRectEmpty(&nextBadge))UnionRect(&dirty,&dirty,&nextBadge);
+            }
+            present(out.pixels.dc,dirty);GdiFlush();
+            present(reference.dc,frame.bounds());GdiFlush();
+            // Compare the entire badge lane, including the pixels exposed after a move.
+            for(int y=220;y<264;y++)for(int x=954;x<1240;x++){
+                int i=y*frame.w+x;
+                if((out.pixels.pixels[i]^reference.pixels[i])&0xffffff)return false;
+            }
+            return true;
+        };
+        for(int pass=0;pass<2;pass++){
+            glass=pass!=0;tool=Move;lens();
+            if(pass){tool=PenTool;if(!showPanel())return 501;opening=1;}
+            barBefore=bar;
+            RECT a{},b{};sizeDamage(a,b);paint();
+            int gx=wid(bar)-grip/2;
+            mouse(WM_LBUTTONDOWN,bar.left+gx,bar.top+20);
+            if(!barMoving)return 502;
+            const int ys[]={285,267,249,238,216,195,165,130,103,91,83,126,189,219,253,281,326,365};
+            for(int y:ys){
+                RECT prior=bar,prev=panel.dc?pane:RECT{};
+                mouse(WM_MOUSEMOVE,840+gx,y+20);
+                if(!damage(prior,prev))return 503;
+                if(!pass&&(y==238||y==326)){
+                    SaveTask snapshot{};borrowCrop(snapshot,out.pixels,displays[1].area);
+                    StringCchCopyW(snapshot.path,kMax,y==238?L"fdSnap-badge-cross.png":L"fdSnap-badge-clear.png");
+                    if(!writePng(&snapshot))return 504;
+                }
+            }
+            RECT prior=bar,prev=panel.dc?pane:RECT{};
+            mouse(WM_LBUTTONUP,bar.left+gx,bar.top+20);
+            if(barMoving||!damage(prior,prev))return 505;
+            hidePanel();manualBar=false;
+        }
+        reference.clear();glass=false;region=savedRegion;tool=Move;bar=savedBar;
+        pointerPx={880,206};lens();paint();
+    }
     command(Adjust,{});opening=1;
     if(!panel.dc||pane.top<bar.bottom)return 126;
     click(pane.left+140,pane.top+25);paint();
@@ -146,5 +200,57 @@ int selectionChecks(){
     if(!EqualRect(&region,&outer))return 456;
     wheel(-120,insideChild);if(EqualRect(&region,&outer))return 457;
     DestroyWindow(parent);owners[0]=nullptr;
+    // Text in a document with no child HWNDs. Include a nearby column, a
+    // shorter closing line, a blank paragraph break and a mixed-script heading.
+    for(int pass=0;pass<4;pass++){
+        int dpi=96+int(pass==1?24:pass==2?48:pass==3?96:0);
+        displays[1].dpi=dpi;
+        auto px=[&](int v){return MulDiv(v,dpi,96);};
+        RECT doc=displays[1].area;
+        targets[0]=doc;
+        bool dark=pass&1;
+        SetDCBrushColor(frame.dc,dark?RGB(33,38,45):RGB(247,248,250));
+        FillRect(frame.dc,&doc,(HBRUSH)GetStockObject(DC_BRUSH));
+        U ink=dark?0xe5e9ef:0x242833;
+        int x=752,y=130,step=px(26);
+        auto write=[&](int x0,int y0,LPCWSTR title){
+            typeLayer.add({x0,y0,x0+px(242),y0+step},title,px(16),ink);
+        };
+        write(x,y,L"截图前移动鼠标选择文字");
+        write(x,y+step,L"Select a line of text");
+        write(x,y+step*2,L"单击确认选区");
+        write(x,y+step*4,L"这是下一段内容");
+        write(x+px(254),y+step,L"另一栏文字");
+        typeLayer.flush(frame.dc,doc);GdiFlush();
+        POINT probe{x+px(49),y+step+step/2};
+        beginSelection(probe);updatePreview(screen,probe);
+        auto& path=pathUnderMouse;
+        if(pass==0&&!previewShot(L"fdSnap-paragraph.png"))return 506;
+        if(selected||words||workerBusy||path.paragraph<0||path.at!=path.paragraph||
+           region.left<x-px(10)||region.right>x+px(230)||region.top>y+px(8)||
+           region.bottom<y+step*3-px(8)||region.bottom>y+step*3+px(8))return 507+pass;
+        RECT group=region;
+        wheel(-120,probe);
+        if(selected||path.line<0||path.at!=path.line||region.top<y+step-px(6)||
+           region.bottom>y+step*2+px(6))return 511+pass;
+        if(pass==1&&!previewShot(L"fdSnap-text-line.png"))return 515;
+        wheel(120,probe);if(!EqualRect(&region,&group))return 516;
+        wheel(120,probe);if(!EqualRect(&region,&doc))return 517;
+        wheel(-120,probe);if(!EqualRect(&region,&group))return 518;
+        captureProc(screen,WM_SYSKEYDOWN,VK_MENU,0);
+        if(!IsRectEmpty(&region))return 519;
+        captureProc(screen,WM_SYSKEYUP,VK_MENU,0);
+        click(probe.x,probe.y);if(!selected||!EqualRect(&region,&group))return 520;
+        beginSelection(probe);updatePreview(screen,probe);
+        mouse(WM_LBUTTONDOWN,probe.x,probe.y);
+        mouse(WM_MOUSEMOVE,probe.x+93,probe.y+61);mouse(WM_LBUTTONUP,probe.x+93,probe.y+61);
+        if(!selected||wid(region)!=93||hgt(region)!=61)return 521;
+        POINT lone{x+px(23),y+4*step+step/2};
+        beginSelection(lone);updatePreview(screen,lone);
+        if(path.line<0||path.at!=path.line||path.paragraph>=0||selected)return 522+pass;
+        POINT blank{1380,560};beginSelection(blank);updatePreview(screen,blank);
+        if(!EqualRect(&region,&doc))return 526;
+    }
+    displays[1].dpi=96;
     closeCapture();DestroyWindow(screen);out.pixels.clear();return 0;
 }

@@ -1,4 +1,6 @@
 #pragma once
+int luminance(U c){return (((c>>16)&255)*54+((c>>8)&255)*183+(c&255)*19)>>8;}
+#include "MenuStyle.h"
 // The bitmap includes its own continuous alpha falloff, so the shell is drawn once.
 constexpr int fringe=17;
 struct Ray {uint32_t x;uint16_t y;BYTE alpha,spec,shadow,edge;int8_t nx,ny;};
@@ -12,7 +14,7 @@ struct Optics {
         map=(Ray*)HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,(w+2*fringe)*(h+2*fringe)*sizeof(Ray));
         if(!map)return false;
         float k=menu?w/346.f:h/50.f;
-        float rx=w*.5f,ry=h*.5f,r=menu?22.f*w/346:ry;
+        float rx=w*.5f,ry=h*.5f,r=menu?MenuStyle::radius*k:ry;
         auto pos=[](float a){return a<0?0.f:a;};
         auto sd=[&](float x,float y){
             float u=fabsf(x)-rx+r,v=fabsf(y)-ry+r;
@@ -45,15 +47,12 @@ bool transparent=false,barMoving=false;
 float panVelocity=0,panLift=0;
 POINT grabAt{};
 RECT barBefore{};
-int luminance(U c){return (((c>>16)&255)*54+((c>>8)&255)*183+(c&255)*19)>>8;}
 void material(Surface& dest,RECT box,bool& dark,bool menu){
     int w=wid(box),h=hgt(box),sw=w+fringe*2,sh=h+fringe*2;
     if((!dest.dc||dest.w!=sw||dest.h!=sh)&&!dest.create(sw,sh))return;
     auto& optics=menu?menuOptics:barOptics;
     if(!optics.prepare(w,h,menu)){dest.clear();return;}
-    HIGHCONTRASTW hc{};hc.cbSize=sizeof hc;
-    transparent=glass&&!GetSystemMetrics(SM_REMOTESESSION)&&
-        !(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof hc,&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON));
+    transparent=glass&&MenuStyle::available();
     const int cols=(w+3)/4+7,rows=(h+3)/4+7;
     constexpr int maxCols=(84*Count+72)/4+7,maxRows=100;
     if(cols>maxCols||rows>maxRows){dest.clear();return;}
@@ -96,7 +95,7 @@ void material(Surface& dest,RECT box,bool& dark,bool menu){
         for(int j=0;j<rows;j++)CopyMemory(grid[j],raw[j],cols*sizeof(U));
     }
     int mean=brightness/(rows*cols),contrast=limit(detail/(rows*cols),0,42);
-    dark=transparent&&mean<(barMoving?(dark?127:109):118);
+    dark=transparent&&mean<(barMoving?(dark?127:109):MenuStyle::shadeThreshold);
     int shadow=(menu?13:11)+contrast/2;
     int tint=(menu?45:28)+contrast;
     auto tap=[&](int x,int y){return displayedPixel(limit(x,0,frame.w-1),limit(y,0,frame.h-1));};
@@ -116,7 +115,7 @@ void material(Surface& dest,RECT box,bool& dark,bool menu){
         const Ray& ray=optics.map[i];
         int a=ray.alpha;
         if(!a){dest.pixels[i]=((ray.shadow*shadow/255u)<<24)|0x132034;continue;}
-        U c=0xf6f6f5;
+        U c=MenuStyle::solid;
         if(transparent){
             int u=lo(cols-2,ray.x>>8),v=lo(rows-2,ray.y>>8),r=ray.x&255,q=ray.y&255;
             U local=blend(blend(grid[v][u],grid[v][u+1],r),blend(grid[v+1][u],grid[v+1][u+1],r),q);
@@ -142,6 +141,7 @@ void material(Surface& dest,RECT box,bool& dark,bool menu){
             // Give featureless white pages a neutral, low-contrast silver body.
             if(!dark&&l>204)c=blend(c,0xc5c9d1,(l-204)*(menu?19:10)/10);
             if(dark&&l<46)c=blend(c,0x474851,(46-l)*2);
+            if(menu)c=blend(c,MenuStyle::frost(local,dark),barMoving?28:132);
             c=blend(c,0xffffff,dark?ray.spec*2/3:ray.spec);
             if(barMoving&&ray.edge>22){
                 float u=(i%sw-fringe+.5f)*2/w-1,v=(i/sw-fringe+.5f)*2/h-1;

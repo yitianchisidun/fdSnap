@@ -238,12 +238,32 @@ void toggle(){
     int mode=IsWindowVisible(windows[0])?SW_HIDE:SW_SHOWNOACTIVATE;
     for(int i=0;i<count;i++)ShowWindow(windows[i],mode);
 }
+HMENU contextMenu(const Pin* pin){
+    HMENU menu=CreatePopupMenu();
+    Keys::menu(menu,MF_STRING,1,pin->start>=0?L"复制选中文字":L"复制图片",Keys::PinCopy);
+    Keys::menu(menu,MF_STRING,2,L"保存图片",Keys::PinSave);
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    Keys::menu(menu,MF_STRING|(pin->mode==1?MF_CHECKED:0),10,L"画笔",Keys::PinPen);
+    Keys::menu(menu,MF_STRING,13,pin->mode==2?L"遮盖颜色…":L"画笔颜色…",Keys::PinPalette);
+    Keys::menu(menu,MF_STRING|(pin->mode==2?MF_CHECKED:0),11,L"实色遮盖",Keys::PinMask);
+    if(pin->undo.dc)Keys::menu(menu,MF_STRING,12,pin->reverted?L"重做":L"撤销",pin->reverted?Keys::PinRedo:Keys::PinUndo);
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    AppendMenuW(menu,MF_STRING,3,L"重置大小和透明度\t中键");
+    Keys::menu(menu,MF_STRING,5,pin->savedZoom?L"展开贴图":L"缩为小图",Keys::PinShrink);
+    Keys::menu(menu,MF_STRING,6,L"顺时针旋转 90°",Keys::CW);
+    Keys::menu(menu,MF_STRING,14,L"逆时针旋转 90°",Keys::CCW);
+    Keys::menu(menu,MF_STRING,7,L"水平翻转",Keys::FlipX);
+    Keys::menu(menu,MF_STRING,8,L"垂直翻转",Keys::FlipY);
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    Keys::menu(menu,MF_STRING,9,L"鼠标穿透",Keys::Through);
+    Keys::menu(menu,MF_STRING,4,L"关闭贴图",Keys::PinLeave);
+    return menu;
+}
 LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
     if(m==WM_CREATE)Keys::commandWindow(w);
     auto pin=(Pin*)GetWindowLongPtrW(w,GWLP_USERDATA);
     if(!pin)return DefWindowProcW(w,m,k,l);
     POINT p={GET_X_LPARAM(l),GET_Y_LPARAM(l)};
-    if((m==WM_DRAWITEM||m==WM_MEASUREITEM)&&Popup::handle(m,l))return TRUE;
     switch(m){
     case WM_NCDESTROY:
         SetWindowLongPtrW(w,GWLP_USERDATA,0);
@@ -337,23 +357,14 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
         }
         break;
     }
+    case WM_CONTEXTMENU:
+        if(l!=-1)return 0;
+        p={16,16};l=MAKELPARAM(p.x,p.y);
+        [[fallthrough]];
     case WM_RBUTTONUP:{
         if(pin->drawing)return 0;
-        HMENU menu=CreatePopupMenu();
-        Keys::menu(menu,MF_STRING,1,pin->start>=0?L"复制选中文字":L"复制图片",Keys::PinCopy);
-        Keys::menu(menu,MF_STRING,2,L"保存图片",Keys::PinSave);
-        Keys::menu(menu,MF_STRING|(pin->mode==1?MF_CHECKED:0),10,L"画笔",Keys::PinPen);
-        Keys::menu(menu,MF_STRING,13,pin->mode==2?L"遮盖颜色…":L"画笔颜色…",Keys::PinPalette);
-        Keys::menu(menu,MF_STRING|(pin->mode==2?MF_CHECKED:0),11,L"实色遮盖",Keys::PinMask);
-        if(pin->undo.dc)Keys::menu(menu,MF_STRING,12,pin->reverted?L"重做":L"撤销",pin->reverted?Keys::PinRedo:Keys::PinUndo);
-        AppendMenuW(menu,MF_STRING,3,L"恢复大小与不透明度\t中键");
-        Keys::menu(menu,MF_STRING,5,pin->savedZoom?L"展开贴图":L"缩为小图",Keys::PinShrink);
-        Keys::menu(menu,MF_STRING,6,L"顺时针旋转 90°",Keys::CW);
-        Keys::menu(menu,MF_STRING,7,L"水平翻转",Keys::FlipX);
-        Keys::menu(menu,MF_STRING,8,L"垂直翻转",Keys::FlipY);
-        Keys::menu(menu,MF_STRING,9,L"鼠标穿透",Keys::Through);
-        Keys::menu(menu,MF_STRING,4,L"关闭贴图",Keys::PinLeave);
-        ClientToScreen(w,&p);int action=Popup::show(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,w);
+        HMENU menu=contextMenu(pin);
+        ClientToScreen(w,&p);int action=Popup::show(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,w,&pin->image);
         DestroyMenu(menu);
         if(!IsWindow(w))return 0;
         if(action==1)pin->copy();
@@ -362,6 +373,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
         if(action==4)DestroyWindow(w);
         if(action==5)pin->thumbnail();
         if(action>=6&&action<=8)pin->transform(action==6,action==7,action==8);
+        if(action==14)pin->transform(3,false,false);
         if(action==9)passthrough(w,true);
         if(action==10||action==11)pin->modeChange(action-9);
         if(action==12)pin->undoLine(pin->reverted);

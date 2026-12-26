@@ -306,7 +306,7 @@ void drawPrefs(HDC dc){
                 Color(int(203*lensForce),255,255,255),Color(int(96*lensForce),255,255,255));
             Pen edge(&rim,k*.95f);g.DrawPath(&edge,&pill);
         }
-    }else roundBox(dc,18,int(cy-18),162,36,10,Theme::tint(0xe1e1e6,38));
+    }else roundBox(dc,18,int(cy-18),162,36,10,MenuStyle::selection());
     // Only the traveling selector bends ink. At rest all glyphs remain on their native grid.
     Liquid::Flow navLens=refraction;refraction={};
     for(int i=0;i<7;i++){
@@ -397,12 +397,12 @@ void drawPrefs(HDC dc){
     }else if(page==1){
         title(L"选区",88);group(119,2);
         WCHAR desc[232];
-        row(119,L"调暗选区外的画面",L"开始截图时调暗全屏，自动预选窗口或控件");toggle(24,119);
+        row(119,L"调暗选区外的画面",L"自动预选窗口、控件、段落或文字行");toggle(24,119);
         row(187,L"直接选择文字",L"识别完成后，拖选文字即可复制");toggle(25,187);
         title(L"选区操作",287);
-        label(dc,L"滚轮向上选上一层，向下选内部控件。单击确认，拖动框选。",224,319,538,23,13,mutedInk);
+        label(dc,L"悬停预选段落，滚轮下滑选单行，上滑扩大。单击确认，拖动框选。",224,319,538,23,13,mutedInk);
         if(Keys::items[Keys::Snap].value){
-            StringCchPrintfW(desc,232,L"%s  切换窗口和控件",Keys::Label(Keys::Snap).text);
+            StringCchPrintfW(desc,232,L"%s  切换窗口和内容",Keys::Label(Keys::Snap).text);
             label(dc,desc,224,346,538,23,13,mutedInk);
         }
         StringCchPrintfW(desc,232,L"复制所选  %s      复制全部  %s",Keys::Label(Keys::Copy).text,Keys::Label(Keys::Text).text);

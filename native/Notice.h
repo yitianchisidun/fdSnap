@@ -43,10 +43,11 @@ struct State {
         SetWindowTextW(w,title);
         SetWindowPos(w,nullptr,area.left+(wid(area)-width)/2,area.top+(hgt(area)-height)/2,
                      width,height,SWP_NOZORDER|SWP_NOACTIVATE);
-        HRGN corners=CreateRoundRectRgn(0,0,width+1,height+1,px(32),px(32));
+        HRGN corners=CreateRoundRectRgn(0,0,width+1,height+1,px(2*MenuStyle::radius),px(2*MenuStyle::radius));
         if(corners&&!SetWindowRgn(w,corners,FALSE))DeleteObject(corners);
         Popup::background(face,0,height,clear);
-        typeLayer.add({pad,px(15),width-pad,px(46)},title,px(19),0x1d1d21,true);
+        if(clear)Popup::rim(face,0,dpi);
+        typeLayer.add({pad,px(15),width-pad,px(46)},title,px(19),MenuStyle::ink,true);
         typeLayer.flush(face.dc,face.bounds());
         description=CreateWindowW(L"STATIC",body,WS_CHILD|WS_VISIBLE|SS_OWNERDRAW,pad,top,inner,lines+px(6),
                                   w,(HMENU)100,instance,nullptr);
@@ -71,7 +72,9 @@ struct State {
         if(!label){
             float k=dpi/96.f;
             int d=px(down?5:3);
-            if(!clear||!Liquid::lens(tile.dc,tile.w*.5f,tile.h*.5f,tile.w-2*d,tile.h-2*d,16*k,k,
+            if(!primary&&down){
+                MenuStyle::highlight(tile.dc,tile.w*.5f,tile.h*.5f,tile.w-2*d,tile.h-2*d,16*k,k,clear,false,.9f);
+            }else if(!clear||!Liquid::lens(tile.dc,tile.w*.5f,tile.h*.5f,tile.w-2*d,tile.h-2*d,16*k,k,
                                     primary?Liquid::Primary:Liquid::Key,down?1.f:0.f)){
                 Graphics g(tile.dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
                 SolidBrush b(primary?Theme::paint(Theme::primary(0x272d37)):Color(221,227,235));
@@ -80,7 +83,7 @@ struct State {
                 g.FillPath(&b,&p);
             }
         }
-        if(!label&&clear&&down){
+        if(primary&&clear&&down){
             Liquid::Flow flow;flow.follow(tile.w*.5f,tile.h*.5f,tile.w-px(10),tile.h-px(10),dpi/96.f,.64f);
             flow.apply(tile.dc);
         }
@@ -133,8 +136,8 @@ INT_PTR CALLBACK handle(HWND w,UINT message,WPARAM wp,LPARAM lp){
 }
 int show(HWND owner,LPCWSTR title,LPCWSTR body,LPCWSTR action=nullptr){
     if(testing)return IDCANCEL;
-    if(Popup::allowed()){
-        State state{title,body,action,glass};
+    if(!MenuStyle::needsSystemUI()){
+        State state{title,body,action,glass&&MenuStyle::available()};
         alignas(4) Template layout{};layout.dlg.style=WS_POPUP|WS_CLIPCHILDREN|DS_NOIDLEMSG;
         auto result=DialogBoxIndirectParamW(instance,&layout.dlg,owner,handle,(LPARAM)&state);
         if(result==IDOK||result==IDCANCEL)return int(result);

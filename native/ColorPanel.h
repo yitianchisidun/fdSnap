@@ -192,51 +192,8 @@ void backdrop(){
             if(pin&&pin->window==owner)src=&pin->image;
         }
     }
-    bool sample=src&&src->dc&&wid(hostRect)>0&&hgt(hostRect)>0;
-    const int x0=location.x-hostRect.left,y0=location.y-hostRect.top;
-    int pitch=plate.w;
-    GdiFlush();
-    // Choose once per open. Scrubbing across dark hues must not flip the panel theme.
-    dim=false;
-    if(sample&&owner!=prefs){
-        int sum=0;
-        for(int j=0;j<5;j++)for(int i=0;i<5;i++){
-            int x=limit(MulDiv(x0+pitch*(2*i+1)/10,src->w,wid(hostRect)),0,src->w-1);
-            int y=limit(MulDiv(y0+plate.h*(2*j+1)/10,src->h,hgt(hostRect)),0,src->h-1);
-            sum+=luminance(src->pixels[y*src->w+x]);
-        }
-        dim=owner==screen&&panel.dc?panelNight:sum<25*108;
-    }
-    for(int y=0;y<plate.h;y++)for(int x=0;x<pitch;x++){
-        U tint=0xe9ebef;
-        if(sample){
-            int u=limit(MulDiv(x0+x,src->w,wid(hostRect)),0,src->w-1);
-            int v=limit(MulDiv(y0+y,src->h,hgt(hostRect)),0,src->h-1);
-            U incoming=src->pixels[v*src->w+u]&0xffffff;
-            tint=dim?blend(0x343842,incoming,96-22*y/plate.h)
-                    :blend(0xd6dbe4,incoming,112-39*y/plate.h);
-        }
-        plate.pixels[y*pitch+x]=tint;
-    }
-    if(sample){
-        int r=px(8);
-        for(int pass=0;pass<2;pass++)for(int k=0;k<2;k++){
-            int n=k?plate.h:pitch,rows=k?pitch:plate.h,inc=k?pitch:1;
-            U line[1024];
-            for(int j=0;j<rows;j++){
-                U* start=plate.pixels+j*(k?1:pitch);
-                int a=0,b=0,c=0;
-                for(int i=-r;i<n+r;i++){
-                    U v=start[limit(i,0,n-1)*inc];a+=v>>16;b+=(v>>8)&255;c+=v&255;
-                    if(i>=r){
-                        int d=2*r+1;
-                        line[i-r]=(a/d<<16)|(b/d<<8)|(c/d);
-                        v=start[hi(i-2*r,0)*inc];a-=v>>16;b-=(v>>8)&255;c-=v&255;
-                    }
-                }
-                for(int i=0;i<n;i++)start[i*inc]=line[i];
-            }
-        }
+    if(!Popup::backdrop(plate,optical,dim,src,hostRect,location,dpi)){
+        dim=false;Popup::background(plate,0,plate.h,optical);
     }
 }
 bool render(){
@@ -254,7 +211,7 @@ bool render(){
             }
         }
     }
-    U ink=dim?0xf7f8fa:0x1d2026,secondary=dim?0xdde0e6:0x424854;
+    U ink=MenuStyle::text(dim),secondary=MenuStyle::muted(dim);
     auto label=[&](RECT a,LPCWSTR text,int size=13,U color=0xf6f7fa,bool bold=false){
         typeLayer.add(a,text,px(size),color,bold,DT_CENTER);
     };
@@ -373,12 +330,18 @@ bool render(){
     auto button=[&](int id,RECT a,LPCWSTR name){
         bool active=held==id,primary=id==8;
         if(active)InflateRect(&a,-px(1),-px(1));
-        U bg=primary?(dim?Theme::ink(0xdfe5ee,true):Theme::primary(0x282c33)):(dim?0xffffff:0x404655);
-        capsule(a,bg,16,primary?244:dim?(active?60:over==id?48:29):(active?49:over==id?34:20));
-        if(optical&&active)
-            Liquid::lens(dc,(a.left+a.right)*.5f,(a.top+a.bottom)*.5f,float(wid(a)),float(hgt(a)),16*k,k,
-                         Liquid::Dark,.85f);
-        label(a,name,13,primary?(dim?0x16191d:0xfcfcff):ink,primary);
+        bool hot=active||over==id;
+        if(!primary&&hot){
+            MenuStyle::highlight(dc,(a.left+a.right)*.5f,(a.top+a.bottom)*.5f,float(wid(a)),float(hgt(a)),
+                                 16*k,k,optical,dim,active?.85f:0.f);
+        }else{
+            U bg=primary?(dim?Theme::ink(0xdfe5ee,true):Theme::primary(0x282c33)):(dim?0xffffff:0x404655);
+            capsule(a,bg,16,primary?244:dim?29:20);
+            if(optical&&active)
+                Liquid::lens(dc,(a.left+a.right)*.5f,(a.top+a.bottom)*.5f,float(wid(a)),float(hgt(a)),16*k,k,
+                             dim?Liquid::Segment:Liquid::Primary,.85f);
+        }
+        label(a,name,MenuStyle::font,primary?(dim?0x16191d:0xfcfcff):hot?Theme::ink(ink,dim):ink,primary||hot);
     };
     WCHAR line[64];StringCchPrintfW(line,64,L"#%s%s",hex,typing&&!replace?L"│":L"");
     U preview=invalid?0x682929:draft[index];
@@ -395,7 +358,7 @@ bool render(){
     return true;
 }
 void roundFrame(bool premultiply){
-    int r=px(22);
+    int r=px(MenuStyle::radius);
     for(int j=0;j<face.h;j++)for(int i=0;i<face.w;i++){
         U& c=face.pixels[j*face.w+i];
         int x=hi(0,r-lo(i,face.w-i-1)),y=hi(0,r-lo(j,face.h-j-1));

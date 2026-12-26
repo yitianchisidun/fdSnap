@@ -107,7 +107,31 @@ bool disabled(int i){
     return (!i&&(buffer.n||paused))||((i==1||i==2)&&blocked)||(i==3&&!backup.dc)||(i>=4&&i<=6&&!buffer.n);
 }
 constexpr int panelWidth=606,panelHeight=58;
+int panelDpi=96;
+int px(int n){return MulDiv(n,panelDpi,96);}
+POINT localPoint(POINT p){return {MulDiv(p.x,96,panelDpi),MulDiv(p.y,96,panelDpi)};}
+// Keep the full target DPI when there is room. In a narrow gap shrink the
+// whole strip to fit instead of letting it cover the source being scrolled.
+bool placePanel(RECT area,RECT selection,int dpi,RECT& bounds){
+    for(int scale=limit(dpi,96,384);;scale=hi(96,scale-12)){
+        int w=MulDiv(panelWidth,scale,96),h=MulDiv(panelHeight,scale,96),gap=MulDiv(6,scale,96);
+        if(w<=wid(area)&&h<=hgt(area)){
+            int x=limit((selection.left+selection.right-w)/2,area.left,area.right-w);
+            int y=selection.bottom+gap;
+            if(y+h>area.bottom)y=selection.top-h-gap;
+            if(y<area.top){
+                y=limit(selection.top,area.top,area.bottom-h);
+                if(selection.left>=area.left+w+gap)x=selection.left-w-gap;
+                else if(selection.right+w+gap<=area.right)x=selection.right+gap;
+                else x=area.left-1;
+            }
+            if(x>=area.left){bounds={x,y,x+w,y+h};panelDpi=scale;return true;}
+        }
+        if(scale==96)return false;
+    }
+}
 void stop(){
+    panelDpi=96;
     if(control){auto w=control;control=nullptr;KillTimer(w,1);DestroyWindow(w);}
     before.clear();after.clear();turned.clear();backup.clear();buffer.clear();
     targetWindow=receiver=nullptr;paused=automatic=horizontal=reverse=blocked=dialog=false;still=bad=0;pressedIndex=hoverIndex=-1;contact=-1;
@@ -214,34 +238,35 @@ void act(int id){
 }
 void paint(HDC out){
     Surface body;
-    if(!body.create(panelWidth,panelHeight))return;
+    if(!body.create(px(panelWidth),px(panelHeight)))return;
     HDC dc=body.dc;bool clear=glass&&Popup::allowed();
-    Popup::background(body,0,panelHeight,clear);
-    insetTrack(dc,146,8,224,42,false,26);
-    insetTrack(dc,376,8,166,42,false,29);
+    Popup::background(body,0,body.h,clear);
+    if(clear)Popup::rim(body,0,panelDpi);
+    float scale=panelDpi/96.f;
+    auto label=[&](RECT r,LPCWSTR text,int size,U color,bool bold=false,UINT align=DT_LEFT){
+        typeLayer.add({px(r.left),px(r.top),px(r.right),px(r.bottom)},text,px(size),color,bold,align);
+    };
+    insetTrack(dc,146,8,224,42,false,26,panelDpi);
+    insetTrack(dc,376,8,166,42,false,29,panelDpi);
     bool pressed=pressedIndex>=0;
-    Liquid::Flow flow;
     if(pressed||hoverIndex>=0){
         float x=pressed?contact:173.f+57*hoverIndex;
-        if(clear){
-            Liquid::lens(dc,x,29,pressed?64:54,pressed?46:36,18,1,Liquid::Segment,pressed?1:0);
-            if(pressed)flow.follow(x,29,64,46,1,1);
-        }else insetTrack(dc,int(x-26),10,52,38,false,46);
+        MenuStyle::highlight(dc,x*scale,29*scale,(pressed?64:54)*scale,(pressed?46:36)*scale,18*scale,scale,clear,false,pressed?1:0);
     }
     WCHAR size[56];StringCchPrintfW(size,56,L"%d × %d",horizontal?buffer.h:buffer.w,horizontal?buffer.w:buffer.h);
     RECT top{12,5,146,30},bottom{12,29,146,52};
-    typeLayer.add(top,size,14,0x1d1d22,true);
+    label(top,size,14,MenuStyle::ink,true);
     LPCWSTR hint=blocked?L"已停止采集":bad>=3?L"请回滚至重叠区":paused?L"已暂停":automatic?L"自动滚动中":buffer.n?L"已拼接，继续滚动":horizontal?(reverse?L"请向左滚动":L"请向右滚动"):(reverse?L"请向上滚动":L"请向下滚动");
-    typeLayer.add(bottom,hint,13,0x57575f);
+    label(bottom,hint,MenuStyle::font,MenuStyle::secondary);
     const WCHAR* items[]={horizontal?(reverse?L"向左":L"向右"):(reverse?L"向上":L"向下"),
         automatic?L"停止":L"自动",paused?L"继续":L"暂停",L"撤回",L"复制",L"保存",L"贴图",L"取消"};
     for(int i=0;i<8;i++){
         RECT r{146+57*i,8,200+57*i,50};
         bool off=disabled(i);
-        typeLayer.add(r,items[i],14,off?0x818189:0x1e1e22,false,DT_CENTER);
+        label(r,items[i],MenuStyle::font,off?0x818189:i==hoverIndex?Theme::ink(MenuStyle::ink):MenuStyle::ink,i==hoverIndex&&!off,DT_CENTER);
     }
-    flow.apply(dc);typeLayer.flush(dc,body.bounds());
-    BitBlt(out,0,0,panelWidth,panelHeight,dc,0,0,SRCCOPY);body.clear();
+    typeLayer.flush(dc,body.bounds());
+    BitBlt(out,0,0,body.w,body.h,dc,0,0,SRCCOPY);body.clear();
 }
 LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
     if(m==WM_CREATE)Keys::commandWindow(w);
@@ -254,7 +279,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
         hoverIndex=-1;InvalidateRect(w,nullptr,FALSE);return 0;
     }
     if(m==WM_MOUSEMOVE||m==WM_LBUTTONDOWN||m==WM_LBUTTONUP){
-        POINT pt{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+        POINT pt=localPoint({GET_X_LPARAM(l),GET_Y_LPARAM(l)});
         int i=indexAt(pt);if(i>=0&&disabled(i))i=-1;
         if(m==WM_LBUTTONDOWN&&i>=0){pressedIndex=i;SetCapture(w);}
         if(pressedIndex>=0)contact=float(limit(pt.x,173,572));
@@ -288,20 +313,15 @@ void start(){
     if(control||saving||pendingExports||changed||imageEdit.any()){
         say(screen,L"请在标注或调整图片前开始长截图。");return;
     }
-    auto area=displayFor(pointerPx,region).area;
+    auto display=displayFor(pointerPx,region);
+    RECT area=display.area,bounds{};
     int width=wid(region),height=hgt(region);
     if(wid(area)<panelWidth||width<80||height<80||width>16384||height>16384||int64_t(width)*height>12000000||
        region.left<area.left||region.right>area.right||region.top<area.top||region.bottom>area.bottom){
         say(screen,L"请选择单个屏幕内至少 80 × 80 的内容区域。");return;
     }
-    int x=limit((region.left+region.right-panelWidth)/2,area.left,area.right-panelWidth);
-    int y=region.bottom+6;
-    if(y+panelHeight>area.bottom)y=region.top-panelHeight-6;
-    if(y<area.top){
-        if(region.left>=area.left+panelWidth+6)x=region.left-panelWidth-6;
-        else if(region.right+panelWidth+6<=area.right)x=region.right+6;
-        else{say(screen,L"请在框外预留 64 像素放置长截图工具条。");return;}
-        y=region.top;
+    if(!placePanel(area,region,display.dpi,bounds)){
+        say(screen,L"请在框外预留 64 像素放置长截图工具条。");return;
     }
     if(!before.create(width,height)||!after.create(width,height)||!turned.create(height,width)){
         stop();say(screen,L"长截图内存不足。");return;
@@ -309,7 +329,7 @@ void start(){
     WNDCLASSW cls{};cls.lpfnWndProc=proc;cls.hInstance=instance;cls.lpszClassName=L"fdSnap.Stitch";cls.hCursor=LoadCursorW(nullptr,IDC_HAND);
     if(!RegisterClassW(&cls)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS){stop();return;}
     control=CreateWindowExW(WS_EX_TOPMOST|WS_EX_TOOLWINDOW,cls.lpszClassName,L"fdSnap 长截图",WS_POPUP,
-        x+originX,y+originY,panelWidth,panelHeight,nullptr,nullptr,instance,nullptr);
+        bounds.left+originX,bounds.top+originY,wid(bounds),hgt(bounds),nullptr,nullptr,instance,nullptr);
     if(!control){stop();return;}
     source=region;OffsetRect(&source,originX,originY);
     closeCapture();DwmFlush();
@@ -318,7 +338,7 @@ void start(){
     if(!GetWindowRect(targetWindow,&targetBounds)||!sampleFrame(before)||!buffer.begin(before,false)){
         stop();say(host,L"无法读取滚动区域，请重新选取。");return;
     }
-    HRGN round=CreateRoundRectRgn(0,0,panelWidth+1,panelHeight+1,23,23);
+    HRGN round=CreateRoundRectRgn(0,0,wid(bounds)+1,hgt(bounds)+1,px(2*MenuStyle::radius),px(2*MenuStyle::radius));
     if(round&&!SetWindowRgn(control,round,FALSE))DeleteObject(round);
     ShowWindow(control,SW_SHOW);SetForegroundWindow(control);
     if(!SetTimer(control,1,235,nullptr))stop();

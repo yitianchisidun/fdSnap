@@ -423,7 +423,7 @@ RECT stroke(Surface& dst,RECT clip,POINT from,POINT to,bool penTool,const Surfac
     }
     return area;
 }
-namespace Popup {bool handle(UINT msg,LPARAM arg);int show(HMENU,UINT,int,int,HWND);}
+namespace Popup {int show(HMENU,UINT,int,int,HWND,const Surface* pin=nullptr);}
 #include "Pins.h"
 BOOL CALLBACK enumTarget(HWND window,LPARAM){
     if(!IsWindowVisible(window)||IsIconic(window)||window==GetShellWindow()||window==screen||window==host||numTargets>=512)return TRUE;
@@ -444,17 +444,26 @@ RECT target(POINT p,int steps=0){
     auto& path=pathUnderMouse;
     if(!snap||bypassSnap()){path={};return {};}
     bool reuse=path.retains(p);
+    bool sameLine=path.line>=0&&PtInRect(path.level+path.line,p);
     if(reuse&&path.frozen&&!steps)return path.level[path.at];
-    if(!reuse||!path.frozen){
+    if(!path.frozen&&sameLine&&!windowsOnly&&!steps){
+        path.anchor=p;return path.level[path.at];
+    }
+    if(!reuse||(!path.frozen&&!sameLine)){
         int partial=reuse?path.delta:0;path={};path.anchor=p;path.delta=partial;
         for(int i=0;i<numTargets;i++)if(PtInRect(targets+i,p)){
             if(windowsOnly&&!steps)path.add(targets[i]);
-            else elementAt(owners[i],p,targets[i],&path);
+            else{
+                RECT surface=elementAt(owners[i],p,targets[i],&path);
+                TextSnap::append(path,p,surface);
+            }
             break;
         }
         if(!path.count)return {};
         path.at=windowsOnly?0:path.count-1;
-        if(!windowsOnly&&!explicitScope&&path.at){
+        if(!windowsOnly&&path.paragraph>=0)path.at=path.paragraph;
+        else if(!windowsOnly&&path.compact&&path.at>0)path.at--;
+        else if(!windowsOnly&&!explicitScope&&path.at&&path.line<0){
             // A full-height document host should not steal the surrounding
             // window. Smaller targets inside it still win automatically.
             RECT outer=path.level[0],inner=path.level[path.at];
@@ -536,10 +545,9 @@ void dismissPanel(){
 }
 int panelAnchor(){return bar.left+toolPx(5)+tool*buttonWidth+buttonWidth/2;}
 bool showPanel(){
-    HIGHCONTRASTW hc{};hc.cbSize=sizeof hc;
     RECT a=displayFor({bar.left,bar.top}).area;
     if(tool==Move||wid(a)<360||hgt(a)<390||(tool!=Record&&tool!=Adjust&&
-       (SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof hc,&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON))))return false;
+       MenuStyle::needsSystemUI()))return false;
     int center=panelAnchor(),width=toolPx(346),gap=toolPx(6);
     int x=wid(bar)>=width?limit(center-width/2,bar.left,bar.right-width):center-width/2;
     x=limit(x,a.left+5,a.right-width-5);
@@ -587,8 +595,11 @@ int choiceGroup(int cmd){
     if(cmd>=100&&cmd<=105)return 100;
     return 0;
 }
-void insetTrack(HDC dc,int x,int y,int w,int h,bool dark,int alpha=28){
-    Graphics g(dc);menuSpace(g);g.SetSmoothingMode(SmoothingModeAntiAlias);
+void insetTrack(HDC dc,int x,int y,int w,int h,bool dark,int alpha=28,int localDpi=0){
+    Graphics g(dc);
+    if(localDpi)g.ScaleTransform(localDpi/96.f,localDpi/96.f);
+    else menuSpace(g);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
     GraphicsPath path;int d=lo(h-1,38);
     path.AddArc(x,y,d,d,180,90);path.AddArc(x+w-d,y,d,d,270,90);
     path.AddArc(x+w-d,y+h-d,d,d,0,90);path.AddArc(x,y+h-d,d,d,90,90);path.CloseFigure();
@@ -636,7 +647,7 @@ int panelControl(POINT pt,HDC dc=nullptr){
                     wid(a)*scale,hgt(a)*scale,scale,strength,panelMotion.velocity);
                 if(pressed)OffsetRect(&a,0,1);
             }
-            menuLabel(a,title,14,dark?0xfafafa:0x1c1c20,pressed,DT_CENTER);return;
+            menuLabel(a,title,MenuStyle::font,MenuStyle::text(dark),pressed,DT_CENTER);return;
         }
         if(chosen||pressed||live){
             int l=a.left,t=a.top,w=wid(a),h=hgt(a);
@@ -664,14 +675,14 @@ int panelControl(POINT pt,HDC dc=nullptr){
         if(cmd>=90&&cmd<100){
             shapeSymbol(dc,cmd-90,a.left+14,(a.top+a.bottom)/2,dark);
             a.left+=19;
-            U glyphColor=dark?0xf8f8fa:0x202024;
-            menuLabel(a,title,13,chosen&&!dark?Theme::ink(glyphColor):glyphColor,chosen&&!hotChoice,DT_CENTER);
+            U glyphColor=MenuStyle::text(dark);
+            menuLabel(a,title,MenuStyle::font,chosen?Theme::ink(glyphColor,dark):glyphColor,chosen&&!hotChoice,DT_CENTER);
             return;
         }
         const bool hint=!cmd&&tool==Mask&&a.top>=y+116;
         const bool detail=!cmd&&(hint||a.left>=x+275||wid(a)>150);
-        U color=dark?(detail?0xe3e5ea:0xfafafa):(detail?0x383a41:0x1c1c20);
-        menuLabel(a,title,detail?13:14,chosen&&!dark?Theme::ink(color):color,chosen&&!hotChoice,DT_CENTER);
+        U color=detail?MenuStyle::muted(dark):MenuStyle::text(dark);
+        menuLabel(a,title,MenuStyle::font,chosen?Theme::ink(color,dark):color,chosen&&!hotChoice,DT_CENTER);
     };
     int id=-1;
     auto cell=[&](int row,int col,int cmd,LPCWSTR title,bool active,bool wide){
@@ -947,13 +958,22 @@ void present(HDC front,RECT dirty){
                 StringCchPrintfW(text,2304,L"%s    ",Keys::Label(Keys::Copy).text);
                 for(int i=0;i<words->count;i++)StringCchCatW(text,2304,words->items[i].text);
             }
-            int y=bar.bottom+48<frame.h?bar.bottom+6:bar.top-42;
-            RECT r={hi(0,bar.left-120),y,lo(frame.w,bar.right+120),y+36};
-            if(transparent)Liquid::lens(dc,(r.left+r.right)*.5f,y+18,float(wid(r)),36,18,1,Liquid::Segment,0);
-            else{
-                SetDCBrushColor(dc,Theme::brush(Theme::tint(0xebeff5,27)));FillRect(dc,&r,(HBRUSH)GetStockObject(DC_BRUSH));
+            int gap=toolPx(6),h=toolPx(36),extra=toolPx(120);
+            RECT area=displayFor({bar.left,bar.top}).area;
+            int y=bar.bottom+gap+h<=area.bottom?bar.bottom+gap:hi(area.top,bar.top-h-gap);
+            RECT r={hi(area.left,bar.left-extra),y,lo(area.right,bar.right+extra),y+h};
+            float k=toolDpi/96.f;
+            // Give formula text a readable plate even on a busy or very dark selection.
+            {
+                Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
+                GraphicsPath path;
+                path.AddArc(r.left,y,h,h,90,180);path.AddArc(r.right-h,y,h,h,-90,180);path.CloseFigure();
+                SolidBrush b(Theme::paint(transparent?(night?MenuStyle::smoke:MenuStyle::silver):MenuStyle::solid,transparent?219:255));
+                g.FillPath(&b,&path);
             }
-            InflateRect(&r,-12,0);typeLayer.add(r,text,15,0x232733,false,DT_CENTER);typeLayer.flush(dc,r);
+            if(transparent)Liquid::lens(dc,(r.left+r.right)*.5f,y+h*.5f,float(wid(r)),float(h),h*.5f,k,night?Liquid::Dark:Liquid::Key,0);
+            InflateRect(&r,-toolPx(12),0);
+            typeLayer.add(r,text,toolPx(MenuStyle::font),MenuStyle::text(transparent&&night),false,DT_CENTER);typeLayer.flush(dc,r);
         }
     }
     RestoreDC(dc,state);
@@ -977,7 +997,7 @@ void closeCapture(){
     if(editor)Draft::discard();
     resetPreview();typeLayer.release();KillTimer(screen,7);held=bounce=-1;barOptics.reset();menuOptics.reset();hidePanel();freeText();ShowWindow(screen,SW_HIDE);ReleaseCapture();dragKind=0;
     frame.clear();base.clear();edit.clear();Marks::reset();strip.clear();loadIcons(false);
-    selected=changed=false;region={};hover=-1;tool=Move;
+    selected=changed=false;region={};lastSizeBox={};hover=-1;tool=Move;
 }
 #include "Recording.h"
 void capture(bool fromHotkey=false){
@@ -1052,8 +1072,7 @@ void prepareMask(){
         for(int i=0;i<w*h;i++)edit.pixels[i]=v;
     }
 }
-void toolMenu(POINT pt,int v=0){
-    if(!v){
+HMENU toolCommands(){
     HMENU m=CreatePopupMenu();
     auto item=[&](int id,LPCWSTR label,bool check){AppendMenuW(m,MF_STRING|(check?MF_CHECKED:0),id,label);};
     if(tool==ShapeTool){
@@ -1063,14 +1082,21 @@ void toolMenu(POINT pt,int v=0){
         item(12,L"柔化模糊（不保密）",style==2);item(13,L"浅色遮盖",style==3);
         AppendMenuW(m,MF_SEPARATOR,0,nullptr);
         item(21,L"笔刷 24 px",diam==24);item(22,L"笔刷 48 px",diam==48);item(23,L"笔刷 72 px",diam==72);
+        AppendMenuW(m,MF_SEPARATOR,0,nullptr);
         item(31,L"颗粒 8 px",grain==8);item(32,L"颗粒 16 px",grain==16);item(33,L"颗粒 24 px",grain==24);
     }else if(tool==PenTool){
         item(41,L"细线 2 px",thickness==2);item(42,L"中线 4 px",thickness==4);item(43,L"粗线 6 px",thickness==6);
     }else if(tool==TextTool){
         item(51,L"字号 18",txtSize==18);item(52,L"字号 26",txtSize==26);item(53,L"字号 38",txtSize==38);
-    }else{DestroyMenu(m);return;}
+    }else{DestroyMenu(m);return nullptr;}
+    AppendMenuW(m,MF_SEPARATOR,0,nullptr);
     Keys::menu(m,MF_STRING,106,tool==Mask?L"遮盖颜色…":L"调色盘…",Keys::Palette);
-    ClientToScreen(screen,&pt);v=Popup::show(m,TPM_RETURNCMD|TPM_RIGHTBUTTON,pt.x,pt.y,screen);DestroyMenu(m);
+    return m;
+}
+void toolMenu(POINT pt,int v=0){
+    if(!v){
+        HMENU m=toolCommands();if(!m)return;
+        ClientToScreen(screen,&pt);v=Popup::show(m,TPM_RETURNCMD|TPM_RIGHTBUTTON,pt.x,pt.y,screen);DestroyMenu(m);
     }
     else ClientToScreen(screen,&pt);
     if(v==106){Ink::show(screen,pt,false,tool==Mask);return;}
@@ -1149,10 +1175,14 @@ void slideTo(int x){
 }
 LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
     if(m==WM_CREATE)Keys::commandWindow(w);
-    if((m==WM_DRAWITEM||m==WM_MEASUREITEM)&&Popup::handle(m,lp))return TRUE;
     POINT p={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
     if(m==WM_ERASEBKGND)return TRUE;
     if(m==WM_PAINT){
+        RECT before{},after{};
+        if(frame.dc&&sizeDamage(before,after)){
+            if(!IsRectEmpty(&before))InvalidateRect(w,&before,FALSE);
+            if(!IsRectEmpty(&after))InvalidateRect(w,&after,FALSE);
+        }
         PAINTSTRUCT ps;HDC dc=BeginPaint(w,&ps);if(frame.dc)present(dc,ps.rcPaint);EndPaint(w,&ps);return 0;
     }
     if(Ink::handle(m,key,p))return 0;
@@ -1468,13 +1498,14 @@ HMENU trayMenu(){
         Keys::menu(menu,MF_STRING,stopVideo,L"停止并保存",Keys::Stop);
         Keys::menu(menu,MF_STRING,pauseVideo,movie.paused?L"继续录制":L"暂停录制",Keys::Pause);
     }else{Keys::menu(menu,MF_STRING,kStart,L"截图",Keys::Start);Keys::menu(menu,MF_STRING,511,L"贴出剪贴板内容",Keys::Paste);
-        if(Pins::count){Keys::menu(menu,MF_STRING,512,L"显示或隐藏贴图",Keys::ShowPins);AppendMenuW(menu,MF_STRING,514,L"找回贴图并取消穿透");AppendMenuW(menu,MF_STRING,513,L"关闭所有贴图");}
+        AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+        if(Pins::count){Keys::menu(menu,MF_STRING,512,L"显示或隐藏贴图",Keys::ShowPins);AppendMenuW(menu,MF_STRING,514,L"找回贴图并取消穿透");AppendMenuW(menu,MF_STRING,513,L"关闭所有贴图");AppendMenuW(menu,MF_SEPARATOR,0,nullptr);}
         AppendMenuW(menu,MF_STRING,kSetup,L"设置");AppendMenuW(menu,MF_STRING,510,L"版本与更新");}
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
     AppendMenuW(menu,MF_STRING,kExit,L"退出");
     return menu;
 }
 LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
-    if((m==WM_DRAWITEM||m==WM_MEASUREITEM)&&Popup::handle(m,lp))return TRUE;
     if(m==WM_APP+0x61){
         if(Update::busy())return 2;
         if(wp==1)PostMessageW(w,WM_APP+0x62,0,0);
@@ -1661,7 +1692,7 @@ int selfCheck(){
     snap=false;if(wid(target({35,33})))return 4;
     lens();if(!strip.dc||bar.right>640||glass||transparent)return 5;
     int center=(strip.h/2)*strip.w+strip.w/2;
-    U solid=strip.pixels[center];if((solid&0xffffff)!=0xf6f6f5)return 74;
+    U solid=strip.pixels[center];if((solid&0xffffff)!=MenuStyle::solid)return 74;
     glass=true;lens();
     if(transparent&&strip.pixels[center]==solid)return 75;
     glass=false;lens();if(transparent||strip.pixels[center]!=solid)return 76;

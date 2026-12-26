@@ -42,6 +42,9 @@ int editorChecks(bool interactive=false,bool demo=false){
             typeLayer.add({55,30,600,71},L"窗口",21,0x21374e,true);
             typeLayer.add({144,112,503,149},L"文件列表",19,0x414652);
             typeLayer.add({243,189,443,229},L"选择文件",19,0x263b5d);
+            typeLayer.add({162,287,683,314},L"悬停预选这一段，滚轮可以切换层级。",17,0x242833);
+            typeLayer.add({162,314,683,341},L"Select one line or the entire paragraph.",17,0x242833);
+            typeLayer.add({162,341,683,368},L"单击确认，拖动自由框选。",17,0x242833);
             typeLayer.flush(frame.dc,frame.bounds());GdiFlush();
             POINT origin{};ClientToScreen(screen,&origin);originX=origin.x;originY=origin.y;
             POINT pos{};GetCursorPos(&pos);ScreenToClient(screen,&pos);

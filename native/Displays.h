@@ -8,10 +8,11 @@ constexpr UINT_PTR previewTimer=13;
 // Root first. Give the wheel a stable path rather than probing a new target
 // at every notch. A control can have many host HWNDs with the same bounds.
 struct SnapPath{
-    RECT level[22]{};
+    RECT level[24]{};
     POINT anchor{};
     int count=0,at=0,delta=0;
-    bool frozen=false;
+    int paragraph=-1,line=-1;
+    bool frozen=false,compact=false;
     void add(RECT r){
         if(count>=int(ARRAYSIZE(level))||IsRectEmpty(&r))return;
         if(count){
@@ -143,6 +144,7 @@ RECT elementAt(HWND root,POINT p,RECT rootArea,SnapPath* path=nullptr){
     while(count)path->add(chain[--count]);
     return inner;
 }
+#include "TextSnap.h"
 void freeText();
 void selectAllCandidate(){
     if(changed||dragKind||saving||editor)return;
