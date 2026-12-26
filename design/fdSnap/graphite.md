@@ -1,12 +1,18 @@
-# fdSnap 图标候选
+# fdSnap 截图图标
 
-![石墨色选框和钛银指针](fdSnap-finalist.png)
+![石墨色选框、画面和钛银剪刀](fdSnap-finalist.png)
 
-深石墨底上保留暖白的三个取景框角和一枚钛银指针。光暗两面用来区分指针方向，主轮廓在小尺寸里保留开口。延续暖白和钛银的选择，加深底色以避免浅色任务栏上轮廓消失。最终取舍由用户确认。
+主轮廓是暖白取景框，中间的蓝色画面表示要截取的内容。钛银剪刀在右下角收口。24 像素及以下加粗框角和剪刀手柄，去掉铆钉。
+
+![浅色与深色底的图标](scissors-sizes.png)
 
 - [矢量母版](fdSnap.svg) 由路径绘制，Windows [多尺寸图标](../../assets/fdSnap.ico) 包含 16 至 256 像素的十个尺寸。
 - [工具栏](fdSnap-glass.png) 和 [马赛克面板](fdSnap-options.png) 是原生绘制结果。
 - [Microsoft 应用图标设计](https://github.com/MicrosoftDocs/windows-dev-docs/blob/docs/hub/apps/design/iconography/app-icon-design.md) 用于检查小尺寸轮廓和颜色层次。
+
+## 复现图标
+
+在已配置 Node.js 18+ 和 [@napi-rs/canvas](https://github.com/Brooooooklyn/canvas) 1.2.1 的开发环境中运行 `node tools/build-icon.cjs`，同时生成托盘图标、设置图标与两张预览。应用编译使用已提交的图标，运行时不需要 Node.js。工具按 [MIT 许可](../../tools/canvas-LICENSE.txt) 分发，未打进安装包。校验环境为 Windows x64，canvas-win32-x64-msvc 原生模块的 SHA-256 是 `6a158c616aa57a0fcd3b60e9e7b883ef0e67af1265947d37040e9e170a6951ea`。
 
 ## 早期生成试稿存档
 

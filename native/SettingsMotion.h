@@ -1,7 +1,7 @@
 #pragma once
 // Times are absolute, so a slow paint skips stale samples, never queues them.
 constexpr UINT_PTR motionTimer=81;
-int segStart(int id){return id>=40&&id<=43?40:id>=44&&id<=46?44:-1;}
+int segStart(int id){return id>=40&&id<=43?40:id>=44&&id<=46?44:id>=200&&id<=205?200:-1;}
 bool toggleId(int id){return id>=20&&id<=26&&id!=22;}
 bool brushTrack(int id){return id>=60&&id<64;}
 int brushLimit(int id,bool upper){
@@ -56,10 +56,11 @@ bool partial=false;
 RECT motionArea(){
     int id=gesture.id;
     if(slide.active)return {0,0,px(W),px(H)};
+    if(segStart(id)==200)return {0,0,px(W),px(H)};
     if(tabId(id))return {0,px(65),px(198),px(391)};
     for(int i=0;i<count;i++)if(hits[i].id==id){
         auto a=hits[i].box;
-        if(toggleId(id)){a.left=px(668);a.right=px(761);}
+        if(toggleId(id)){a.left=px(668);a.right=px(757);}
         else if(segStart(id)>=0){a.left=px(477);a.right=px(756);InflateRect(&a,0,px(10));}
         else return {0,0,px(W),px(H)};
         return a;
@@ -105,6 +106,7 @@ float current(int id){
     if(toggleId(id))return switchState(id)?1.f:0.f;
     if(segStart(id)==40)return float(rate);
     if(segStart(id)==44)return float(quality);
+    if(segStart(id)==200)return float(Keys::tab);
     return tabId(id)?float(page):0.f;
 }
 void startGesture(int id,POINT p){
@@ -131,10 +133,12 @@ void track(POINT p){
     float old=g.at;
     if(brushTrack(id))g.at=Liquid::unit((x-408)/143);
     else if(toggleId(id)&&g.anchor>=681){
-        float v=g.initial+delta/18;
+        float v=g.initial+delta/17;
         g.at=Liquid::unit(v)+.095f*tanhf((v-Liquid::unit(v))*1.25f);
     }else if(tabId(id)&&g.dragged){
         g.at=6*Liquid::unit((y-98.5f)/264);
+    }else if(segStart(id)==200&&g.dragged){
+        g.at=5*Liquid::unit((x-268)/450.f);
     }else if(segStart(id)>=0&&g.dragged){
         int n=segStart(id)==40?4:3,width=n==4?62:83;
         g.at=(n-1)*Liquid::unit(((x-741+n*width)/width-.5f)/(n-1));
@@ -184,9 +188,6 @@ void transition(HDC dc,ULONGLONG now){
         int span=j+y<px(75)?px(679)-x:w;
         int a=int(fade*256);
         if(!a)CopyMemory(dst,src,span*4);
-        else if(frosted&&dpi<=240){
-            const U* paper=paperLine(y+j)+x;
-            for(int i=0;i<span;i++)dst[i]=blend(src[i],paper[i],a);
-        }else for(int i=0;i<span;i++)dst[i]=blend(src[i],0xfafafb,a);
+        else for(int i=0;i<span;i++)dst[i]=blend(src[i],paperColor,a);
     }
 }

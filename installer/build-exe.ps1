@@ -12,7 +12,7 @@ if((Get-FileHash $compilerPath).Hash -ne '0A8757031B33777E4C9CBFFEE40F11A5062B36
 if((Get-FileHash $isl).Hash -ne 'E0B0B350E2245F3C5E65586DFE43D574F6E7F06F2261149ABA284954B3FC9A8D'){throw 'Unexpected translation'}
 $target=(New-Item -ItemType Directory -Path $Out -Force).FullName
 $dir=(New-Item -ItemType Directory -Path (Join-Path $target ('iss-'+[guid]::NewGuid().ToString('N')))).FullName
-$assets=@('fdSnap.png','fdSnap.ico','fdSans.ttf','Lucide-LICENSE.txt','NotoSansSC-OFL.txt','back.png','move.png','type.png','undo.png','pen.png','mask.png','record.png','save.png','copy.png','screen.png','keys.png','folder.png','prefs.png')
+$assets=@('fdSnap.png','fdSnap.ico','fdSans.ttf','fdSans-SemiBold.ttf','Lucide-LICENSE.txt','NotoSansSC-OFL.txt','back.png','move.png','type.png','undo.png','pen.png','mask.png','record.png','save.png','copy.png','screen.png','keys.png','folder.png','prefs.png')
 $files=@('fdSnap.exe','fdSnap.TextReader.exe','fdSnap.Video.dll','THIRD_PARTY_NOTICES.txt')+@($assets | ForEach-Object {"assets\$_"})
 $script=[IO.File]::ReadAllText("$PSScriptRoot\fdSnap.iss").Replace('..\assets\fdSnap.ico',"$root\assets\fdSnap.ico")
 Copy-Item -LiteralPath "$PSScriptRoot\legacy-files.iss" -Destination $dir

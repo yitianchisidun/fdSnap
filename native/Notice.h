@@ -46,7 +46,7 @@ struct State {
         HRGN corners=CreateRoundRectRgn(0,0,width+1,height+1,px(32),px(32));
         if(corners&&!SetWindowRgn(w,corners,FALSE))DeleteObject(corners);
         Popup::background(face,0,height,clear);
-        typeLayer.add({pad,px(15),width-pad,px(46)},title,px(19),0x202631,true);
+        typeLayer.add({pad,px(15),width-pad,px(46)},title,px(19),0x1d1d21,true);
         typeLayer.flush(face.dc,face.bounds());
         description=CreateWindowW(L"STATIC",body,WS_CHILD|WS_VISIBLE|SS_OWNERDRAW,pad,top,inner,lines+px(6),
                                   w,(HMENU)100,instance,nullptr);
@@ -80,14 +80,20 @@ struct State {
                 g.FillPath(&b,&p);
             }
         }
+        if(!label&&clear&&down){
+            Liquid::Flow flow;flow.follow(tile.w*.5f,tile.h*.5f,tile.w-px(10),tile.h-px(10),dpi/96.f,.64f);
+            flow.apply(tile.dc);
+        }
         if(label&&lstrlenW(body)*px(16)>tile.w){
-            auto old=SelectObject(tile.dc,regular);SetBkMode(tile.dc,TRANSPARENT);
-            SetTextColor(tile.dc,RGB(48,57,69));
-            DrawTextW(tile.dc,body,-1,&box,DT_NOPREFIX|DT_WORDBREAK);
-            SelectObject(tile.dc,old);
+            if(!typeLayer.paragraph(tile,box,body,px(15),0x35353a)){
+                auto old=SelectObject(tile.dc,regular);SetBkMode(tile.dc,TRANSPARENT);
+                SetTextColor(tile.dc,RGB(53,53,58));
+                DrawTextW(tile.dc,body,-1,&box,DT_NOPREFIX|DT_WORDBREAK);
+                SelectObject(tile.dc,old);
+            }
         }else{
             typeLayer.add(box,label?body:primary?(action?action:L"知道了"):L"取消",px(15),
-                          primary?0xffffff:0x303945,false,label?DT_LEFT:DT_CENTER);
+                          primary?0xffffff:0x35353a,false,label?DT_LEFT:DT_CENTER);
             typeLayer.flush(tile.dc,box);
         }
         if(!label&&(item.itemState&ODS_FOCUS)&&!(item.itemState&ODS_NOFOCUSRECT)){
@@ -96,10 +102,6 @@ struct State {
             GraphicsPath path;int r=tile.h-4;
             path.AddArc(2,2,r,r,90,180);path.AddArc(tile.w-2-r,2,r,r,-90,180);path.CloseFigure();
             g.DrawPath(&ring,&path);
-        }
-        if(!label&&clear&&down){
-            Liquid::Flow flow;flow.follow(tile.w*.5f,tile.h*.5f,tile.w-px(10),tile.h-px(10),dpi/96.f,.64f);
-            flow.apply(tile.dc);
         }
         BitBlt(item.hDC,0,0,tile.w,tile.h,tile.dc,0,0,SRCCOPY);tile.clear();
     }

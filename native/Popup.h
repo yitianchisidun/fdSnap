@@ -16,8 +16,8 @@ void background(Surface& s,int top,int height,bool clear){
         for(int x=0;x<s.w;x++){
             int u=x*256/s.w;
             int reflected=limit(255-abs(v+u/3-125)*2,0,255);
-            U body=blend(0xf5f7fa,0xd9e3ef,reflected*2/3);
-            s.pixels[y*s.w+x]=clear?blend(body,0xffffff,limit(abs(u-v)/3,0,76)):0xf5f6f8;
+            U body=blend(0xf8f8f9,0xdcdfe7,reflected/2);
+            s.pixels[y*s.w+x]=clear?blend(body,0xffffff,limit(abs(u-v)/3,0,76)):0xf6f6f8;
         }
     }
 }
@@ -30,25 +30,25 @@ void paint(HDC dest,RECT rect,const Row& row,int dpi,bool selected,bool clear,in
     if(selected){
         if(clear)Liquid::lens(face.dc,w*.5f,h*.5f,w-10*k,h-3*k,13*k,k,Liquid::Selection,.35f);
         else{
-            RECT r{4,1,w-4,h-1};SetDCBrushColor(face.dc,RGB(222,228,237));
+            RECT r{4,1,w-4,h-1};SetDCBrushColor(face.dc,RGB(225,225,231));
             FillRect(face.dc,&r,(HBRUSH)GetStockObject(DC_BRUSH));
         }
+    }
+    if(selected&&clear&&!testing&&(GetKeyState(VK_LBUTTON)<0||GetKeyState(VK_RBUTTON)<0)){
+        Liquid::Flow flow;flow.follow(w*.5f,h*.5f,w-10*k,h-3*k,k,.48f);flow.apply(face.dc);
     }
     WCHAR title[112]{};StringCchCopyW(title,112,row.label);
     WCHAR* shortcut=wcschr(title,L'\t');
     if(shortcut)*shortcut++=0;
     int left=MulDiv(31,dpi,96),right=w-MulDiv(19,dpi,96);
     int size=MulDiv(14,dpi,96);
-    if(shortcut)typeLayer.add({right-MulDiv(83,dpi,96),0,right,h},shortcut,size,0x515d6e,false,DT_RIGHT);
-    typeLayer.add({left,0,shortcut?right-MulDiv(79,dpi,96):right,h},title,size,0x1e2530,row.checked);
+    if(shortcut)typeLayer.add({right-MulDiv(135,dpi,96),0,right,h},shortcut,size,0x5d5e67,false,DT_RIGHT);
+    typeLayer.add({left,0,shortcut?right-MulDiv(125,dpi,96):right,h},title,size,0x202024,row.checked);
     typeLayer.flush(face.dc,face.bounds());
     if(row.checked){
         Graphics g(face.dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
         Pen ink(Color(44,55,70),1.65f*k);ink.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
         g.DrawLine(&ink,13*k,h*.5f,16*k,h*.5f+3*k);g.DrawLine(&ink,16*k,h*.5f+3*k,22*k,h*.5f-4*k);
-    }
-    if(selected&&clear&&!testing&&(GetKeyState(VK_LBUTTON)<0||GetKeyState(VK_RBUTTON)<0)){
-        Liquid::Flow flow;flow.follow(w*.5f,h*.5f,w-10*k,h-3*k,k,.48f);flow.apply(face.dc);
     }
     BitBlt(dest,rect.left,rect.top,w,h,face.dc,0,0,SRCCOPY);face.clear();
 }
@@ -58,7 +58,7 @@ bool handle(UINT msg,LPARAM arg){
     if(msg==WM_MEASUREITEM){
         auto p=(MEASUREITEMSTRUCT*)arg;
         if(p->CtlType!=ODT_MENU||p->itemData-tag>=ULONG_PTR(active->count))return false;
-        p->itemWidth=MulDiv(263,active->dpi,96);p->itemHeight=MulDiv(34,active->dpi,96);return true;
+        p->itemWidth=MulDiv(306,active->dpi,96);p->itemHeight=MulDiv(34,active->dpi,96);return true;
     }
     if(msg==WM_DRAWITEM){
         auto p=(DRAWITEMSTRUCT*)arg;

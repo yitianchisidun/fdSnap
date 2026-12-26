@@ -100,8 +100,23 @@ struct Pin {
     }
     void paint(HDC dc){
         RECT a;GetClientRect(window,&a);
-        SetStretchBltMode(dc,zoom<1?HALFTONE:COLORONCOLOR);SetBrushOrgEx(dc,0,0,nullptr);
-        StretchBlt(dc,0,0,a.right,a.bottom,image.dc,0,0,image.w,image.h,SRCCOPY);
+        bool painted=false;
+        if(a.right==image.w&&a.bottom==image.h){
+            painted=BitBlt(dc,0,0,image.w,image.h,image.dc,0,0,SRCCOPY)!=FALSE;
+        }else if(zoom>1){
+            // BGRX DIBs do not have reliable alpha. Clamp the interpolation
+            // footprint to the image so the outermost pixels keep their color.
+            GdiFlush();
+            Bitmap src(image.w,image.h,image.w*4,PixelFormat32bppRGB,(BYTE*)image.pixels);
+            Graphics draw(dc);ImageAttributes clamp;clamp.SetWrapMode(WrapModeTileFlipXY);
+            draw.SetPixelOffsetMode(PixelOffsetModeHalf);
+            draw.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+            painted=draw.DrawImage(&src,Rect(0,0,a.right,a.bottom),0,0,image.w,image.h,UnitPixel,&clamp)==Ok;
+        }
+        if(!painted){
+            SetStretchBltMode(dc,HALFTONE);SetBrushOrgEx(dc,0,0,nullptr);
+            StretchBlt(dc,0,0,a.right,a.bottom,image.dc,0,0,image.w,image.h,SRCCOPY);
+        }
         Graphics g(dc);
         if(text&&start>=0&&end>=0){
             SolidBrush wash(Color(88,90,145,236));
@@ -177,6 +192,7 @@ void toggle(){
     for(int i=0;i<count;i++)ShowWindow(windows[i],mode);
 }
 LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
+    if(m==WM_CREATE)Keys::commandWindow(w);
     auto pin=(Pin*)GetWindowLongPtrW(w,GWLP_USERDATA);
     if(!pin)return DefWindowProcW(w,m,k,l);
     POINT p={GET_X_LPARAM(l),GET_Y_LPARAM(l)};
@@ -194,14 +210,14 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
     case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(w,&ps);pin->paint(dc);EndPaint(w,&ps);return 0;}
     case WM_LBUTTONDBLCLK:
         if(pin->mode)return SendMessageW(w,WM_LBUTTONDOWN,k,l);
-        if(k&MK_SHIFT)pin->thumbnail();else DestroyWindow(w);return 0;
+        if(Keys::down(Keys::PinCompact,k))pin->thumbnail();else DestroyWindow(w);return 0;
     case WM_LBUTTONDOWN:
-        if(pin->mode&&GetKeyState(VK_SPACE)>=0){
+        if(pin->mode&&!Keys::down(Keys::PinCarry,k)){
             if(pin->beginLine(p)){SetCapture(w);pin->extend(p);}return 0;
         }
         pin->grab=p;SetCapture(w);
-        pin->end=GetKeyState(VK_SPACE)<0?-1:pin->find(p,false);
-        if(pin->start<0||pin->end<0||!(k&MK_SHIFT))pin->start=pin->end;
+        pin->end=Keys::down(Keys::PinCarry,k)?-1:pin->find(p,false);
+        if(pin->start<0||pin->end<0||!Keys::down(Keys::PinExtend,k))pin->start=pin->end;
         pin->selecting=pin->start>=0;pin->moving=!pin->selecting;InvalidateRect(w,nullptr,FALSE);return 0;
     case WM_MOUSEMOVE:
         if(pin->drawing)pin->extend(p);
@@ -218,53 +234,63 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
     case WM_MOUSEWHEEL:{
         pin->delta+=GET_WHEEL_DELTA_WPARAM(k);int steps=pin->delta/WHEEL_DELTA;pin->delta%=WHEEL_DELTA;
         if(!steps)return 0;
-        if(k&MK_CONTROL){
+        if(Keys::down(Keys::Opacity,k)){
             pin->opacity=limit(pin->opacity+steps*14,46,255);
             SetLayeredWindowAttributes(w,0,BYTE(pin->opacity),LWA_ALPHA);
-        }else pin->resize(p,pow(GetKeyState(VK_MENU)<0?1.02:1.12,steps));
+        }else pin->resize(p,pow(Keys::down(Keys::FineZoom,k)?1.02:1.12,steps));
         return 0;
     }
     case WM_MBUTTONUP:pin->savedZoom=0;ClientToScreen(w,&p);pin->resize(p,1,true);pin->opacity=255;SetLayeredWindowAttributes(w,0,255,LWA_ALPHA);return 0;
-    case WM_KEYDOWN:
+    case WM_KEYDOWN:case WM_SYSKEYDOWN:{
         if(pin->drawing)return 0;
-        if(GetKeyState(VK_CONTROL)<0&&(k=='Z'||k=='Y')){pin->undoLine(k=='Y');return 0;}
-        if(k=='C'&&GetKeyState(VK_SHIFT)<0&&GetKeyState(VK_CONTROL)>=0){
+        int id=Keys::event(Keys::Pinned,k);
+        if((l&(1LL<<30))&&id!=Keys::PinLeft&&id!=Keys::PinRight)return 0;
+        switch(id){
+        case Keys::PinPalette:{POINT at;GetCursorPos(&at);Ink::show(w,at,false,pin->mode==2);return 0;}
+        case Keys::PinUndo:case Keys::PinRedo:pin->undoLine(id==Keys::PinRedo);return 0;
+        case Keys::PinText:
             if(pin->text&&pin->text->count){
                 pin->start=0;pin->end=TextRange::tail(*pin->text);
                 pin->copy();InvalidateRect(w,nullptr,FALSE);
-            }return 0;
+            }
+            return 0;
+        case Keys::PinLeft:case Keys::PinRight:
+            if(pin->text&&pin->end>=0){
+                pin->end=TextRange::step(*pin->text,pin->end,id==Keys::PinLeft?-1:1);
+                InvalidateRect(w,nullptr,FALSE);
+            }
+            return 0;
+        case Keys::PinLeave:
+            if(pin->start>=0){pin->start=pin->end=-1;InvalidateRect(w,nullptr,FALSE);}
+            else if(pin->mode)pin->modeChange(0);
+            else DestroyWindow(w);
+            return 0;
+        case Keys::PinPen:case Keys::PinMask:pin->modeChange(id==Keys::PinPen?1:2);return 0;
+        case Keys::Through:passthrough(w,!(GetWindowLongPtrW(w,GWL_EXSTYLE)&WS_EX_TRANSPARENT));return 0;
+        case Keys::CW:case Keys::CCW:case Keys::FlipX:case Keys::FlipY:
+            pin->transform(id==Keys::CW?1:id==Keys::CCW?3:0,id==Keys::FlipX,id==Keys::FlipY);return 0;
+        case Keys::PinShrink:pin->thumbnail();return 0;
+        case Keys::PinCopy:pin->copy();return 0;
+        case Keys::PinSave:saveStill(w,pin->image);return 0;
         }
-        if(pin->text&&pin->end>=0&&GetKeyState(VK_SHIFT)<0&&(k==VK_LEFT||k==VK_RIGHT)){
-            pin->end=TextRange::step(*pin->text,pin->end,k==VK_LEFT?-1:1);
-            InvalidateRect(w,nullptr,FALSE);return 0;
-        }
-        if(k==VK_ESCAPE&&pin->start>=0){pin->start=pin->end=-1;InvalidateRect(w,nullptr,FALSE);return 0;}
-        if(k==VK_ESCAPE&&pin->mode){pin->modeChange(0);return 0;}
-        if(!(l&(1LL<<30))&&GetKeyState(VK_CONTROL)>=0){
-            if(k=='M'||k=='B'){pin->modeChange(k=='B'?1:2);return 0;}
-            if(k=='P'){passthrough(w,!(GetWindowLongPtrW(w,GWL_EXSTYLE)&WS_EX_TRANSPARENT));return 0;}
-            if(k=='H'||k=='V'||k=='E'){pin->transform(k=='E'?(GetKeyState(VK_SHIFT)<0?3:1):0,k=='H',k=='V');return 0;}
-        }
-        if(k=='R'&&!(l&(1LL<<30))){pin->thumbnail();return 0;}
-        if(k==VK_ESCAPE){DestroyWindow(w);return 0;}
-        if(GetKeyState(VK_CONTROL)<0&&k=='C'){pin->copy();return 0;}
-        if(GetKeyState(VK_CONTROL)<0&&k=='S'){saveStill(w,pin->image);return 0;}
         break;
+    }
     case WM_RBUTTONUP:{
         if(pin->drawing)return 0;
         HMENU menu=CreatePopupMenu();
-        AppendMenuW(menu,MF_STRING,1,pin->start>=0?L"复制选中文字\tCtrl+C":L"复制图片\tCtrl+C");
-        AppendMenuW(menu,MF_STRING,2,L"保存图片\tCtrl+S");
-        AppendMenuW(menu,MF_STRING|(pin->mode==1?MF_CHECKED:0),10,L"画笔\tB");
-        AppendMenuW(menu,MF_STRING|(pin->mode==2?MF_CHECKED:0),11,L"深色遮盖\tM");
-        if(pin->undo.dc)AppendMenuW(menu,MF_STRING,12,pin->reverted?L"重做\tCtrl+Y":L"撤销\tCtrl+Z");
+        Keys::menu(menu,MF_STRING,1,pin->start>=0?L"复制选中文字":L"复制图片",Keys::PinCopy);
+        Keys::menu(menu,MF_STRING,2,L"保存图片",Keys::PinSave);
+        Keys::menu(menu,MF_STRING|(pin->mode==1?MF_CHECKED:0),10,L"画笔",Keys::PinPen);
+        Keys::menu(menu,MF_STRING,13,pin->mode==2?L"遮盖颜色…":L"画笔颜色…",Keys::PinPalette);
+        Keys::menu(menu,MF_STRING|(pin->mode==2?MF_CHECKED:0),11,L"实色遮盖",Keys::PinMask);
+        if(pin->undo.dc)Keys::menu(menu,MF_STRING,12,pin->reverted?L"重做":L"撤销",pin->reverted?Keys::PinRedo:Keys::PinUndo);
         AppendMenuW(menu,MF_STRING,3,L"恢复大小与不透明度\t中键");
-        AppendMenuW(menu,MF_STRING,5,pin->savedZoom?L"展开贴图\tR":L"缩为小图\tR");
-        AppendMenuW(menu,MF_STRING,6,L"顺时针旋转 90°\tE");
-        AppendMenuW(menu,MF_STRING,7,L"水平翻转\tH");
-        AppendMenuW(menu,MF_STRING,8,L"垂直翻转\tV");
-        AppendMenuW(menu,MF_STRING,9,L"鼠标穿透（托盘可找回）\tP");
-        AppendMenuW(menu,MF_STRING,4,L"关闭贴图\tEsc");
+        Keys::menu(menu,MF_STRING,5,pin->savedZoom?L"展开贴图":L"缩为小图",Keys::PinShrink);
+        Keys::menu(menu,MF_STRING,6,L"顺时针旋转 90°",Keys::CW);
+        Keys::menu(menu,MF_STRING,7,L"水平翻转",Keys::FlipX);
+        Keys::menu(menu,MF_STRING,8,L"垂直翻转",Keys::FlipY);
+        Keys::menu(menu,MF_STRING,9,L"鼠标穿透",Keys::Through);
+        Keys::menu(menu,MF_STRING,4,L"关闭贴图",Keys::PinLeave);
         ClientToScreen(w,&p);int action=Popup::show(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,w);
         DestroyMenu(menu);
         if(!IsWindow(w))return 0;
@@ -277,6 +303,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
         if(action==9)passthrough(w,true);
         if(action==10||action==11)pin->modeChange(action-9);
         if(action==12)pin->undoLine(pin->reverted);
+        if(action==13)Ink::show(w,p,false,pin->mode==2);
         return 0;
     }}
     return DefWindowProcW(w,m,k,l);
@@ -286,7 +313,11 @@ bool create(Surface& image,POINT pos,int radius=0,bool transferText=false){
     WNDCLASSW cls{};cls.style=CS_DBLCLKS;cls.lpfnWndProc=proc;cls.hInstance=instance;cls.lpszClassName=name;
     if(!RegisterClassW(&cls)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return false;
     auto p=new Pin{};
-    HWND w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,name,L"fdSnap 贴图",WS_POPUP,
+    DWORD styleFlags=WS_EX_TOOLWINDOW;
+#ifdef FDSNAP_VISUAL_TEST
+    styleFlags=WS_EX_APPWINDOW;
+#endif
+    HWND w=CreateWindowExW(styleFlags|WS_EX_TOPMOST|WS_EX_LAYERED,name,L"fdSnap 贴图",WS_POPUP,
         pos.x,pos.y,image.w,image.h,nullptr,nullptr,instance,nullptr);
     if(!w){delete p;return false;}
     p->window=w;p->image=image;p->radius=radius;image={};pixels+=p->image.w*p->image.h;
@@ -310,18 +341,13 @@ bool selection(){
     img.clear();return ok;
 }
 bool swatch(Surface& img,LPCWSTR s,size_t n){
-    if(n!=7||*s!='#')return false;
     U rgb=0;
-    for(int i=1;i<=6;i++){
-        int c=s[i];int q=c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:c>='A'&&c<='F'?c-'A'+10:-1;
-        if(q<0)return false;
-        rgb=rgb*16+q;
-    }
+    if((n!=4&&n!=7)||*s!='#'||!Ink::parse(s,rgb))return false;
     if(!img.create(180,104))return false;
     for(int i=0;i<180*104;i++)img.pixels[i]=rgb;
     auto old=SelectObject(img.dc,font);SetBkMode(img.dc,TRANSPARENT);
-    SetTextColor(img.dc,(((rgb>>16)&255)*54+((rgb>>8)&255)*183+(rgb&255)*19>34000)?RGB(22,22,24):RGB(255,255,255));
-    RECT r=img.bounds();DrawTextW(img.dc,s,7,&r,DT_SINGLELINE|DT_CENTER|DT_VCENTER);
+    SetTextColor(img.dc,Ink::darkText(rgb)?RGB(22,22,24):RGB(255,255,255));
+    RECT r=img.bounds();DrawTextW(img.dc,s,int(n),&r,DT_SINGLELINE|DT_CENTER|DT_VCENTER);
     SelectObject(img.dc,old);return true;
 }
 void paste(){

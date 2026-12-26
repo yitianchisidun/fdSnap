@@ -86,14 +86,15 @@ void shape(Graphics& g,int mode,POINT a,POINT b,float size,int number,bool symbo
     if(mode==Number){
         WCHAR s[12];StringCchPrintfW(s,12,L"%d",number);
         float d=hi(28,int(19+size*3))+(number>99?10:0);
-        SolidBrush back(col),fg(ink==5||ink==3?Color(24,24,25):Color(255,255,255));
+        SolidBrush back(col),fg(Ink::darkText(palette[ink])?Color(24,24,25):Color(255,255,255));
         g.FillEllipse(&back,a.x-d/2,a.y-d/2,d,d);
         Font font(L"Segoe UI",d*(number>99?.37f:.54f),FontStyleBold,UnitPixel);
         StringFormat fmt;fmt.SetAlignment(StringAlignmentCenter);fmt.SetLineAlignment(StringAlignmentCenter);
+        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
         g.DrawString(s,-1,&font,PointF(float(a.x),float(a.y)),&fmt,&fg);
     }
     if(mode==Highlight){
-        Pen marker(Color(104,ink==0?255:col.GetR(),ink==0?212:col.GetG(),ink==0?48:col.GetB()),fmaxf(13.f,size*5));
+        Pen marker(Color(104,col.GetR(),col.GetG(),col.GetB()),fmaxf(13.f,size*5));
         marker.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
         g.DrawLine(&marker,Point(a.x,a.y),Point(b.x,b.y));
     }
@@ -113,7 +114,7 @@ void shape(Graphics& g,int mode,POINT a,POINT b,float size,int number,bool symbo
 }
 void update(POINT p,bool final){
     p.x=limit(p.x,region.left,region.right-1);p.y=limit(p.y,region.top,region.bottom-1);
-    if(GetKeyState(VK_SHIFT)<0&&(type==Box||type==Oval||type==Triangle||type==Diamond)){
+    if(Keys::down(Keys::Constrain)&&(type==Box||type==Oval||type==Triangle||type==Diamond)){
         int d=lo(abs(p.x-down.x),abs(p.y-down.y));
         p={down.x+(p.x<down.x?-d:d),down.y+(p.y<down.y?-d:d)};
     }

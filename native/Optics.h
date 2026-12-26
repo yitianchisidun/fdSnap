@@ -1,7 +1,7 @@
 #pragma once
 // The bitmap includes its own continuous alpha falloff, so the shell is drawn once.
 constexpr int fringe=17;
-struct Ray {uint16_t x,y;BYTE alpha,spec,shadow;};
+struct Ray {uint32_t x;uint16_t y;BYTE alpha,spec,shadow,edge;int8_t nx,ny;};
 struct Optics {
     int width=0,height=0;
     Ray* map=nullptr;
@@ -11,7 +11,8 @@ struct Optics {
         reset();width=w;height=h;
         map=(Ray*)HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,(w+2*fringe)*(h+2*fringe)*sizeof(Ray));
         if(!map)return false;
-        float rx=w*.5f,ry=h*.5f,r=menu?19.f:ry;
+        float k=menu?w/346.f:h/50.f;
+        float rx=w*.5f,ry=h*.5f,r=menu?22.f*w/346:ry;
         auto pos=[](float a){return a<0?0.f:a;};
         auto sd=[&](float x,float y){
             float u=fabsf(x)-rx+r,v=fabsf(y)-ry+r;
@@ -28,10 +29,12 @@ struct Optics {
             if(d>=.5f)continue;
             ray.alpha=(BYTE)limit(int(255*(.5f-d)),0,255);
             float nx=sd(x+.5f,y)-sd(x-.5f,y),ny=sd(x,y+.5f)-sd(x,y-.5f);
-            float edge=expf(-pos(-d)*.32f),gain=menu?.052f:.035f;
+            float edge=expf(-pos(-d)*.282f/k),gain=menu?.058f:.039f;
+            ray.edge=BYTE(255*edge);
+            ray.nx=int8_t(limit(int(nx*96),-96,96));ray.ny=int8_t(limit(int(ny*96),-96,96));
             // A wide, weak convex profile covers the center. A short bevel bends the perimeter more.
-            float sx=i-gain*x-edge*nx*5.2f,sy=j-(menu?.068f:.11f)*y-edge*ny*4.7f;
-            ray.x=(uint16_t)((sx+12)*64);ray.y=(uint16_t)((sy+12)*64);
+            float sx=i-gain*x-edge*nx*5.8f*k,sy=j-(menu?.076f:.119f)*y-edge*ny*5.2f*k;
+            ray.x=(uint32_t)((sx+12)*64);ray.y=(uint16_t)((sy+12)*64);
             float incidence=pos(-.58f*nx-.82f*ny)+.43f*pos(.75f*nx+.66f*ny);
             ray.spec=(BYTE)limit(int(4+edge*edge*(24+incidence*138)),0,165);
         }
@@ -39,7 +42,7 @@ struct Optics {
     }
 } barOptics,menuOptics;
 bool transparent=false,barMoving=false;
-float panVelocity=0;
+float panVelocity=0,panLift=0;
 POINT grabAt{};
 RECT barBefore{};
 int luminance(U c){return (((c>>16)&255)*54+((c>>8)&255)*183+(c&255)*19)>>8;}
@@ -52,9 +55,9 @@ void material(Surface& dest,RECT box,bool& dark,bool menu){
     transparent=glass&&!GetSystemMetrics(SM_REMOTESESSION)&&
         !(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof hc,&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON));
     const int cols=(w+3)/4+7,rows=(h+3)/4+7;
-    constexpr int maxCols=(42*Count+39)/4+7;
-    if(cols>maxCols||rows>64){dest.clear();return;}
-    U raw[64][maxCols],grid[64][maxCols];int brightness=0,detail=0;
+    constexpr int maxCols=(84*Count+72)/4+7,maxRows=100;
+    if(cols>maxCols||rows>maxRows){dest.clear();return;}
+    U raw[maxRows][maxCols],grid[maxRows][maxCols];int brightness=0,detail=0;
     if(transparent){
         GdiFlush();
         for(int j=0;j<rows;j++)for(int i=0;i<cols;i++){
@@ -82,11 +85,21 @@ void material(Surface& dest,RECT box,bool& dark,bool menu){
                             raw[lo(j+1,rows-1)][i],raw[lo(j+2,rows-1)][i]);
         }
     }
+    // Diffuse high-frequency ink before combining it with the focused ray.
+    // The secondary pass works on the quarter-resolution grid only.
+    if(transparent&&detail>cols*rows*2){
+        for(int j=0;j<rows;j++)for(int i=0;i<cols;i++){
+            U a=blend(grid[j][hi(i-2,0)],grid[j][lo(i+2,cols-1)],128);
+            U b=blend(grid[hi(j-2,0)][i],grid[lo(j+2,rows-1)][i],128);
+            raw[j][i]=blend(grid[j][i],blend(a,b,128),160);
+        }
+        for(int j=0;j<rows;j++)CopyMemory(grid[j],raw[j],cols*sizeof(U));
+    }
     int mean=brightness/(rows*cols),contrast=limit(detail/(rows*cols),0,42);
     dark=transparent&&mean<(barMoving?(dark?127:109):118);
-    int shadow=(menu?15:11)+contrast/2;
-    int tint=(menu?56:34)+contrast;
-    auto tap=[&](int x,int y){return frame.pixels[limit(y,0,frame.h-1)*frame.w+limit(x,0,frame.w-1)];};
+    int shadow=(menu?13:11)+contrast/2;
+    int tint=(menu?45:28)+contrast;
+    auto tap=[&](int x,int y){return displayedPixel(limit(x,0,frame.w-1),limit(y,0,frame.h-1));};
     // Keep a full-resolution ray alongside the low-frequency scatter grid.
     // Sampling only the downscaled grid erased fine type and lines entirely.
     auto rayAt=[&](int ux,int uy){
@@ -94,6 +107,11 @@ void material(Surface& dest,RECT box,bool& dark,bool menu){
         int a=(ux&63)*4,b=(uy&63)*4;
         return blend(blend(tap(x,y),tap(x+1,y),a),blend(tap(x,y+1),tap(x+1,y+1),a),b);
     };
+    float speed=Liquid::unit(fabsf(panVelocity)+fabsf(panLift));
+    int dx=barMoving?int(124*panVelocity):0,dy=barMoving?int(124*panLift):0;
+    float travel=.49f*panVelocity+.57f*panLift;
+    if(barMoving)travel+=.6f*tanhf(((box.left-barBefore.left)+.73f*(box.top-barBefore.top))/160.f);
+    const float dpiScale=menu?w/346.f:h/50.f;
     for(int i=0;i<sw*sh;i++){
         const Ray& ray=optics.map[i];
         int a=ray.alpha;
@@ -102,23 +120,42 @@ void material(Surface& dest,RECT box,bool& dark,bool menu){
         if(transparent){
             int u=lo(cols-2,ray.x>>8),v=lo(rows-2,ray.y>>8),r=ray.x&255,q=ray.y&255;
             U local=blend(blend(grid[v][u],grid[v][u+1],r),blend(grid[v+1][u],grid[v+1][u+1],r),q);
-            int weight=barMoving?(menu?80:128):(menu?hi(3,18-contrast):hi(9,31-contrast));
-            int drift=barMoving?int(112*panVelocity):0;
-            U focus=rayAt(ray.x+drift,ray.y);
-            if(barMoving&&ray.spec>9){
-                int d=limit(ray.spec,12,50);
-                U warm=rayAt(ray.x+drift+d,ray.y+d/2),cool=rayAt(ray.x+drift-d,ray.y-d/2);
-                focus=blend(focus,(warm&0xff0000)|(focus&0xff00)|(cool&255),74);
+            int weight=barMoving?(menu?28:41)+lo(108,ray.spec*2):(menu?hi(5,18-contrast):hi(9,28-contrast))+lo(30,ray.spec/2);
+            int sx=int(ray.x)+dx,sy=int(ray.y)+dy;
+            U focus=rayAt(sx,sy);
+            U spill=focus;float separation=0;
+            if(barMoving&&ray.edge>23){
+                // Blue bends further inward than red. Steep shoulders and
+                // motion increase the gap only on pixels with real contrast.
+                int strength=int((.70f+1.18f*speed)*ray.edge*dpiScale);
+                int ax=ray.nx*strength/256,ay=ray.ny*strength/256;
+                U warm=rayAt(sx+ax*2/3,sy+ay*2/3),cool=rayAt(sx-ax,sy-ay);
+                spill=(warm&0xff0000)|(focus&0xff00)|(cool&255);
+                separation=Liquid::contrast(warm,cool)*(ray.edge/255.f);
+                focus=blend(focus,spill,int(221*separation));
             }
             local=blend(local,focus,weight);
             int l=luminance(local);
             int mix=hi(tint,dark?limit(266-23500/hi(1,l),0,182):limit(262-20200/hi(1,255-l),0,188));
-            if(barMoving)mix=lo(mix,menu?140:107);
-            c=blend(local,dark?0x101725:0xf5f8fc,mix);
+            if(barMoving)mix=lo(mix,menu?167:159);
+            c=blend(local,dark?0x18191e:0xf8f8fa,mix);
             // Give featureless white pages a neutral, low-contrast silver body.
-            if(!dark&&l>204)c=blend(c,0xc1ccdc,(l-204)*(menu?2:1));
-            if(dark&&l<46)c=blend(c,0x475366,(46-l)*2);
+            if(!dark&&l>204)c=blend(c,0xc5c9d1,(l-204)*(menu?19:10)/10);
+            if(dark&&l<46)c=blend(c,0x474851,(46-l)*2);
             c=blend(c,0xffffff,dark?ray.spec*2/3:ray.spec);
+            if(barMoving&&ray.edge>22){
+                float u=(i%sw-fringe+.5f)*2/w-1,v=(i/sw-fringe+.5f)*2/h-1;
+                // Pick up color reflected by objects just outside the frame.
+                int x=box.left+i%sw-fringe,y=box.top+i/sw-fringe;
+                U adjacent=tap(x+int(ray.nx*.084f*dpiScale),y+int(ray.ny*.084f*dpiScale));
+                // A reflected edge follows objects crossing the normal, never
+                // the outline of the control. Avoid painting a colored ring.
+                U inside=tap(x-int(ray.nx*.032f*dpiScale),y-int(ray.ny*.032f*dpiScale));
+                float signal=Liquid::contrast(inside,adjacent);
+                if(signal>0)c=Liquid::mix(c,adjacent,signal*ray.edge*(.00048f+.00089f*speed));
+                if(separation>0)c=Liquid::mix(c,spill,(.19f+.15f*speed)*separation);
+                c=Liquid::glimmer(c,u,v,ray.edge/255.f,.56f+.44f*speed,travel);
+            }
         }
         dest.pixels[i]=c|(U(a)<<24);
     }
@@ -130,7 +167,8 @@ void drawGlass(Graphics& g,Surface& bitmap,int x,int y){
 int held=-1,sliding=0,hotChoice=0;
 float opening=1,pressAmount=0;
 int bounce=-1;
-ULONGLONG openedAt=0,releasedAt=0;
+ULONGLONG openedAt=0,releasedAt=0,closingAt=0;
+float closingFrom=1;
 ULONGLONG replayClock=0,heldSince=0;
 float heldPressure=0,releasePressure=0;
 ULONGLONG opticsNow(){return testing&&replayClock?replayClock:GetTickCount64();}
@@ -170,8 +208,13 @@ struct PanelMotion {
 } panelMotion;
 void animateStep(){
     ULONGLONG now=opticsNow();
-    if(opening<1&&panel.dc){
-        float t=lo(172,(int)(now-openedAt))/172.f;
+    if(closingAt&&panel.dc){
+        float t=Liquid::unit(float(now-closingAt)/128.f);
+        opening=closingFrom*(1-Liquid::smooth(t));
+        redrawPart(pane);
+        if(t>=1)hidePanel();
+    }else if(opening<1&&panel.dc){
+        float t=lo(188,(int)(now-openedAt))/188.f;
         opening=1-(1-t)*(1-t)*(1-t);
         redrawPart(pane);
     }else opening=1;
@@ -198,5 +241,5 @@ void animateStep(){
         if(t<1)active=true;
         redrawPart(pane);
     }
-    if(!active&&opening>=1&&bounce<0)KillTimer(screen,7);
+    if(!active&&!closingAt&&opening>=1&&bounce<0)KillTimer(screen,7);
 }

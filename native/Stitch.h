@@ -230,20 +230,21 @@ void paint(HDC out){
     }
     WCHAR size[56];StringCchPrintfW(size,56,L"%d × %d",horizontal?buffer.h:buffer.w,horizontal?buffer.w:buffer.h);
     RECT top{12,5,146,30},bottom{12,29,146,52};
-    typeLayer.add(top,size,14,0x1c2532,true);
+    typeLayer.add(top,size,14,0x1d1d22,true);
     LPCWSTR hint=blocked?L"已停止采集":bad>=3?L"请回滚至重叠区":paused?L"已暂停":automatic?L"自动滚动中":buffer.n?L"已拼接，继续滚动":horizontal?(reverse?L"请向左滚动":L"请向右滚动"):(reverse?L"请向上滚动":L"请向下滚动");
-    typeLayer.add(bottom,hint,13,0x4a5566);
+    typeLayer.add(bottom,hint,13,0x57575f);
     const WCHAR* items[]={horizontal?(reverse?L"向左":L"向右"):(reverse?L"向上":L"向下"),
         automatic?L"停止":L"自动",paused?L"继续":L"暂停",L"撤回",L"复制",L"保存",L"贴图",L"取消"};
     for(int i=0;i<8;i++){
         RECT r{146+57*i,8,200+57*i,50};
         bool off=disabled(i);
-        typeLayer.add(r,items[i],14,off?0x798292:0x1d232b,false,DT_CENTER);
+        typeLayer.add(r,items[i],14,off?0x818189:0x1e1e22,false,DT_CENTER);
     }
-    typeLayer.flush(dc,body.bounds());flow.apply(dc);
+    flow.apply(dc);typeLayer.flush(dc,body.bounds());
     BitBlt(out,0,0,panelWidth,panelHeight,dc,0,0,SRCCOPY);body.clear();
 }
 LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
+    if(m==WM_CREATE)Keys::commandWindow(w);
     if(m==WM_PAINT){PAINTSTRUCT ps;auto dc=BeginPaint(w,&ps);paint(dc);EndPaint(w,&ps);return 0;}
     if(m==WM_TIMER&&control==w){poll();return 0;}
     if(m==WM_DISPLAYCHANGE){blocked=true;pause(true);InvalidateRect(w,nullptr,FALSE);return 0;}
@@ -266,8 +267,18 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
         if(hoverIndex!=i||pressedIndex>=0){hoverIndex=i;InvalidateRect(w,nullptr,FALSE);}
         SetCursor(LoadCursorW(nullptr,i<0?IDC_ARROW:IDC_HAND));return 0;
     }
-    if(m==WM_KEYDOWN&&!(l&(1LL<<30))){
-        int cmd=k==VK_SPACE?6:k=='Z'&&GetKeyState(VK_CONTROL)<0?7:k=='A'?1:k==VK_ESCAPE?5:k==VK_RETURN||k=='C'?2:k=='S'?3:k=='T'?4:k==VK_TAB?0:-1;
+    if((m==WM_KEYDOWN||m==WM_SYSKEYDOWN)&&!(l&(1LL<<30))){
+        int id=Keys::event(Keys::Long,k),cmd=-1;
+        switch(id){
+        case Keys::Direction:cmd=0;break;
+        case Keys::Auto:cmd=1;break;
+        case Keys::LongCopy:case Keys::LongConfirm:case Keys::LongCopy2:cmd=2;break;
+        case Keys::LongSave:case Keys::LongSave2:cmd=3;break;
+        case Keys::LongPin:case Keys::LongPin2:cmd=4;break;
+        case Keys::Quit:cmd=5;break;
+        case Keys::Hold:cmd=6;break;
+        case Keys::Back:cmd=7;break;
+        }
         if(cmd>=0)act(cmd);
         return 0;
     }

@@ -9,7 +9,7 @@ struct TextCache {
         bool matches(const TypeLayer::Run& b)const{
             return coverage&&b.bold==key.bold&&b.size==key.size&&b.align==key.align&&
                 wid(b.bounds)==wid(key.bounds)&&hgt(b.bounds)==hgt(key.bounds)&&
-                lstrcmpW(b.text,key.text)==0;
+                wcscmp(b.text,key.text)==0;
         }
         void clear(){
             if(coverage){HeapFree(GetProcessHeap(),0,coverage);coverage=nullptr;}
@@ -28,7 +28,7 @@ struct TextCache {
         int pitch=img.dsBm.bmWidthBytes/4;
         auto pixels=(U*)img.dsBm.bmBits;
         struct Slot {Glyph* entry;RECT box;U ink;int row,col;};
-        Slot slots[48]{};
+        Slot slots[TypeLayer::maxRuns]{};
         int w=0,h=0;
         ++epoch;
         for(int i=0;i<count;i++){
@@ -49,7 +49,7 @@ struct TextCache {
         if(h){
             // Pack short labels next to one another. A large full-width row for
             // every two-character option used to dominate cold page changes.
-            int order[48]{},missing=0;
+            int order[TypeLayer::maxRuns]{},missing=0;
             for(int i=0;i<count;i++)if(slots[i].row>=0){
                 int j=missing++;
                 while(j&&hgt(slots[order[j-1]].box)<hgt(slots[i].box)){order[j]=order[j-1];--j;}

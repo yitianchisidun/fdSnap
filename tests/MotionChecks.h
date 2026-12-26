@@ -23,6 +23,20 @@ int motionChecks(bool movie,bool sliders=false){
     auto light=[&](int x,int y){return luminance(canvas.pixels[px(y)*canvas.w+px(x)]);};
     if(sliders){
         page=2;drawPrefs(canvas.dc);
+        auto matches=[&](int x,U color){
+            partial=true;drawPrefs(canvas.dc);GdiFlush();
+            return (canvas.pixels[px(425)*canvas.w+px(x)]&0xffffff)==color;
+        };
+        if(hit({px(403),px(425)})!=52||hit({px(690),px(425)})!=53)return 414;
+        for(int i=0;i<2;i++){
+            useSetting(52+i);
+            if(!Ink::dialog||Ink::covering!=bool(i)||Ink::dim)return 415;
+            Ink::keyDown('3');Ink::keyDown('B');Ink::keyDown('7');
+            if(!matches(i?584:403,0x33bb77))return 416;
+            Ink::dismiss(false);
+            if(!matches(i?584:403,Ink::current(i!=0)))return 417;
+        }
+        partial=false;
         for(int i=0;i<4;i++){
             int y=153+i*68,id=60+i;
             int initial=brushValue(id);

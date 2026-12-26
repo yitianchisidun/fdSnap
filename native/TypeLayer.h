@@ -8,13 +8,47 @@ struct TypeLayer {
     IDWriteRenderingParams* params=nullptr;
     IDWriteTextFormat* formats[2][72]{};
     struct Run {RECT bounds;int size;U color;UINT align;bool bold;WCHAR text[1024];};
-    Run runs[48]{};
+    static constexpr int maxRuns=64;
+    Run runs[maxRuns]{};
     int used=0;
     bool verified=false;
+    // A private collection keeps UI assets out of the user's font list.
+    // Resolve fonts from the executable, even when started via the tray or installer.
+    IDWriteFontCollection1* local=nullptr;
+    void loadFaces(){
+        IDWriteFactory3* api=nullptr;
+        if(FAILED(writer->QueryInterface(__uuidof(IDWriteFactory3),(void**)&api)))return;
+        IDWriteFontSetBuilder* builder=nullptr;
+        IDWriteFontSet* set=nullptr;
+        bool ok=SUCCEEDED(api->CreateFontSetBuilder(&builder));
+        WCHAR path[kMax]{};
+        DWORD n=GetModuleFileNameW(nullptr,path,kMax);
+        auto leaf=n&&n<kMax?wcsrchr(path,L'\\'):nullptr;
+        const WCHAR* files[]={L"\\assets\\fdSans.ttf",L"\\assets\\fdSans-SemiBold.ttf"};
+        for(auto name:files){
+            if(!ok||!leaf||FAILED(StringCchCopyW(leaf,kMax-(leaf-path),name))){ok=false;break;}
+            IDWriteFontFaceReference* ref=nullptr;
+            ok=SUCCEEDED(api->CreateFontFaceReference(path,nullptr,0,DWRITE_FONT_SIMULATIONS_NONE,&ref))
+                && SUCCEEDED(builder->AddFontFaceReference(ref));
+            if(ref)ref->Release();
+        }
+        if(ok&&SUCCEEDED(builder->CreateFontSet(&set))&&set->GetFontCount()==2){
+            if(SUCCEEDED(api->CreateFontCollectionFromFontSet(set,&local))){
+                BOOL found=FALSE;UINT32 family=0;
+                if(FAILED(local->FindFamilyName(L"fd Sans",&family,&found))||!found){
+                    local->Release();local=nullptr;
+                }
+            }
+        }
+        if(set)set->Release();
+        if(builder)builder->Release();
+        api->Release();
+    }
     void release(){
         if(brush)brush->Release();brush=nullptr;
         if(target)target->Release();target=nullptr;
         for(auto& list:formats)for(auto& f:list){if(f)f->Release();f=nullptr;}
+        if(local)local->Release();local=nullptr;
         if(params)params->Release();params=nullptr;
         if(writer)writer->Release();writer=nullptr;
         if(factory)factory->Release();factory=nullptr;
@@ -24,7 +58,18 @@ struct TypeLayer {
         if(target&&brush)return true;
         if(!factory&&FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,__uuidof(ID2D1Factory),nullptr,(void**)&factory)))return false;
         if(!writer&&FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),(IUnknown**)&writer)))return false;
-        if(!params)writer->CreateCustomRenderingParams(1.85f,.58f,0.f,DWRITE_PIXEL_GEOMETRY_FLAT,DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,&params);
+        if(!local)loadFaces();
+        if(!params){
+            IDWriteFactory2* modern=nullptr;
+            if(SUCCEEDED(writer->QueryInterface(__uuidof(IDWriteFactory2),(void**)&modern))){
+                IDWriteRenderingParams2* tuned=nullptr;
+                if(SUCCEEDED(modern->CreateCustomRenderingParams(1.9f,.4f,.55f,0.f,DWRITE_PIXEL_GEOMETRY_FLAT,
+                    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,DWRITE_GRID_FIT_MODE_ENABLED,&tuned)))params=tuned;
+                modern->Release();
+            }
+            if(!params)writer->CreateCustomRenderingParams(1.9f,.4f,0.f,DWRITE_PIXEL_GEOMETRY_FLAT,
+                DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,&params);
+        }
         D2D1_RENDER_TARGET_PROPERTIES p{};
         p.type=D2D1_RENDER_TARGET_TYPE_SOFTWARE;p.dpiX=p.dpiY=96;
         p.pixelFormat={DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_IGNORE};
@@ -34,8 +79,51 @@ struct TypeLayer {
         D2D1_COLOR_F color{0,0,0,1};
         return SUCCEEDED(target->CreateSolidColorBrush(&color,nullptr,&brush));
     }
+    // The annotation uses the full system family with multilingual fallback.
+    // Rasterize only its ink coverage, so the background is never resampled.
+    bool paragraph(Surface& dest,RECT area,LPCWSTR text,int size,U ink,IDWriteTextLayout* cached=nullptr){
+        RECT clip{},all=dest.bounds();
+        if(!IntersectRect(&clip,&all,&area)||!prepare())return false;
+        IDWriteTextFormat* face=nullptr;IDWriteTextLayout* layout=nullptr;
+        bool ok=true;
+        if(cached){layout=cached;layout->AddRef();}
+        else{
+        ok=SUCCEEDED(writer->CreateTextFormat(L"Microsoft YaHei UI",nullptr,DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,float(size),L"zh-CN",&face));
+        if(ok)ok=SUCCEEDED(writer->CreateTextLayout(text,lstrlenW(text),face,float(wid(clip)),float(hgt(clip)),&layout));
+        if(face)face->Release();
+        }
+        if(!ok)return false;
+        DWRITE_TEXT_METRICS bounds{};Surface mask;
+        ok=SUCCEEDED(layout->GetMetrics(&bounds));
+        int width=lo(wid(clip),int(ceilf(bounds.left+bounds.widthIncludingTrailingWhitespace))+size);
+        int height=lo(hgt(clip),int(ceilf(bounds.height))+size);
+        ok=ok&&int64_t(width)*height<=8388608&&mask.create(width,height);
+        if(ok){
+            RECT tile=mask.bounds();
+            ok=SUCCEEDED(target->BindDC(mask.dc,&tile));
+        }
+        if(ok){
+            const D2D1_COLOR_F paper{1,1,1,1},black{0,0,0,1};
+            target->BeginDraw();target->Clear(&paper);brush->SetColor(&black);
+            target->DrawTextLayout({0,0},layout,brush,D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            ok=SUCCEEDED(target->EndDraw());
+        }
+        layout->Release();
+        if(ok){
+            GdiFlush();
+            for(int j=0;j<height;j++){
+                auto dst=dest.pixels+(clip.top+j)*dest.w+clip.left;
+                for(int i=0;i<width;i++){
+                    int a=255-(mask.pixels[j*width+i]&255);
+                    if(a)dst[i]=a==255?ink:blend(dst[i],ink,a);
+                }
+            }
+        }
+        mask.clear();return ok;
+    }
     void add(RECT bounds,LPCWSTR text,int size,U color,bool bold=false,UINT align=DT_LEFT){
-        if(used>=48)return;
+        if(used>=maxRuns)return;
         Run& a=runs[used++];a.bounds=bounds;a.size=limit(size,9,71);
         a.color=color;a.bold=bold;a.align=align;StringCchCopyW(a.text,1024,text);
     }
@@ -65,7 +153,7 @@ struct TypeLayer {
             for(int i=0;i<used;i++){
                 Run& a=runs[i];auto& f=formats[a.bold][a.size];
                 if(!f){
-                    if(FAILED(writer->CreateTextFormat(L"Microsoft YaHei UI",nullptr,a.bold?DWRITE_FONT_WEIGHT_SEMI_BOLD:DWRITE_FONT_WEIGHT_NORMAL,
+                    if(FAILED(writer->CreateTextFormat(local?L"fd Sans":L"Microsoft YaHei UI",local,a.bold?DWRITE_FONT_WEIGHT_SEMI_BOLD:DWRITE_FONT_WEIGHT_NORMAL,
                         DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,(FLOAT)a.size,L"zh-CN",&f))){ok=false;break;}
                     f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                     f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -85,7 +173,7 @@ struct TypeLayer {
         if(!ok){
             if(whiteAtlas)FillRect(dc,&zone,(HBRUSH)GetStockObject(WHITE_BRUSH));
             for(int i=0;i<used;i++){
-                auto& a=runs[i];HFONT face=CreateFontW(-a.size,0,0,0,a.bold?FW_BOLD:FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,DEFAULT_QUALITY,0,L"Microsoft YaHei UI");
+                auto& a=runs[i];HFONT face=CreateFontW(-a.size,0,0,0,a.bold?FW_BOLD:FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Microsoft YaHei UI");
                 auto old=SelectObject(dc,face);SetBkMode(dc,TRANSPARENT);
                 SetTextColor(dc,RGB((a.color>>16)&255,(a.color>>8)&255,a.color&255));
                 DrawTextW(dc,a.text,-1,&a.bounds,DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS|a.align);

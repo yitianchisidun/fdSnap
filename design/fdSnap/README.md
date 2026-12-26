@@ -1,6 +1,6 @@
 # fdSnap · 图标候选 01
 
-名称已定为 fdSnap。此处存档已弃用的首版图标。请查看[新图标对比](compare.html)和[设计记录](concepts.md)。
+[当前应用图标与小尺寸预览](graphite.md)。此处存档已弃用的首版图标。请查看[新图标对比](compare.html)和[设计记录](concepts.md)。
 
 [离线查看深浅背景和小尺寸](index.html)　·　[透明 PNG 原稿](fdSnap.png)
 

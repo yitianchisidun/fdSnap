@@ -160,6 +160,9 @@ int featureChecks(){
     if(pin->mode||!IsWindow(w))return 172;
     SendMessageW(w,WM_KEYDOWN,VK_ESCAPE,0);
     Surface sample;
+    if(!Pins::swatch(sample,L"#3AF",4))return 178;
+    GdiFlush();if((sample.pixels[0]&0xffffff)!=0x33aaff)return 179;
+    sample.clear();
     if(Pins::swatch(sample,L"#xeefff",7)||!Pins::swatch(sample,L"#ff3355",7))return 155;
     GdiFlush();if((sample.pixels[0]&0xffffff)!=0xff3355)return 156;
     sample.clear();

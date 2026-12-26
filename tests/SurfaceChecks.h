@@ -74,6 +74,14 @@ int surfaceChecks(bool movie){
         }
     }
     if(inside<200||dispersed<15)return 191;
+    // A neutral track without underlying details stays neutral even when
+    // pressed. A regular tinted rim would violate this invariant.
+    for(int i=0;i<192*88;i++)lines.pixels[i]=0x797979;
+    flow.apply(lines.dc,true);
+    for(int i=0;i<192*88;i++){
+        U c=lines.pixels[i];
+        if((c&255)!=((c>>16)&255)||(c&255)!=((c>>8)&255))return 292;
+    }
     lines.clear();
     HANDLE stream=INVALID_HANDLE_VALUE;
     if(movie){
@@ -86,7 +94,7 @@ int surfaceChecks(bool movie){
     if(!barMoving||bar.top==original.top)return 193;
     captureProc(screen,WM_KEYDOWN,VK_ESCAPE,0);
     if(barMoving||!EqualRect(&bar,&original))return 194;
-    for(int f=0;f<210;f++){
+    for(int f=0;f<300;f++){
         replayClock=1000+f*1000/60;animateStep();
         if(f==5)mouse(WM_LBUTTONDOWN,gripX,gripY);
         if(f>=6&&f<=67){
@@ -98,14 +106,35 @@ int surfaceChecks(bool movie){
         if(f>71&&f<=109)mouse(WM_MOUSEMOVE,bar.left+26+int(126*Liquid::smooth((f-72)/37.f)),gripY);
         if(f==110)mouse(WM_LBUTTONUP,bar.left+152,gripY);
         if(f==111&&(!panel.dc||tool!=Mask||opening<=0||opening>=1))return 195;
+        if(f==116&&panelControl({pane.left+140,pane.top+99})!=102)return 235;
         if(f==116)mouse(WM_LBUTTONDOWN,pane.left+49,pane.top+25);
         if(f>116&&f<155)mouse(WM_MOUSEMOVE,pane.left+49+int(164*Liquid::smooth((f-117)/37.f)),pane.top+25);
         if(f==155)mouse(WM_LBUTTONUP,pane.left+213,pane.top+25);
-        if(f==156&&style!=1)return 196;
+        if(f==156&&(style!=1||panelControl({pane.left+140,pane.top+99})!=62))return 196;
         if(f==161)mouse(WM_LBUTTONDOWN,pane.left+128,pane.top+63);
         if(f>161&&f<=197)mouse(WM_MOUSEMOVE,pane.left+128+int(100*Liquid::smooth((f-162)/35.f)),pane.top+63);
         if(f==198)mouse(WM_LBUTTONUP,pane.left+228,pane.top+63);
-        if(movie||f==27||f==128||f==178){
+        if(f==205){
+            if(pane.left!=bar.left||pane.top!=bar.bottom+6)return 226;
+            captureProc(screen,WM_KEYDOWN,VK_ESCAPE,0);
+            if(!closingAt||panelControl({pane.left+49,pane.top+23}))return 227;
+        }
+        if(f==209&&(!panel.dc||opening<=0||opening>=1))return 228;
+        if(f==215&&(panel.dc||closingAt))return 229;
+        if(f==221||f==254)mouse(WM_LBUTTONDOWN,bar.left+68,gripY);
+        if(f==224||f==257)mouse(WM_LBUTTONUP,bar.left+68,gripY);
+        if(f==248&&(!panel.dc||tool!=ShapeTool||opening!=1))return 230;
+        if(f==260&&!closingAt)return 231;
+        if(f==262)mouse(WM_LBUTTONDOWN,bar.left+362,gripY);
+        if(f==266)mouse(WM_LBUTTONUP,bar.left+362,gripY);
+        if(f==286&&(tool!=Record||!panel.dc||pane.left+173!=panelAnchor()||opening!=1))return 232;
+        if(f==288)captureProc(screen,WM_KEYDOWN,VK_ESCAPE,0);
+        if(f==299&&(panel.dc||tool!=Move||closingAt))return 233;
+        if(movie||f==27||f==128||f==178||f==248||f==286||(f>=110&&f<=116)||(f>=205&&f<=215)){
+            if(f==248||f==286){
+                present(out.dc,frame.bounds());
+                if(!shot(out,f==248?L"fdSnap-tools.png":L"fdSnap-recording.png"))return 234;
+            }
             present(out.dc,frame.bounds());GdiFlush();
             if(f==27&&!shot(out,L"fdSnap-pan.png"))return 197;
             if(f==128&&!shot(out,L"fdSnap-mask-drag.png"))return 198;
@@ -120,7 +149,43 @@ int surfaceChecks(bool movie){
     replayClock=0;
     if(memcmp(frame.pixels,source.pixels,w*h*4))return 201;
     source.clear();hidePanel();freeText();
+    // Same light, opposite travel. No chromatic cast on uniform gray.
+    // Ink should split at the lens edges, nearby colors should reflect.
     Surface atlas;
+    if(!atlas.create(680,6*84))return 271;
+    RECT track={64,50,712,100};
+    Surface lighting,rest;bool shade=false;
+    for(int j=0;j<6;j++){
+        U bg=j<2?0x282828:0xeeeeee;
+        canvas(bg,bg);barBefore=track;
+        if(j>=2)for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+            if(j<4&&(x+y)%31<7)frame.pixels[y*w+x]=0x171717;
+            if(j>=4&&(y<50||y>100))frame.pixels[y*w+x]=blend(0x1676fe,0xff7b46,limit((x-128)/2,0,256));
+        }
+        barMoving=true;panVelocity=0;panLift=j%2?.95f:-.95f;
+        material(lighting,track,shade,false);
+        if(!lighting.dc)return 272;
+        int count=0;double center=0;
+        for(int i=26;i<622;i++){
+            U c=lighting.pixels[(fringe+1)*lighting.w+fringe+i];
+            int saturation=abs(int(c&255)-int(c>>16&255));
+            if(j<2&&saturation>6)return 276;
+            if(j<2?luminance(c)>112:saturation>12){center+=i;count++;}
+        }
+        if(count<10)return 277+j;
+        if(j<2&&(j%2?center/count<345:center/count>305))return 273;
+        BitBlt(atlas.dc,0,j*84,680,84,frame.dc,48,33,SRCCOPY);
+        {Graphics g(atlas.dc);drawGlass(g,lighting,16,84*j+17);}
+        GdiFlush();
+    }
+    if(!shot(atlas,L"fdSnap-light.png"))return 274;
+    atlas.clear();barMoving=false;panLift=0;
+    canvas(0xdddddd,0xdddddd);
+    material(rest,track,shade,false);
+    barMoving=true;panVelocity=.78f;material(lighting,track,shade,false);
+    barMoving=false;panVelocity=0;material(lighting,track,shade,false);
+    if(!rest.dc||!lighting.dc||memcmp(rest.pixels,lighting.pixels,rest.w*rest.h*4))return 275;
+    rest.clear();lighting.clear();
     if(!atlas.create(1504,6*222))return 202;
     int tools[]={ShapeTool,Mask,PenTool,TextTool,Record,Adjust};
     for(int j=0;j<4;j++){
@@ -158,19 +223,19 @@ int surfaceChecks(bool movie){
     Stitch::hoverIndex=4;Stitch::paint(atlas.dc);
     if(!shot(atlas,L"fdSnap-scroll.png"))return 207;
     atlas.clear();Stitch::stop();
-    if(!atlas.create(286,170))return 208;
+    if(!atlas.create(328,170))return 208;
     const WCHAR* titles[]={L"复制图片\tCtrl+C",L"保存图片\tCtrl+S",L"画笔\tB",L"深色遮盖\tM",L"关闭贴图\tEsc"};
     for(int i=0;i<5;i++){
         Popup::Row row{};StringCchCopyW(row.label,112,titles[i]);row.checked=i==2;
-        Popup::paint(atlas.dc,{0,34*i,286,34*(i+1)},row,96,i==3,true,i,5);
+        Popup::paint(atlas.dc,{0,34*i,328,34*(i+1)},row,96,i==3,true,i,5);
     }
     if(!shot(atlas,L"fdSnap-popup.png"))return 209;
     Popup::Skin testSkin{};testSkin.count=1;testSkin.clear=true;Popup::active=&testSkin;
     StringCchCopyW(testSkin.rows[0].label,112,titles[0]);
     MEASUREITEMSTRUCT measure{};measure.CtlType=ODT_MENU;measure.itemData=Popup::tag;
-    if(!captureProc(screen,WM_MEASUREITEM,0,(LPARAM)&measure)||measure.itemHeight!=34||measure.itemWidth!=263)return 214;
+    if(!captureProc(screen,WM_MEASUREITEM,0,(LPARAM)&measure)||measure.itemHeight!=34||measure.itemWidth!=306)return 214;
     DRAWITEMSTRUCT item{};item.CtlType=ODT_MENU;item.itemData=Popup::tag;
-    item.rcItem={0,0,286,34};item.hDC=atlas.dc;item.itemState=ODS_SELECTED;
+    item.rcItem={0,0,328,34};item.hDC=atlas.dc;item.itemState=ODS_SELECTED;
     if(!hostProc(screen,WM_DRAWITEM,0,(LPARAM)&item))return 215;
     item.itemData=Popup::tag+1;
     if(Popup::handle(WM_DRAWITEM,(LPARAM)&item))return 216;
@@ -178,7 +243,7 @@ int surfaceChecks(bool movie){
     atlas.clear();
     // Real controls and WM_DRAWITEM in a hidden modeless instance. No installer or user interaction.
     for(int k=0;k<2;k++){
-        Notice::State dialog{k?L"更新到 fdSnap 0.3.1？":L"fdSnap",
+        Notice::State dialog{k?L"更新到 fdSnap 0.3.2？":L"fdSnap",
             k?L"安装前会请你退出应用。现有设置将保留。":L"剪贴板正忙，请重试。",k?L"开始更新":nullptr,k==1};
         alignas(4) Notice::Template layout{};layout.dlg.style=WS_POPUP|WS_CLIPCHILDREN|DS_NOIDLEMSG;
         HWND win=CreateDialogIndirectParamW(instance,&layout.dlg,nullptr,Notice::handle,(LPARAM)&dialog);
@@ -206,6 +271,97 @@ int surfaceChecks(bool movie){
         if(!shot(atlas,k?L"fdSnap-confirm.png":L"fdSnap-notice.png"))return 223;
         DestroyWindow(win);atlas.clear();
     }
+    // Use a simulated desktop. The 200% toolbar is wider than 1024 pixels.
+    // Exercise both vertical placements and check logical hit targets at every scale.
+    if(!frame.create(1520,1120)||!out.create(1520,1120))return 236;
+    displayCount=1;pointerPx={768,220};
+    int scales[]={96,120,144,192};
+    for(int dpi:scales){
+        displays[0]={frame.bounds(),dpi};
+        region={120,40,1400,380};
+        for(int y=0;y<frame.h;y++)for(int x=0;x<frame.w;x++){
+            float d=Liquid::smooth((y-436+(x-760)*.33f)/float(dpi*1.4));
+            frame.pixels[y*frame.w+x]=Liquid::mix(0xf3f2ef,0xaabbcb,d);
+        }
+        for(int t:tools){
+            tool=t;lens();
+            if(toolDpi!=dpi||!strip.dc||!showPanel()||pane.top<=bar.bottom||wid(pane)!=toolPx(346))return 237;
+            if(buttonAt({panelAnchor(),bar.top+toolPx(25)})!=tool)return 238;
+            auto option=[&](int x,int y){return panelControl({pane.left+toolPx(x),pane.top+toolPx(y)});};
+            if(t==Record&&(option(238,153)!=77||option(300,27)!=73))return 239;
+            if(t==Record){
+                int stored=rate;rate=3;gifMode=true;
+                if(option(302,26)!=72||option(107,26)!=70)return 289;
+                captureProc(screen,WM_KEYDOWN,VK_RIGHT,0);
+                if(rate!=3)return 290;
+                captureProc(screen,WM_KEYDOWN,VK_LEFT,0);
+                if(rate!=1)return 291;
+                gifMode=false;rate=stored;
+            }
+            if(t==Mask&&(option(120,55)!=61||option(208,22)!=11))return 240;
+            if(t==ShapeTool&&(option(165,25)!=92||option(268,136)!=105||option(317,136)!=106))return 241;
+            if(t==Adjust&&(option(104,62)!=82||option(295,101)!=85))return 242;
+            if((t==PenTool||t==TextTool)&&option(92,63)!=101)return 243;
+            BitBlt(out.dc,0,0,frame.w,frame.h,frame.dc,0,0,SRCCOPY);
+            drawToolbar(out.dc);panelControl({},out.dc);GdiFlush();
+            if(!typeLayer.verified||!typeLayer.local)return 244;
+            if(t==ShapeTool||t==Record){
+                RECT shotBounds{bar.left-18,bar.top-18,bar.right+18,pane.bottom+18};
+                WCHAR name[80];
+                StringCchPrintfW(name,80,L"fdSnap-%s-%d.png",t==ShapeTool?L"shapes":L"record",MulDiv(dpi,100,96));
+                if(!atlas.take(out,shotBounds)||!shot(atlas,name))return 245;
+                atlas.clear();
+            }
+            hidePanel();
+        }
+        region={120,650,1400,1116};tool=Mask;lens();
+        if(!showPanel()||pane.bottom>=bar.top||pane.top<0)return 246;
+        hidePanel();
+    }
+    // Inspect live selector travel in a dark and a light 200% toolbar.
+    if(!atlas.create(760,324))return 287;
+    region={120,40,1400,380};tool=Mask;
+    for(int row=0;row<2;row++){
+        U bg=row?0xe6e7eb:0x16181a;
+        GdiFlush();
+        for(int y=0;y<frame.h;y++)for(int x=0;x<frame.w;x++){
+            float glow=Liquid::unit(1-fabsf(x-470.f)/155.f)*Liquid::smooth((y-367)/69.f);
+            frame.pixels[y*frame.w+x]=Liquid::mix(bg,row?0x9582b9:0x019e91,glow*.75f);
+        }
+        lens();
+        BitBlt(out.dc,0,0,frame.w,frame.h,frame.dc,0,0,SRCCOPY);
+        held=Mask;heldPressure=1;heldAt=2.47f;heldLean=.31f;
+        drawToolbar(out.dc);
+        BitBlt(atlas.dc,0,row*162,760,162,out.dc,bar.left-24,bar.top-31,SRCCOPY);
+    }
+    held=-1;heldPressure=heldLean=heldAt=0;
+    if(!shot(atlas,L"fdSnap-lens.png"))return 288;
+    atlas.clear();displayCount=0;
+    // Native-size text must have both opaque strokes and antialiased edges.
+    // A neutral source must stay neutral, even when Windows uses subpixel text elsewhere.
+    if(!atlas.create(562,250))return 247;
+    auto checkInk=[&](int y,int bottom){
+        int solid=0,edge=0;
+        GdiFlush();
+        for(int j=y;j<bottom;j++)for(int i=0;i<atlas.w;i++){
+            U c=atlas.pixels[j*atlas.w+i]&0xffffff;int b=c&255;
+            if(c!=U(b)*0x010101)return false;
+            if(b<65)solid++;
+            if(b>65&&b<231)edge++;
+        }
+        return solid>20&&edge>120;
+    };
+    RECT paper=atlas.bounds();FillRect(atlas.dc,&paper,(HBRUSH)GetStockObject(WHITE_BRUSH));
+    for(int i=0;i<4;i++){
+        RECT line{18,40*i,546,40*i+40};
+        typeLayer.add(line,L"截图工具栏和二级菜单    Alt + A    1080p",MulDiv(14,scales[i],96),0x202020);
+        typeLayer.flush(atlas.dc,line);
+        if(!checkInk(line.top,line.bottom))return 248;
+    }
+    if(!typeLayer.paragraph(atlas,{18,166,480,249},L"文字标注  1234\r\nAa  中文  123",24,0x202020)||
+       !checkInk(166,249))return 249;
+    if(!shot(atlas,L"fdSnap-type.png"))return 250;
+    atlas.clear();
     out.clear();closeCapture();DestroyWindow(screen);screen=nullptr;
     return 0;
 }

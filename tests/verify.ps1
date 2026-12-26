@@ -25,6 +25,8 @@ Invoke-SnapCheck '--border-sample' $out
 Invoke-SnapCheck '--selection-test' $out
 Invoke-SnapCheck '--motion-test' $out
 Invoke-SnapCheck '--features-test' $out
+Invoke-SnapCheck '--shortcut-test' $out
+Invoke-SnapCheck '--editor-test' $out
 Invoke-SnapCheck '--surfaces-test' $out
 Invoke-SnapCheck '--brush-test' $out
 if($Video){

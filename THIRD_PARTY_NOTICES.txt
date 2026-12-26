@@ -34,7 +34,9 @@ Lucide Static 1.96.0, SVG path data and rasterized UI icons.
 https://github.com/lucide-icons/lucide
 See assets/Lucide-LICENSE.txt for the full license and attribution.
 
-fd Sans is a renamed UI subset of Noto Sans SC, static weight 450 and WOFF2.
+fd Sans is a renamed UI subset of Noto Sans SC. Native Windows faces are
+static weights 400 and 600, rebuilt by tools/subset-ui.py with fontTools
+4.69.1. The offline prototype uses the existing WOFF2 subset.
 https://github.com/google/fonts/tree/main/ofl/notosanssc
 Original font SHA-256 A3041811A78C361B1DE50F953C805E0244951C21C5BD412F7232EF0D899AF0DA
 See assets/NotoSansSC-OFL.txt for copyright and SIL Open Font License 1.1.

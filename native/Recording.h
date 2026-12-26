@@ -73,9 +73,9 @@ void startMovie(){
     if(!selected||changed||!frame.dc)return;
     movie.stop=CreateEventW(nullptr,TRUE,FALSE,nullptr);
     if(!movie.stop){say(screen,L"无法启动录制。");return;}
-    stopKey=RegisterHotKey(host,2,MOD_ALT|MOD_NOREPEAT,'R')!=FALSE;
-    pauseKey=RegisterHotKey(host,3,MOD_ALT|MOD_SHIFT|MOD_NOREPEAT,'R')!=FALSE;
-    if(!stopKey||!pauseKey){
+    stopKey=Keys::bind(2,Keys::items[Keys::Stop].value);
+    pauseKey=Keys::bind(3,Keys::items[Keys::Pause].value);
+    if((!stopKey&&Keys::items[Keys::Stop].value)||(!pauseKey&&Keys::items[Keys::Pause].value)){
         int ok=Notice::show(screen,L"部分录制快捷键已被占用",L"仍可单击托盘图标停止录制，右键打开菜单暂停或继续。",L"继续录制");
         if(ok!=IDOK){finishMovie(E_ABORT);return;}
     }

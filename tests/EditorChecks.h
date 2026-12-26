@@ -1,0 +1,239 @@
+#pragma once
+// The same parent window, child EDIT, renderer and input dispatch as a capture.
+// Only the document and its recognition boxes are synthetic.
+int editorChecks(bool interactive=false,bool demo=false){
+    testing=!interactive;glass=selected=hot=true;automaticText=false;snap=false;
+    GetModuleFileNameW(nullptr,root,kMax);wcsrchr(root,L'\\')[1]=0;
+    loadIcons(true);
+    constexpr int w=864,h=584;
+    WNDCLASSW wc{};wc.lpfnWndProc=captureProc;wc.hInstance=instance;wc.lpszClassName=L"fdSnapEditorChecks";
+    if(!RegisterClassW(&wc))return 341;
+    screen=CreateWindowExW(WS_EX_APPWINDOW,wc.lpszClassName,L"fdSnap · 编辑校验",
+        WS_POPUP|WS_CLIPCHILDREN,66,48,w,h,nullptr,nullptr,instance,nullptr);
+    if(!screen||!frame.create(w,h)||!base.create(w,h))return 342;
+    for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+        float t=Liquid::smooth((x*.35f+y-271)/252);
+        frame.pixels[y*w+x]=blend(0xfdfdfc,0xaecbe6,int(t*256));
+    }
+    typeLayer.add({84,62,758,98},L"设计评审    /    研发记录",18,0x435570,true);
+    typeLayer.add({84,116,787,168},L"在这里添加文字，检查底下的内容是否可见。",26,0x202d40);
+    typeLayer.add({84,186,790,222},L"Review  2026    ·    December",22,0x41597b);
+    typeLayer.add({84,270,786,310},L"拖动工具栏穿过这行文字，再修改标注。",24,0x20314b);
+    typeLayer.flush(frame.dc,frame.bounds());GdiFlush();
+    words=(Words*)HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(Words));
+    if(!words)return 343;
+    words->count=1;auto& word=words->items[0];
+    StringCchCopyW(word.text,257,L"在这里添加文字，检查底下的内容是否可见。");
+    word.n=lstrlenW(word.text);word.r={42,82,42+26*word.n,134};
+    region={42,34,822,360};tool=Move;pointerPx={132,136};lens();
+#ifdef FDSNAP_VISUAL_TEST
+    if(interactive){
+        wc.lpfnWndProc=prefProc;wc.lpszClassName=L"fdPrefs";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
+        if(!RegisterClassW(&wc))return 344;
+        StringCchCopyW(folder,kMax,L"图片\\fdSnap");
+        ShowWindow(screen,SW_SHOWNORMAL);SetForegroundWindow(screen);SetFocus(screen);
+        MSG msg{};
+        while((IsWindowVisible(screen)||IsWindowVisible(prefs)||Pins::count)&&GetMessageW(&msg,nullptr,0,0)>0){
+            if(msg.message==WM_KEYDOWN&&msg.wParam==VK_F8&&!editor){
+                ShowWindow(screen,SW_HIDE);showSettings();ShowWindow(screen,SW_SHOWNOACTIVATE);continue;
+            }
+            if(prefs&&msg.hwnd==prefs&&(msg.message==WM_KEYDOWN||msg.message==WM_SYSKEYDOWN)){
+                DispatchMessageW(&msg);continue;
+            }
+            if(msg.hwnd!=editor||Draft::composing||Keys::event(Keys::Typing,msg.wParam)==Keys::None)
+                TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if(prefs)DestroyWindow(prefs);
+        return 0;
+    }
+#endif
+    Surface out,original;
+    if(!out.create(w,h)||!original.take(frame,frame.bounds()))return 345;
+    auto shot=[&](LPCWSTR name){
+        present(out.dc,out.bounds());GdiFlush();SaveTask t{};borrowCrop(t,out,out.bounds());
+        StringCchCopyW(t.path,kMax,name);return writePng(&t);
+    };
+    auto mouse=[](UINT m,int x,int y){SendMessageW(screen,m,0,MAKELPARAM(x,y));};
+    auto click=[&](int x,int y){mouse(WM_LBUTTONDOWN,x,y);mouse(WM_LBUTTONUP,x,y);};
+    auto drag=[&](int x,int y,int u,int v){
+        mouse(WM_LBUTTONDOWN,x,y);
+        mouse(WM_MOUSEMOVE,(x+u)/2,(y+v)/2);
+        mouse(WM_MOUSEMOVE,u,v);mouse(WM_LBUTTONUP,u,v);
+    };
+    auto button=[](int i){return bar.left+toolPx(5)+buttonWidth*i+buttonWidth/2;};
+    auto same=[&](){GdiFlush();return !memcmp(frame.pixels,original.pixels,w*h*4);};
+    // The color editor works on a draft. Only an explicit commit changes the six saved colors.
+    U parsed=0;
+    if(!Ink::parse(L"#3aF",parsed)||parsed!=0x33aaff||!Ink::parse(L"AF21e1",parsed)||
+       parsed!=0xaf21e1||Ink::parse(L"12",parsed)||Ink::parse(L"#FFFFFX",parsed))return 381;
+    for(U col=0;col<=0xffffff;col+=401){
+        Ink::HSV hsv;hsv.set(col);if(hsv.color()!=col)return 382;
+    }
+    if(Ink::darkText(0x4e387b)||!Ink::darkText(0xfefef0))return 383;
+    Ink::show(screen,{550,250});
+    if(!Ink::dialog||!Ink::face.dc||Ink::dim)return 384;
+    auto picker=[](UINT m,int x,int y){SendMessageW(Ink::dialog,m,0,MAKELPARAM(Ink::px(x),Ink::px(y)));};
+    if(demo){
+        HANDLE raw=CreateFileW(L"color.bgra",GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(raw==INVALID_HANDLE_VALUE)return 394;
+        U lastColor=0;
+        for(int i=0;i<150;i++){
+            replayClock=1000+i*1000/60;
+            auto move=[](float t,int from,int to){return from+int(roundf((to-from)*Liquid::smooth(t)));};
+            if(i>=5&&i<=48)picker(i==5?WM_LBUTTONDOWN:i==48?WM_LBUTTONUP:WM_MOUSEMOVE,
+                move((i-5)/43.f,21,193),Ink::hueY);
+            if(i>=63&&i<=127){
+                float p=(i-63)/64.f;
+                int x=p<.62f?move(p/.62f,235,69):move((p-.62f)/.38f,69,226);
+                int y=p<.45f?move(p/.45f,71,207):move((p-.45f)/.55f,207,103);
+                picker(i==63?WM_LBUTTONDOWN:i==127?WM_LBUTTONUP:WM_MOUSEMOVE,x,y);
+            }
+            Ink::contact.tick(replayClock);
+            if(!Ink::render())return 395;
+            if(((i>48&&i<63)||i>127)&&lastColor!=Ink::current())return 396;
+            lastColor=Ink::current();
+            DWORD bytes=Ink::face.w*Ink::face.h*4,n=0;
+            if(!WriteFile(raw,Ink::face.pixels,bytes,&n,nullptr)||n!=bytes)return 397;
+        }
+        CloseHandle(raw);replayClock=0;
+        if(Ink::contact.part||Ink::contact.lift||!same())return 398;
+    }
+    picker(WM_LBUTTONDOWN,160,Ink::hueY);picker(WM_LBUTTONUP,190,Ink::hueY);
+    picker(WM_LBUTTONDOWN,134,92);picker(WM_MOUSEMOVE,218,77);
+    if(!Ink::render()||Ink::current()==Ink::defaults[0])return 385;
+    Ink::roundFrame(false);
+    SaveTask paletteFile{};paletteFile.alpha=true;borrowCrop(paletteFile,Ink::face,Ink::face.bounds());
+    StringCchCopyW(paletteFile.path,kMax,L"fdSnap-color.png");
+    if(!writePng(&paletteFile))return 386;
+    picker(WM_LBUTTONUP,218,77);
+    picker(WM_LBUTTONDOWN,82,24);picker(WM_MOUSEMOVE,138,24);
+    if(Ink::index!=2)return 411;
+    picker(WM_LBUTTONUP,178,24);if(Ink::index!=3)return 412;
+    picker(WM_LBUTTONDOWN,178,24);picker(WM_MOUSEMOVE,242,24);picker(WM_LBUTTONUP,242,48);
+    if(Ink::index!=3)return 413;
+    Ink::select(0);
+    Ink::keyDown('F');Ink::keyDown('3');Ink::dismiss(true);
+    if(!Ink::dialog||!Ink::invalid)return 387;
+    Ink::keyDown('C');
+    if(Ink::invalid||Ink::current()!=0xff33cc)return 388;
+    Ink::dismiss(false);
+    if(Ink::dialog||Ink::current()!=Ink::defaults[0]||!same())return 389;
+    if(!PatBlt(frame.dc,0,0,w,h,BLACKNESS))return 418;
+    GdiFlush();Ink::show(screen,{550,250});
+    if(!Ink::dialog||!Ink::dim||!Ink::render())return 419;
+    Ink::roundFrame(false);
+    SaveTask darkPicker{};darkPicker.alpha=true;borrowCrop(darkPicker,Ink::face,Ink::face.bounds());
+    StringCchCopyW(darkPicker.path,kMax,L"fdSnap-color-dark.png");
+    if(!writePng(&darkPicker))return 420;
+    Ink::dismiss(false);
+    if(!BitBlt(frame.dc,0,0,w,h,original.dc,0,0,SRCCOPY)||!same())return 421;
+    glass=false;Ink::show(screen,{550,250});
+    if(!Ink::dialog||Ink::optical||!Ink::render())return 409;
+    Ink::roundFrame(false);
+    SaveTask flatPicker{};flatPicker.alpha=true;borrowCrop(flatPicker,Ink::face,Ink::face.bounds());
+    StringCchCopyW(flatPicker.path,kMax,L"fdSnap-color-flat.png");
+    if(!writePng(&flatPicker))return 410;
+    Ink::dismiss(false);glass=true;
+    SendMessageW(screen,WM_KEYDOWN,'C',0);
+    if(!Ink::picking||!Ink::dialog)return 390;
+    mouse(WM_MOUSEMOVE,126,142);
+    SendMessageW(screen,WM_KEYDOWN,VK_RIGHT,0);
+    if(Ink::sampleAt.x!=127||!shot(L"fdSnap-eyedropper.png"))return 391;
+    WCHAR pos[48];Ink::coords(pos);if(wcscmp(pos,L"85, 108"))return 392;
+    U pixel=frame.pixels[142*w+127]&0xffffff;
+    SendMessageW(screen,WM_KEYDOWN,VK_RETURN,0);Ink::dismiss(true);
+    if(Ink::dialog||Ink::current()!=pixel||!same())return 393;
+    Ink::wells[0]=Ink::defaults[0];
+    click(button(Mask),bar.top+20);
+    if(!panel.dc||tool!=Mask)return 399;
+    click(pane.left+317,pane.top+98);
+    if(!Ink::dialog||!Ink::covering)return 400;
+    Ink::keyDown('2');Ink::keyDown('5');Ink::keyDown('B');Ink::dismiss(true);
+    if(style!=4||Ink::solid()!=0x2255bb||Ink::current()!=Ink::defaults[0])return 401;
+    drag(153,139,263,139);GdiFlush();
+    for(int y=122;y<=156;y++)for(int x=153;x<=263;x++)if(frame.pixels[y*w+x]!=0x2255bb)return 402;
+    if(!shot(L"fdSnap-mask-color.png")||!Marks::step(false)||!same())return 403;
+    click(pane.left+213,pane.top+25);click(pane.left+317,pane.top+128);
+    if(!Ink::dialog||!Ink::covering||style!=1)return 404;
+    Ink::dismiss(false);if(style!=1)return 405;
+    // Start a fresh editing session after proving the mask undo restored every pixel.
+    Marks::reset();changed=false;style=0;Ink::covers[0]=Ink::maskDefaults[0];
+    click(button(TextTool),bar.top+20);click(186,121);
+    if(!editor||tool!=TextTool||!panel.dc||changed)return 346;
+    HWND initial=editor;
+    HRGN visible=CreateRectRgn(0,0,0,0);int status=GetWindowRgn(editor,visible);DeleteObject(visible);
+    RECT bounds{};if(!GetClientRect(editor,&bounds)||wid(bounds)>1||hgt(bounds)>1)return 369;
+    if(status!=NULLREGION||!draftImage.dc||!shot(L"fdSnap-empty-editor.png"))return 347;
+    for(int y=draftRect.top+3;y<draftRect.bottom;y++)for(int x=draftRect.left+5;x<draftRect.right-2;x++)
+        if((out.pixels[y*w+x]&0xffffff)!=(frame.pixels[y*w+x]&0xffffff))return 348;
+    SetWindowTextW(editor,L"审阅 123");
+    if(!same()||!shot(L"fdSnap-editor.png"))return 349;
+    click(pane.left+317,pane.top+63);
+    if(!Ink::dialog||Ink::covering||editor!=initial||!panel.dc)return 406;
+    Ink::keyDown('7');Ink::keyDown('0');Ink::keyDown('B');
+    if(Ink::current()!=0x7700bb||!same()||!shot(L"fdSnap-editor-color.png"))return 407;
+    Ink::dismiss(false);
+    if(Ink::current()!=Ink::defaults[0]||!panel.dc||editor!=initial||!same())return 408;
+    drag(pane.left+111,pane.top+26,pane.left+143,pane.top+26);
+    click(pane.left+92,pane.top+63);
+    if(editor!=initial||!panel.dc||Draft::size!=40||Draft::ink!=1||!same()||Draft::overflow)return 350;
+    drag(draftRect.left+2,draftRect.top+7,draftRect.right-3,draftRect.top+7);
+    DWORD start=0,end=0;SendMessageW(editor,EM_GETSEL,(WPARAM)&start,(LPARAM)&end);
+    if(start!=0||end!=6)return 351;
+    SendMessageW(editor,EM_REPLACESEL,TRUE,(LPARAM)L"评审通过");
+    if(wcscmp(Draft::text,L"评审通过")||!same())return 352;
+    int edge=Draft::outline.left+2;
+    drag(edge,130,edge+48,241);
+    if(draftRect.left!=234||draftRect.top!=232||!same())return 368;
+    if(!shot(L"fdSnap-editor-style.png"))return 353;
+    auto from=bar;int handle=bar.right-12;
+    drag(handle,bar.top+20,handle-94,249);
+    if(!editor||editor!=initial||!manualBar||!panel.dc||bar.top!=229||!same())return 354;
+    if(!shot(L"fdSnap-editor-drag.png"))return 355;
+    drag(bar.right-12,bar.top+20,handle,from.top+20);
+    if(!EqualRect(&from,&bar)||!panel.dc||editor!=initial||!same())return 356;
+    SendMessageW(editor,WM_KEYDOWN,VK_RETURN,0);
+    if(editor!=initial||!panel.dc)return 370;
+    SendMessageW(editor,EM_REPLACESEL,TRUE,(LPARAM)L"第二行");
+    if(wcscmp(Draft::text,L"评审通过\r\n第二行")||Draft::overflow)return 371;
+    int nearX=draftRect.left+20,nearY=Draft::outline.top-3;
+    drag(nearX,nearY,nearX+36,nearY-21);
+    if(editor!=initial||draftRect.left!=270||draftRect.top!=211||!same())return 422;
+    int outer=Draft::outline.bottom+2;
+    drag(nearX+36,outer,nearX,outer+21);
+    if(editor!=initial||draftRect.left!=234||draftRect.top!=232||!same())return 423;
+    edge=Draft::outline.left+2;
+    drag(edge,draftRect.top+10,edge+366,198);
+    if(draftRect.left!=600||draftRect.top!=188||!panel.dc||!same())return 372;
+    if(!shot(L"fdSnap-multiline.png"))return 373;
+    RECT textArea=draftRect;Surface expected;
+    if(!expected.take(draftImage,draftImage.bounds()))return 357;
+    if(Keys::match(Keys::Typing,Keys::chord(VK_RETURN,MOD_CONTROL))!=Keys::Finish||
+       Keys::match(Keys::Typing,Keys::chord(VK_RETURN,MOD_SHIFT))!=Keys::ExtraLine)return 374;
+    if(!Keys::assign(Keys::Finish,VK_F6))return 375;
+    SendMessageW(editor,WM_KEYDOWN,VK_F6,0);GdiFlush();
+    if(editor||!changed||!panel.dc||same())return 358;
+    for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+        U want=PtInRect(&textArea,{x,y})?expected.pixels[(y-textArea.top)*expected.w+x-textArea.left]:original.pixels[y*w+x];
+        if(frame.pixels[y*w+x]!=want)return 359;
+    }
+    click(button(Undo),bar.top+20);
+    if(!panel.dc||!same()||!Marks::step(true)||same())return 360;
+    click(236,232);
+    if(!editor||!panel.dc)return 361;
+    SetWindowTextW(editor,L"撤回本次输入");
+    SendMessageW(editor,WM_KEYDOWN,VK_ESCAPE,0);
+    if(editor||!panel.dc||!Marks::step(false)||!same())return 362;
+    click(818,352);if(!editor)return 363;
+    SetWindowTextW(editor,L"边缘");
+    if(draftRect.right>region.right||draftRect.bottom>region.bottom)return 364;
+    click(button(PenTool),bar.top+20);
+    if(editor||!panel.dc||tool!=PenTool||same())return 365;
+    drag(button(PenTool),bar.top+20,button(PenTool)-39,145);
+    if(bar.top!=125||!panel.dc||tool!=PenTool)return 366;
+    RECT moved=bar;drag(510,282,702,312);
+    if(!panel.dc||!EqualRect(&moved,&bar))return 367;
+    expected.clear();out.clear();original.clear();closeCapture();DestroyWindow(screen);screen=nullptr;
+    return 0;
+}

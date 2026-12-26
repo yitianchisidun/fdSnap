@@ -9,15 +9,34 @@ float lesser(float a,float b){return a<b?a:b;}
 float greater(float a,float b){return a>b?a:b;}
 float positive(float x){return x>0?x:0;}
 U mix(U a,U b,float t){return blend(a,b,int(unit(t)*256+.5f));}
+// Two short caustics cross the curved shoulder in opposite directions.
+// Travel comes from the gesture, never from a looping clock.
+U glimmer(U c,float u,float v,float edge,float pressure,float travel){
+    if(edge<.025f||pressure<.012f)return c;
+    float side=v<0?-1.f:1.f;
+    float center=.72f*travel+.44f*(pressure-.97f);
+    float t=(u+side*center+.095f*v)*1.92f;
+    if(fabsf(t)>=1)return c;
+    float energy=pressure*edge*(1-smooth(fabsf(t)))*(side<0?1.f:.78f);
+    // Only a neutral highlight may move across an untextured surface.
+    return mix(c,0xffffff,energy*(.50f+.34f*positive(1-fabsf(t+.11f)*5.f)));
+}
+// Opposite samples need a real discontinuity. Equal colors or a broad
+// gradient have no spectral fringe, regardless of curvature or pressure.
+float contrast(U a,U b){
+    int delta=hi(abs(int(a&255)-int(b&255)),hi(abs(int((a>>8)&255)-int((b>>8)&255)),
+                                                abs(int((a>>16)&255)-int((b>>16)&255))));
+    return smooth((delta-14.f)/65.f);
+}
 static U snapshot[100000]; // UI thread scratch, cleared after each pass
-// Defer the moving surface until the source glyphs, symbols and track have
-// been rasterized. Pixels never feed back into the next frame or the export.
+// Render the moving surface over the track and background, before its own
+// labels. Pixels never feed back into the next frame or the export.
 struct Flow {
     float cx=0,cy=0,w=0,h=0,k=1,force=0,vx=0,vy=0;
     void follow(float x,float y,float width,float height,float scale,float pressure,float dx=0,float dy=0){
         if(pressure>0)*this={x,y,width,height,scale,unit(pressure),dx,dy};
     }
-    void apply(HDC dc)const{
+    void apply(HDC dc,bool overInk=false)const{
         if(force<.006f||w<3||h<3)return;
         DIBSECTION dib{};
         if(GetObjectW(GetCurrentObject(dc,OBJ_BITMAP),sizeof(dib),&dib)!=sizeof(dib)||
@@ -38,25 +57,44 @@ struct Flow {
             return blend(blend(src[0],src[1],a),blend(src[stride],src[stride+1],a),b);
         };
         float amplitude=force*k,inv=1.f/r;
-        float xSlope=force*.055f*lesser(1.f,40*k/hx);
+        float xSlope=force*(overInk?.107f:.055f)*lesser(1.f,40*k/hx);
         for(int j=t;j<bottom;j++)for(int i=l;i<right;i++){
             float x=i+.5f-cx,y=j+.5f-cy;
             float ax=positive(fabsf(x)-flatX),ay=positive(fabsf(y)-flatY);
             float q=(ax*ax+ay*ay)*inv*inv;if(q>=1)continue;
             float nx=copysignf(ax*inv,x),ny=copysignf(ay*inv,y);
-            float shell=smooth((q-.12f)*1.55f);
+            float shell=smooth((q-.092f)*1.56f);
             float coverage=1-smooth((q-.53f)*2.128f);
-            float bend=(.4f+3.1f*shell)*amplitude;
+            float bend=overInk?(.16f+4.35f*shell)*amplitude:(.45f+3.45f*shell)*amplitude;
             float sx=i+coverage*(-nx*bend-x*xSlope+vx*amplitude*.9f);
-            float sy=j+coverage*(-ny*bend-y*force*.055f+vy*amplitude*.9f);
+            float sy=j+coverage*(-ny*bend-y*force*(overInk?.098f:.055f)+vy*amplitude*.9f);
             U ray=read(sx,sy);
             if(q>.10f){
-                float scatter=coverage*amplitude*(.23f+shell*.9f);
+                float scatter=overInk?amplitude*(.34f+shell*2.25f)*(.48f+.52f*coverage):
+                    coverage*amplitude*(.35f+shell*1.74f);
                 U a=read(sx+nx*scatter,sy+ny*scatter);
                 U b=read(sx-nx*scatter,sy-ny*scatter);
                 U dispersed=(a&0xff0000)|(ray&0x00ff00)|(b&0x0000ff);
-                ray=mix(ray,blend(a,b,128),(.09f+.27f*shell)*force);
-                ray=mix(ray,dispersed,.27f*shell*force);
+                ray=mix(ray,blend(a,b,128),(overInk?.105f*shell:.09f+.27f*shell)*force);
+                if(q>.24f){
+                    // The tangent test rejects the lens's own rim. Only
+                    // local detail underneath the edge separates colors.
+                    float signal=contrast(a,b);
+                    if(signal>0){
+                        float dx=ny*2.7f*k,dy=-nx*2.7f*k;
+                        float detail=contrast(read(sx+dx,sy+dy),read(sx-dx,sy-dy));
+                        float fringe=signal*(.38f+.62f*detail);
+                        // A wider secondary footprint lets a scattering highlight
+                        // dissolve back into the source instead of outlining the lens.
+                        U ca=read(sx+nx*scatter*1.52f,sy+ny*scatter*1.52f);
+                        U cb=read(sx-nx*scatter*1.52f,sy-ny*scatter*1.52f);
+                        U halo=(ca&0xff0000)|(ray&0x00ff00)|(cb&255);
+                        U spectral=blend(dispersed,halo,68);
+                        ray=mix(ray,spectral,(overInk?1.19f:.78f)*smooth((q-.24f)*2.25f)*force*fringe);
+                    }
+                }
+                if(q>.5f)ray=glimmer(ray,x/hx,y/hy,smooth((q-.5f)*2.6f)*(.56f+.44f*coverage),
+                                    force*.81f,vx+.63f*vy);
             }
             pixels[j*pitch+i]=ray;
         }
@@ -90,7 +128,7 @@ bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float s
     };
     // The center is nearly planar. A short curved meniscus samples further
     // inside the track, with a sharper back reflection at grazing angles.
-    float reach=(thumb?3.2f:4.4f)*scale;
+    float reach=(thumb?3.6f:4.95f)*scale;
     float invX=1.f/hx,invY=1.f/hy;
     float press=hold*(.85f+.15f*hold);
     float fall=1.f/(scale*scale*(thumb?6.f+10*hold:9.f));
@@ -115,8 +153,8 @@ bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float s
         else{float inv=1.f/norm;nx=u*inv;ny=v*inv;}
         if(x<0)nx=-nx;if(y<0)ny=-ny;
         float edge=1-smooth(-d/reach),rim=1-smooth((-d-.06f*scale)/(1.18f*scale));
-        float convex=(thumb?.045f:.014f)+press*.045f;
-        float bend=edge*scale*((thumb?2.8f:4.3f)+press*2.2f);
+        float convex=(thumb?.05f:.016f)+press*.05f;
+        float bend=edge*scale*((thumb?3.1f:4.7f)+press*2.4f);
         float sx=cx+x*(1-convex)-nx*bend+lean*press*scale*.8f;
         float sy=cy+y*(1-convex)-ny*bend;
         if(thumb&&press>0){
@@ -136,8 +174,13 @@ bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float s
             color=mix(color,blend(horizontal,vertical,128),.59f);
         }
         if(edge>.04f){
-            U scatter=sample(sx+nx*scale*1.15f,sy+ny*scale*1.15f);
-            color=mix(color,scatter,.21f*edge);
+            U scatter=sample(sx+nx*scale*1.92f,sy+ny*scale*1.92f);
+            if(press>.012f){
+                U other=sample(sx-nx*scale*1.92f,sy-ny*scale*1.92f);
+                U split=(scatter&0xff0000)|(color&0xff00)|(other&255);
+                color=mix(color,split,.78f*edge*press*contrast(scatter,other));
+            }
+            color=mix(color,scatter,.31f*edge);
         }
         float top=positive(-ny*.81f-nx*.58f),reverse=positive(.89f*ny+.46f*nx);
         float light=top*top+.84f*reverse*reverse;
@@ -146,22 +189,20 @@ bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float s
             float shelf=smooth((fabsf(y)*invY-.43f)*4.8f);
             color=mix(color,0xffffff,.985f-.818f*press);
             color=mix(color,0xffffff,(.33f*shelf+.075f*unit(y*invY))*press);
-            float slant=unit(.54f+.45f*nx-.26f*ny);
-            color=mix(color,slant>.53f?0xffeaca:0xb3efff,press*edge*edge*(.24f+.23f*light));
             if(rim>.01f)color=mix(color,sample(cx+x*.66f,cy+y*.53f),rim*press*unit(-ny+.12f)*.56f);
         }else if(kind==Primary){
             color=mix(color,0x15181f,.91f-.1f*press);
         }else if(kind==Dark){
-            color=mix(color,0xffffff,.15f+.065f*hold);
+            color=mix(color,0xffffff,.15f-.134f*hold);
         }else{
-            float tint=kind==Selection?.59f:kind==Segment?.82f:.12f;
+            float tint=kind==Selection?.54f:kind==Segment?.78f:.11f;
             color=mix(color,0xffffff,tint*(1-(kind==Segment?.36f:.59f)*press));
         }
         if(!thumb&&press>.01f){
             // Moving contact light. The body stays neutral once the user lets go.
             float tx=x*invX-lean*(1-press*.38f),ty=y*invY;
             float wave=unit(1-(tx*tx+ty*ty*.25f)/(.14f+press*1.2f));
-            color=mix(color,0xffffff,wave*wave*press*(kind==Primary?.14f:.21f));
+            color=mix(color,0xffffff,wave*wave*press*(kind==Primary?.14f:kind==Dark?.052f:.17f));
         }
         if(edge>0){
         float material=thumb?.28f+.72f*press:.11f+.89f*press;
@@ -170,7 +211,9 @@ bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float s
         color=mix(color,0x172335,rim*(.012f+.15f*press)*(1-light));
         color=mix(color,0xffffff,reflection*(kind==Primary?.34f:1.f));
         }
-        color=mix(color,0xffffff,glint*glint*(.011f+.12f*press)*unit(.35f-.65f*y*invY));
+        color=mix(color,0xffffff,glint*glint*(.011f+(kind==Dark?.04f:.12f)*press)*unit(.35f-.65f*y*invY));
+        if(edge>.04f&&press>.01f)
+            color=glimmer(color,x*invX,y*invY,edge*(1-.34f*rim),press,lean+.28f*offset);
         pixel=d<=-.5f?color:mix(base,color,.5f-d);
     }
     SecureZeroMemory(snapshot,w*h*4);
