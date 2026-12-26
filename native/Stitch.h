@@ -98,12 +98,19 @@ Surface before,after,turned,backup;
 RECT source{},targetBounds{};
 HWND control=nullptr,targetWindow=nullptr,receiver=nullptr;
 bool horizontal=false,reverse=false,automatic=false,paused=false,blocked=false,dialog=false;
-int still=0,bad=0;
+int still=0,bad=0,hoverIndex=-1,pressedIndex=-1;
+float contact=-1;
+int indexAt(POINT p){
+    return p.y>=5&&p.y<53&&p.x>=146&&p.x<602?(p.x-146)/57:-1;
+}
+bool disabled(int i){
+    return (!i&&(buffer.n||paused))||((i==1||i==2)&&blocked)||(i==3&&!backup.dc)||(i>=4&&i<=6&&!buffer.n);
+}
 constexpr int panelWidth=606,panelHeight=58;
 void stop(){
     if(control){auto w=control;control=nullptr;KillTimer(w,1);DestroyWindow(w);}
     before.clear();after.clear();turned.clear();backup.clear();buffer.clear();
-    targetWindow=receiver=nullptr;paused=automatic=horizontal=reverse=blocked=dialog=false;still=bad=0;
+    targetWindow=receiver=nullptr;paused=automatic=horizontal=reverse=blocked=dialog=false;still=bad=0;pressedIndex=hoverIndex=-1;contact=-1;
 }
 const U* rowsOf(const Surface& s){
     if(!horizontal&&!reverse)return s.pixels;
@@ -205,35 +212,59 @@ void act(int id){
     }
     if(control)InvalidateRect(control,nullptr,FALSE);
 }
-void paint(HDC dc){
-    RECT b{0,0,panelWidth,panelHeight};FillRect(dc,&b,(HBRUSH)GetStockObject(WHITE_BRUSH));
-    auto prev=SelectObject(dc,font);SetBkMode(dc,TRANSPARENT);
+void paint(HDC out){
+    Surface body;
+    if(!body.create(panelWidth,panelHeight))return;
+    HDC dc=body.dc;bool clear=glass&&Popup::allowed();
+    Popup::background(body,0,panelHeight,clear);
+    insetTrack(dc,146,8,224,42,false,26);
+    insetTrack(dc,376,8,166,42,false,29);
+    bool pressed=pressedIndex>=0;
+    Liquid::Flow flow;
+    if(pressed||hoverIndex>=0){
+        float x=pressed?contact:173.f+57*hoverIndex;
+        if(clear){
+            Liquid::lens(dc,x,29,pressed?64:54,pressed?46:36,18,1,Liquid::Segment,pressed?1:0);
+            if(pressed)flow.follow(x,29,64,46,1,1);
+        }else insetTrack(dc,int(x-26),10,52,38,false,46);
+    }
     WCHAR size[56];StringCchPrintfW(size,56,L"%d × %d",horizontal?buffer.h:buffer.w,horizontal?buffer.w:buffer.h);
     RECT top{12,5,146,30},bottom{12,29,146,52};
-    SetTextColor(dc,RGB(30,32,38));DrawTextW(dc,size,-1,&top,DT_SINGLELINE|DT_VCENTER);
-    SetTextColor(dc,RGB(83,88,99));
+    typeLayer.add(top,size,14,0x1c2532,true);
     LPCWSTR hint=blocked?L"已停止采集":bad>=3?L"请回滚至重叠区":paused?L"已暂停":automatic?L"自动滚动中":buffer.n?L"已拼接，继续滚动":horizontal?(reverse?L"请向左滚动":L"请向右滚动"):(reverse?L"请向上滚动":L"请向下滚动");
-    DrawTextW(dc,hint,-1,&bottom,DT_SINGLELINE|DT_VCENTER);
+    typeLayer.add(bottom,hint,13,0x4a5566);
     const WCHAR* items[]={horizontal?(reverse?L"向左":L"向右"):(reverse?L"向上":L"向下"),
         automatic?L"停止":L"自动",paused?L"继续":L"暂停",L"撤回",L"复制",L"保存",L"贴图",L"取消"};
     for(int i=0;i<8;i++){
         RECT r{146+57*i,8,200+57*i,50};
-        bool off=(!i&&(buffer.n||paused))||((i==1||i==2)&&blocked)||(i==3&&!backup.dc)||(i>=4&&i<=6&&!buffer.n);
-        SetTextColor(dc,off?RGB(160,162,170):RGB(26,29,37));
-        DrawTextW(dc,items[i],-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+        bool off=disabled(i);
+        typeLayer.add(r,items[i],14,off?0x798292:0x1d232b,false,DT_CENTER);
     }
-    SelectObject(dc,prev);
+    typeLayer.flush(dc,body.bounds());flow.apply(dc);
+    BitBlt(out,0,0,panelWidth,panelHeight,dc,0,0,SRCCOPY);body.clear();
 }
 LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
     if(m==WM_PAINT){PAINTSTRUCT ps;auto dc=BeginPaint(w,&ps);paint(dc);EndPaint(w,&ps);return 0;}
     if(m==WM_TIMER&&control==w){poll();return 0;}
     if(m==WM_DISPLAYCHANGE){blocked=true;pause(true);InvalidateRect(w,nullptr,FALSE);return 0;}
     if(m==WM_CLOSE){act(5);return 0;}
-    if(m==WM_LBUTTONUP&&GET_X_LPARAM(l)>=146){
-        const int actions[]={0,1,6,7,2,3,4,5};
-        int index=(GET_X_LPARAM(l)-146)/57;
-        if(index<8)act(actions[index]);
-        return 0;
+    if(m==WM_CAPTURECHANGED||m==WM_MOUSELEAVE){
+        if(m==WM_CAPTURECHANGED)pressedIndex=-1;
+        hoverIndex=-1;InvalidateRect(w,nullptr,FALSE);return 0;
+    }
+    if(m==WM_MOUSEMOVE||m==WM_LBUTTONDOWN||m==WM_LBUTTONUP){
+        POINT pt{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+        int i=indexAt(pt);if(i>=0&&disabled(i))i=-1;
+        if(m==WM_LBUTTONDOWN&&i>=0){pressedIndex=i;SetCapture(w);}
+        if(pressedIndex>=0)contact=float(limit(pt.x,173,572));
+        if(m==WM_LBUTTONUP&&pressedIndex>=0){
+            const int actions[]={0,1,6,7,2,3,4,5};
+            bool accept=i==pressedIndex;pressedIndex=-1;ReleaseCapture();
+            InvalidateRect(w,nullptr,FALSE);if(accept)act(actions[i]);return 0;
+        }
+        if(m==WM_MOUSEMOVE&&hoverIndex<0){TRACKMOUSEEVENT e{sizeof e,TME_LEAVE,w,0};TrackMouseEvent(&e);}
+        if(hoverIndex!=i||pressedIndex>=0){hoverIndex=i;InvalidateRect(w,nullptr,FALSE);}
+        SetCursor(LoadCursorW(nullptr,i<0?IDC_ARROW:IDC_HAND));return 0;
     }
     if(m==WM_KEYDOWN&&!(l&(1LL<<30))){
         int cmd=k==VK_SPACE?6:k=='Z'&&GetKeyState(VK_CONTROL)<0?7:k=='A'?1:k==VK_ESCAPE?5:k==VK_RETURN||k=='C'?2:k=='S'?3:k=='T'?4:k==VK_TAB?0:-1;

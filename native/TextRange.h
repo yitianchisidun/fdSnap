@@ -1,0 +1,152 @@
+#pragma once
+// Locations consist of an OCR token and the UTF-16 start of the selected
+// grapheme. No extra recognizer requests are made when moving the cursor.
+namespace TextRange {
+constexpr int stride=256;
+int index(int location){return location/stride;}
+int offset(int location){return location%stride;}
+unsigned scalar(const Word& w,int& i){
+    unsigned c=w.text[i++];
+    if(c>=0xd800&&c<=0xdbff&&i<w.n&&w.text[i]>=0xdc00&&w.text[i]<=0xdfff)
+        c=0x10000+((c-0xd800)<<10)+(w.text[i++]-0xdc00);
+    return c;
+}
+bool combining(unsigned c){
+    if((c>=0x300&&c<=0x36f)||(c>=0xfe00&&c<=0xfe0f)||(c>=0x1f3fb&&c<=0x1f3ff)||
+       (c>=0xe0100&&c<=0xe01ef)||(c>=0xe0020&&c<=0xe007f))return true;
+    if(c<0x300||c>0xffff||(c>=0x4e00&&c<=0x9fff))return false;
+    WCHAR v=WCHAR(c);WORD kind=0;
+    return GetStringTypeW(CT_CTYPE3,&v,1,&kind)&&(kind&(C3_NONSPACING|C3_VOWELMARK|C3_DIACRITIC));
+}
+int next(const Word& w,int i){
+    if(i>=w.n)return w.n;
+    unsigned c=scalar(w,i);bool flag=c>=0x1f1e6&&c<=0x1f1ff;
+    while(i<w.n){
+        int j=i;unsigned b=scalar(w,j);
+        if(b==0x200d&&j<w.n){scalar(w,j);i=j;continue;}
+        if(combining(b)){i=j;continue;}
+        if(flag&&b>=0x1f1e6&&b<=0x1f1ff)i=j;
+        break;
+    }
+    return i;
+}
+int prev(const Word& w,int i){
+    int n=0;
+    for(int k=0;k<i;k=next(w,k))n=k;
+    return n;
+}
+int tail(const Words& text){
+    if(!text.count)return -1;
+    auto& w=text.items[text.count-1];return (text.count-1)*stride+prev(w,w.n);
+}
+int step(const Words& text,int at,int delta){
+    int id=index(at),i=offset(at);
+    auto& w=text.items[id];
+    if(delta>0){
+        int j=next(w,i);
+        if(j<w.n)return id*stride+j;
+        return id+1<text.count?(id+1)*stride:at;
+    }
+    if(i)return id*stride+prev(w,i);
+    if(!id)return at;
+    return (id-1)*stride+prev(text.items[id-1],text.items[id-1].n);
+}
+bool wide(unsigned c){
+    return (c>=0x2e80&&c<=0xa4cf)||(c>=0xac00&&c<=0xd7af)||(c>=0xff01&&c<=0xff60)||c>0xffff;
+}
+// Cache two endpoint layouts per image. Interior words need only their boxes.
+GlyphMap& layout(Words& text,int id){
+    for(auto& a:text.maps)if(a.token==id+1)return a;
+    auto& m=text.maps[text.turn++%2];m={};m.token=id+1;
+    auto& w=text.items[id];
+    int widths[256]{};SIZE extent{};
+    bool measured=false;
+    if(w.n>1){
+        HDC context=CreateCompatibleDC(nullptr);
+        if(context){
+            HFONT face=CreateFontW(-40,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,0,0,L"Segoe UI");
+            auto prior=face?SelectObject(context,face):nullptr;
+            measured=GetTextExtentExPointW(context,w.text,w.n,INT_MAX,nullptr,widths,&extent)!=0;
+            if(prior)SelectObject(context,prior);
+            if(face)DeleteObject(face);
+            DeleteDC(context);
+        }
+    }
+    int total=0;
+    for(int i=0;i<w.n;){
+        int j=next(w,i),cursor=i;
+        unsigned c=scalar(w,cursor);
+        if(!i)m.rtl=(c>=0x590&&c<=0x8ff)||(c>=0xfb1d&&c<=0xfefc);
+        int advance=measured?widths[j-1]-(i?widths[i-1]:0):22;
+        if(wide(c))advance=40;
+        m.starts[m.count]=i;
+        m.cuts[m.count++]=total;
+        total+=limit(advance,7,72);i=j;
+    }
+    m.starts[m.count]=w.n;m.cuts[m.count]=total;
+    for(int k=0;k<=m.count;k++)m.cuts[k]=MulDiv(m.cuts[k],wid(w.r),hi(1,total));
+    return m;
+}
+int locate(Words* text,POINT p,bool nearest){
+    if(!text||text->formula||!text->count)return -1;
+    int id=-1;double best=1e30;
+    for(int i=0;i<text->count;i++){
+        auto a=text->items[i].r;
+        if(PtInRect(&a,p)){id=i;break;}
+        int dx=p.x-limit(p.x,a.left,a.right-1),dy=p.y-limit(p.y,a.top,a.bottom-1);
+        if(!nearest&&(abs(dx)>2||abs(dy)>2))continue;
+        // Prefer continuing along the current line to jumping to a longer adjacent one.
+        double d=nearest?double(abs(dy))*8192+abs(dx):double(dx)*dx+double(dy)*dy*16;
+        if(d<best){best=d;id=i;}
+    }
+    if(id<0)return -1;
+    auto& w=text->items[id];if(w.n==1)return id*stride;
+    auto& m=layout(*text,id);
+    int x=m.rtl?w.r.right-1-p.x:p.x-w.r.left;
+    int at=0;while(at+1<m.count&&m.cuts[at+1]<=x)at++;
+    return id*stride+m.starts[at];
+}
+RECT bounds(Words& text,int id,int from,int to){
+    int a=lo(from,to),b=hi(from,to);
+    RECT r=text.items[id].r;
+    if((id!=index(a)&&id!=index(b))||text.items[id].n<2)return r;
+    auto& m=layout(text,id);int left=0,right=m.count;
+    if(id==index(a))while(left+1<right&&m.starts[left+1]<=offset(a))left++;
+    if(id==index(b))while(right>left+1&&m.starts[right-1]>offset(b))right--;
+    int x=m.rtl?r.right-m.cuts[right]:r.left+m.cuts[left];
+    int y=m.rtl?r.right-m.cuts[left]:r.left+m.cuts[right];
+    r.left=lo(x,r.right-1);r.right=hi(r.left+1,y);return r;
+}
+bool separator(const Word& a,const Word& b){
+    WCHAR prev=a.text[a.n-1],cur=b.text[0];
+    if(prev<=32||cur<=32||wcschr(L".,;:!?%)]}，。！？、：；）】》",cur)||wcschr(L"([{（【《",prev))return false;
+    int gap=hi(b.r.left-a.r.right,a.r.left-b.r.right);
+    if(wide(prev)||wide(cur))return gap>hi(3,lo(hgt(a.r),hgt(b.r))/3);
+    if(wcschr(L"-/'@_.",prev)||wcschr(L"-/'@_",cur))return gap>hi(2,hgt(a.r)/5);
+    return true;
+}
+// Measure and copy use the same ranges. A newline or space belongs only
+// between two included words, never at either end of a partial selection.
+int extract(const Words* text,int start,int end,WCHAR* dst=nullptr){
+    if(!text||start<0||end<0)return 0;
+    int a=lo(start,end),b=hi(start,end),count=0;
+    if(index(b)>=text->count)return 0;
+    for(int id=index(a);id<=index(b);id++){
+        const auto& w=text->items[id];
+        if(id>index(a)){
+            auto& previous=text->items[id-1];
+            if(previous.line!=w.line){
+                if(dst){dst[count]=L'\r';dst[count+1]=L'\n';}count+=2;
+            }else if(!text->formula&&separator(previous,w)){
+                if(dst)dst[count]=L' ';count++;
+            }
+        }
+        int first=id==index(a)?offset(a):0,last=id==index(b)?next(w,offset(b)):w.n;
+        if(first>=last)return 0;
+        if(dst)CopyMemory(dst+count,w.text+first,(last-first)*sizeof(WCHAR));
+        count+=last-first;
+    }
+    if(dst)dst[count]=0;
+    return count;
+}
+}

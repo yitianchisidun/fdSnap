@@ -76,7 +76,7 @@ void startMovie(){
     stopKey=RegisterHotKey(host,2,MOD_ALT|MOD_NOREPEAT,'R')!=FALSE;
     pauseKey=RegisterHotKey(host,3,MOD_ALT|MOD_SHIFT|MOD_NOREPEAT,'R')!=FALSE;
     if(!stopKey||!pauseKey){
-        int ok=MessageBoxW(screen,L"部分录制快捷键已被占用。可以单击托盘图标停止，右键暂停。继续吗？",L"fdSnap",MB_OKCANCEL);
+        int ok=Notice::show(screen,L"部分录制快捷键已被占用",L"仍可单击托盘图标停止录制，右键打开菜单暂停或继续。",L"继续录制");
         if(ok!=IDOK){finishMovie(E_ABORT);return;}
     }
     if(!stopKey&&!Shell_NotifyIconW(NIM_MODIFY,&tray)){finishMovie(E_ABORT);say(screen,L"没有可用的停止入口。");return;}

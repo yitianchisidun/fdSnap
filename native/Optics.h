@@ -38,7 +38,10 @@ struct Optics {
         return true;
     }
 } barOptics,menuOptics;
-bool transparent=false;
+bool transparent=false,barMoving=false;
+float panVelocity=0;
+POINT grabAt{};
+RECT barBefore{};
 int luminance(U c){return (((c>>16)&255)*54+((c>>8)&255)*183+(c&255)*19)>>8;}
 void material(Surface& dest,RECT box,bool& dark,bool menu){
     int w=wid(box),h=hgt(box),sw=w+fringe*2,sh=h+fringe*2;
@@ -49,9 +52,9 @@ void material(Surface& dest,RECT box,bool& dark,bool menu){
     transparent=glass&&!GetSystemMetrics(SM_REMOTESESSION)&&
         !(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof hc,&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON));
     const int cols=(w+3)/4+7,rows=(h+3)/4+7;
-    constexpr int maxCols=(42*Count+13)/4+7;
-    if(cols>maxCols||rows>58){dest.clear();return;}
-    U raw[58][maxCols],grid[58][maxCols];int brightness=0,detail=0;
+    constexpr int maxCols=(42*Count+39)/4+7;
+    if(cols>maxCols||rows>64){dest.clear();return;}
+    U raw[64][maxCols],grid[64][maxCols];int brightness=0,detail=0;
     if(transparent){
         GdiFlush();
         for(int j=0;j<rows;j++)for(int i=0;i<cols;i++){
@@ -60,18 +63,37 @@ void material(Surface& dest,RECT box,bool& dark,bool menu){
             int l=luminance(c);brightness+=l;
             if(i)detail+=abs(l-luminance(raw[j][i-1]));
         }
-        int jump=menu?2:1;
+        // A separable, symmetric five-tap kernel suppresses ghost glyphs
+        // without turning the whole menu into an opaque white block.
+        auto blur=[](U a,U b,U c,U d,U e){
+            U inner=blend(b,d,128),outer=blend(a,e,128);
+            return blend(inner,blend(c,outer,64),128);
+        };
+        U line[maxCols];
+        for(int j=0;j<rows;j++){
+            for(int i=0;i<cols;i++){
+                auto p=raw[j];
+                line[i]=blur(p[hi(i-2,0)],p[hi(i-1,0)],p[i],p[lo(i+1,cols-1)],p[lo(i+2,cols-1)]);
+            }
+            CopyMemory(raw[j],line,cols*4);
+        }
         for(int j=0;j<rows;j++)for(int i=0;i<cols;i++){
-            int l=hi(i-jump,0),r=lo(i+jump,cols-1),t=hi(j-jump,0),b=lo(j+jump,rows-1);
-            U corners=blend(blend(raw[t][l],raw[t][r],128),blend(raw[b][l],raw[b][r],128),128);
-            U sides=blend(blend(raw[j][l],raw[j][r],128),blend(raw[t][i],raw[b][i],128),128);
-            grid[j][i]=blend(blend(corners,sides,162),raw[j][i],menu?33:56);
+            grid[j][i]=blur(raw[hi(j-2,0)][i],raw[hi(j-1,0)][i],raw[j][i],
+                            raw[lo(j+1,rows-1)][i],raw[lo(j+2,rows-1)][i]);
         }
     }
     int mean=brightness/(rows*cols),contrast=limit(detail/(rows*cols),0,42);
-    dark=transparent&&mean<118;
+    dark=transparent&&mean<(barMoving?(dark?127:109):118);
     int shadow=(menu?15:11)+contrast/2;
-    int tint=(menu?65:41)+contrast;
+    int tint=(menu?56:34)+contrast;
+    auto tap=[&](int x,int y){return frame.pixels[limit(y,0,frame.h-1)*frame.w+limit(x,0,frame.w-1)];};
+    // Keep a full-resolution ray alongside the low-frequency scatter grid.
+    // Sampling only the downscaled grid erased fine type and lines entirely.
+    auto rayAt=[&](int ux,int uy){
+        int x=box.left+(ux>>6)-12,y=box.top+(uy>>6)-12;
+        int a=(ux&63)*4,b=(uy&63)*4;
+        return blend(blend(tap(x,y),tap(x+1,y),a),blend(tap(x,y+1),tap(x+1,y+1),a),b);
+    };
     for(int i=0;i<sw*sh;i++){
         const Ray& ray=optics.map[i];
         int a=ray.alpha;
@@ -80,9 +102,22 @@ void material(Surface& dest,RECT box,bool& dark,bool menu){
         if(transparent){
             int u=lo(cols-2,ray.x>>8),v=lo(rows-2,ray.y>>8),r=ray.x&255,q=ray.y&255;
             U local=blend(blend(grid[v][u],grid[v][u+1],r),blend(grid[v+1][u],grid[v+1][u+1],r),q);
+            int weight=barMoving?(menu?80:128):(menu?hi(3,18-contrast):hi(9,31-contrast));
+            int drift=barMoving?int(112*panVelocity):0;
+            U focus=rayAt(ray.x+drift,ray.y);
+            if(barMoving&&ray.spec>9){
+                int d=limit(ray.spec,12,50);
+                U warm=rayAt(ray.x+drift+d,ray.y+d/2),cool=rayAt(ray.x+drift-d,ray.y-d/2);
+                focus=blend(focus,(warm&0xff0000)|(focus&0xff00)|(cool&255),74);
+            }
+            local=blend(local,focus,weight);
             int l=luminance(local);
             int mix=hi(tint,dark?limit(266-23500/hi(1,l),0,182):limit(262-20200/hi(1,255-l),0,188));
-            c=blend(local,dark?0x101725:0xffffff,mix);
+            if(barMoving)mix=lo(mix,menu?140:107);
+            c=blend(local,dark?0x101725:0xf5f8fc,mix);
+            // Give featureless white pages a neutral, low-contrast silver body.
+            if(!dark&&l>204)c=blend(c,0xc1ccdc,(l-204)*(menu?2:1));
+            if(dark&&l<46)c=blend(c,0x475366,(46-l)*2);
             c=blend(c,0xffffff,dark?ray.spec*2/3:ray.spec);
         }
         dest.pixels[i]=c|(U(a)<<24);
@@ -96,7 +131,11 @@ int held=-1,sliding=0,hotChoice=0;
 float opening=1,pressAmount=0;
 int bounce=-1;
 ULONGLONG openedAt=0,releasedAt=0;
+ULONGLONG replayClock=0,heldSince=0;
+float heldPressure=0,releasePressure=0;
+ULONGLONG opticsNow(){return testing&&replayClock?replayClock:GetTickCount64();}
 bool motion(){
+    if(testing&&replayClock)return true;
     BOOL enabled=TRUE;
     return !testing&&!GetSystemMetrics(SM_REMOTESESSION)&&
         (!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&enabled,0)||enabled);
@@ -105,12 +144,13 @@ void redrawPart(RECT area){
     if(!screen)return;InflateRect(&area,fringe+2,fringe+2);InvalidateRect(screen,&area,FALSE);
 }
 void animate(){
-    if(screen&&motion())SetTimer(screen,7,15,nullptr);
+    if(screen&&!testing&&motion())SetTimer(screen,7,15,nullptr);
 }
 struct PanelMotion {
     int thumb=0,choice=0;
     bool down=false;
     float force=0,releaseForce=0,velocity=0,toolFrom=0;
+    int contactY=0;
     ULONGLONG start=0,moveTime=0;
     float position(ULONGLONG now)const{
         if(!moveTime)return float(tool);
@@ -120,28 +160,32 @@ struct PanelMotion {
     void begin(int id){
         thumb=id>=61&&id<=65?id:0;choice=thumb?0:id;
         velocity=0;down=true;force=motion()?0:1;
-        start=GetTickCount64();animate();
+        start=opticsNow();animate();
     }
     void finish(){
-        releaseForce=force;down=false;start=GetTickCount64();
+        releaseForce=force;down=false;start=opticsNow();
         if(!motion()){force=0;thumb=choice=0;}
         else animate();
     }
 } panelMotion;
 void animateStep(){
-    ULONGLONG now=GetTickCount64();
+    ULONGLONG now=opticsNow();
     if(opening<1&&panel.dc){
         float t=lo(172,(int)(now-openedAt))/172.f;
         opening=1-(1-t)*(1-t)*(1-t);
         redrawPart(pane);
     }else opening=1;
+    bool active=false;
+    if(held>=0&&heldPressure<1){
+        float u=1-Liquid::unit((now-heldSince)/93.f);
+        heldPressure=1-u*u*u;active=heldPressure<1;redrawPart(bar);
+    }
     if(bounce>=0){
         float t=lo(155,(int)(now-releasedAt))/155.f;
-        pressAmount=cosf(t*5)*(1-t)*(1-t);
+        pressAmount=(1-Liquid::smooth(t))*(releasePressure+(1-releasePressure)*Liquid::smooth(t*4));
         if(t>=1)bounce=-1;
         redrawPart(bar);
     }
-    bool active=false;
     if(panelMotion.moveTime){
         if(now-panelMotion.moveTime>=210)panelMotion.moveTime=0;
         else active=true;

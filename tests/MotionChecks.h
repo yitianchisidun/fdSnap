@@ -1,7 +1,7 @@
 #pragma once
 // Exercise native input handling with a deterministic clock. This path never
 // registers hotkeys, writes preferences, reads a user's picture or touches login.
-int motionChecks(bool movie){
+int motionChecks(bool movie,bool sliders=false){
     using namespace Pref;
     testing=simulated=hot=glass=true;dpi=120;
     GetModuleFileNameW(nullptr,root,kMax);wcsrchr(root,L'\\')[1]=0;
@@ -21,6 +21,26 @@ int motionChecks(bool movie){
         StringCchCopyW(result.path,kMax,name);return writePng(&result);
     };
     auto light=[&](int x,int y){return luminance(canvas.pixels[px(y)*canvas.w+px(x)]);};
+    if(sliders){
+        page=2;drawPrefs(canvas.dc);
+        for(int i=0;i<4;i++){
+            int y=153+i*68,id=60+i;
+            int initial=brushValue(id);
+            if(hit({px(480),px(y)})!=id)return 115;
+            down(409,y);move(545,y);sampleClock+=100;
+            drawPrefs(canvas.dc);GdiFlush();
+            if(brushValue(id)!=initial||gesture.id!=id||gesture.force(sampleClock)<.8f)return 116;
+            SendMessageW(prefs,WM_KEYDOWN,VK_ESCAPE,0);up(545,y);
+            if(brushValue(id)!=initial)return 117;
+            down(420,y);move(560,y);up(560,y);
+            if(brushValue(id)!=brushLimit(id,true))return 118;
+            down(527,y);move(400,y);up(400,y);
+            if(brushValue(id)!=brushLimit(id,false))return 119;
+            brushValue(id)=initial;endMotion();
+        }
+        resources(false);DestroyWindow(prefs);prefs=nullptr;
+        UnregisterClassW(spec.lpszClassName,instance);return 0;
+    }
     HANDLE stream=INVALID_HANDLE_VALUE;
     if(movie){
         stream=CreateFileW(L"motion.bgra",GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);

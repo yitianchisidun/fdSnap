@@ -25,6 +25,8 @@ Invoke-SnapCheck '--border-sample' $out
 Invoke-SnapCheck '--selection-test' $out
 Invoke-SnapCheck '--motion-test' $out
 Invoke-SnapCheck '--features-test' $out
+Invoke-SnapCheck '--surfaces-test' $out
+Invoke-SnapCheck '--brush-test' $out
 if($Video){
     $probe=(Get-Command ffprobe.exe -ErrorAction Stop).Source
     $decode=(Get-Command ffmpeg.exe -ErrorAction Stop).Source

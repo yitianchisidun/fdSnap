@@ -3,6 +3,19 @@
 constexpr UINT_PTR motionTimer=81;
 int segStart(int id){return id>=40&&id<=43?40:id>=44&&id<=46?44:-1;}
 bool toggleId(int id){return id>=20&&id<=26&&id!=22;}
+bool brushTrack(int id){return id>=60&&id<64;}
+int brushLimit(int id,bool upper){
+    const int mins[]={1,12,6,4},maxs[]={16,96,160,48};
+    return upper?maxs[id-60]:mins[id-60];
+}
+int& brushValue(int id){
+    return id==60?thickness:id==61?txtSize:id==62?diam:grain;
+}
+int brushReading(int id,float v){
+    int a=brushLimit(id,false),b=brushLimit(id,true);
+    int step=id==62?2:1;
+    return a+int(roundf(Liquid::unit(v)*(b-a)/step))*step;
+}
 bool tabId(int id){return id>=10&&id<=16;}
 float relax(float t){
     t=Liquid::unit(t);
@@ -88,6 +101,7 @@ float navPosition(ULONGLONG now){
     return tabId(gesture.id)&&gesture.down&&gesture.dragged?gesture.at:slide.position(now);
 }
 float current(int id){
+    if(brushTrack(id))return float(brushValue(id)-brushLimit(id,false))/(brushLimit(id,true)-brushLimit(id,false));
     if(toggleId(id))return switchState(id)?1.f:0.f;
     if(segStart(id)==40)return float(rate);
     if(segStart(id)==44)return float(quality);
@@ -105,6 +119,7 @@ void startGesture(int id,POINT p){
     gesture.anchor=(tabId(id)?p.y:p.x)*96.f/dpi;
     gesture.initial=gesture.at=start;
     if(segStart(id)>=0)gesture.at=id-segStart(id);
+    if(brushTrack(id))gesture.at=Liquid::unit((gesture.contact-408)/143);
     schedule();
 }
 void track(POINT p){
@@ -114,7 +129,8 @@ void track(POINT p){
     float delta=(tabId(id)?y:x)-g.anchor;
     if(fabsf(delta)>3)g.dragged=true;
     float old=g.at;
-    if(toggleId(id)&&g.anchor>=681){
+    if(brushTrack(id))g.at=Liquid::unit((x-408)/143);
+    else if(toggleId(id)&&g.anchor>=681){
         float v=g.initial+delta/18;
         g.at=Liquid::unit(v)+.095f*tanhf((v-Liquid::unit(v))*1.25f);
     }else if(tabId(id)&&g.dragged){
@@ -154,7 +170,6 @@ void transition(HDC dc,ULONGLONG now){
     // A traveling dissolve keeps the rest of the document visible. Each
     // scanline has just one baseline. Keep the window buttons stationary.
     GdiFlush();
-    U paper=frosted?0xfcfcfd:0xfafafb;
     bool forward=slide.previous<page;
     for(int j=0;j<h;j++){
         float phase=(forward?j:h-1-j)/float(h);
@@ -169,6 +184,9 @@ void transition(HDC dc,ULONGLONG now){
         int span=j+y<px(75)?px(679)-x:w;
         int a=int(fade*256);
         if(!a)CopyMemory(dst,src,span*4);
-        else for(int i=0;i<span;i++)dst[i]=blend(src[i],paper,a);
+        else if(frosted&&dpi<=240){
+            const U* paper=paperLine(y+j)+x;
+            for(int i=0;i<span;i++)dst[i]=blend(src[i],paper[i],a);
+        }else for(int i=0;i<span;i++)dst[i]=blend(src[i],0xfafafb,a);
     }
 }

@@ -9,6 +9,60 @@ float lesser(float a,float b){return a<b?a:b;}
 float greater(float a,float b){return a>b?a:b;}
 float positive(float x){return x>0?x:0;}
 U mix(U a,U b,float t){return blend(a,b,int(unit(t)*256+.5f));}
+static U snapshot[100000]; // UI thread scratch, cleared after each pass
+// Defer the moving surface until the source glyphs, symbols and track have
+// been rasterized. Pixels never feed back into the next frame or the export.
+struct Flow {
+    float cx=0,cy=0,w=0,h=0,k=1,force=0,vx=0,vy=0;
+    void follow(float x,float y,float width,float height,float scale,float pressure,float dx=0,float dy=0){
+        if(pressure>0)*this={x,y,width,height,scale,unit(pressure),dx,dy};
+    }
+    void apply(HDC dc)const{
+        if(force<.006f||w<3||h<3)return;
+        DIBSECTION dib{};
+        if(GetObjectW(GetCurrentObject(dc,OBJ_BITMAP),sizeof(dib),&dib)!=sizeof(dib)||
+           !dib.dsBm.bmBits||dib.dsBm.bmBitsPixel!=32)return;
+        int pitch=dib.dsBm.bmWidthBytes/4;
+        auto* pixels=(U*)dib.dsBm.bmBits;
+        float hx=w*.5f,hy=h*.5f,r=lesser(hx,hy),flatX=hx-r,flatY=hy-r;
+        int l=hi(0,int(cx-hx-3*k)),t=hi(0,int(cy-hy-3*k));
+        int right=lo(dib.dsBm.bmWidth,int(cx+hx+3*k+1)),bottom=lo(dib.dsBm.bmHeight,int(cy+hy+3*k+1));
+        int stride=right-l,rows=bottom-t;
+        if(stride<3||rows<3||stride*rows>100000)return;
+        GdiFlush();
+        for(int j=0;j<rows;j++)CopyMemory(snapshot+j*stride,pixels+(t+j)*pitch+l,4*stride);
+        auto read=[&](float x,float y){
+            x=greater(0,lesser(x-l,stride-1.01f));y=greater(0,lesser(y-t,rows-1.01f));
+            int u=int(x),v=int(y),a=int(256*(x-u)),b=int(256*(y-v));
+            auto src=snapshot+v*stride+u;
+            return blend(blend(src[0],src[1],a),blend(src[stride],src[stride+1],a),b);
+        };
+        float amplitude=force*k,inv=1.f/r;
+        float xSlope=force*.055f*lesser(1.f,40*k/hx);
+        for(int j=t;j<bottom;j++)for(int i=l;i<right;i++){
+            float x=i+.5f-cx,y=j+.5f-cy;
+            float ax=positive(fabsf(x)-flatX),ay=positive(fabsf(y)-flatY);
+            float q=(ax*ax+ay*ay)*inv*inv;if(q>=1)continue;
+            float nx=copysignf(ax*inv,x),ny=copysignf(ay*inv,y);
+            float shell=smooth((q-.12f)*1.55f);
+            float coverage=1-smooth((q-.53f)*2.128f);
+            float bend=(.4f+3.1f*shell)*amplitude;
+            float sx=i+coverage*(-nx*bend-x*xSlope+vx*amplitude*.9f);
+            float sy=j+coverage*(-ny*bend-y*force*.055f+vy*amplitude*.9f);
+            U ray=read(sx,sy);
+            if(q>.10f){
+                float scatter=coverage*amplitude*(.23f+shell*.9f);
+                U a=read(sx+nx*scatter,sy+ny*scatter);
+                U b=read(sx-nx*scatter,sy-ny*scatter);
+                U dispersed=(a&0xff0000)|(ray&0x00ff00)|(b&0x0000ff);
+                ray=mix(ray,blend(a,b,128),(.09f+.27f*shell)*force);
+                ray=mix(ray,dispersed,.27f*shell*force);
+            }
+            pixels[j*pitch+i]=ray;
+        }
+        SecureZeroMemory(snapshot,stride*rows*4);
+    }
+};
 bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float scale,
           Kind kind,float hold,float lean=0,float offset=0){
     if(width<2||height<2)return false;
@@ -26,7 +80,6 @@ bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float s
     int t=hi(0,int(cy-hy-pad)),b=lo(img.dsBm.bmHeight,int(cy+hy+pad+1));
     int w=r-l,h=b-t;
     if(w<2||h<2||w*h>100000)return false;
-    static U snapshot[100000]; // shared by non-reentrant UI-thread draws, zeroed after use
     GdiFlush();
     for(int j=0;j<h;j++)CopyMemory(snapshot+j*w,dst+(t+j)*pitch+l,w*4);
     auto sample=[&](float x,float y){
@@ -101,7 +154,7 @@ bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float s
         }else if(kind==Dark){
             color=mix(color,0xffffff,.15f+.065f*hold);
         }else{
-            float tint=kind==Selection?.59f:kind==Segment?.96f:.12f;
+            float tint=kind==Selection?.59f:kind==Segment?.82f:.12f;
             color=mix(color,0xffffff,tint*(1-(kind==Segment?.36f:.59f)*press));
         }
         if(!thumb&&press>.01f){

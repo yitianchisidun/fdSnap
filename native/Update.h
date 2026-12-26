@@ -80,10 +80,10 @@ void launch(){
     if(!next)say(prefs,L"更新包缺少有效的版本信息。");
     else if(next<=FDSNAP_VERSION_WORD)say(prefs,L"所选版本与当前版本相同或更早，已取消更新。");
     else{
-        WCHAR prompt[240];
-        StringCchPrintfW(prompt,240,L"更新到 fdSnap %u.%u.%u？\n安装向导会保留偏好设置，并在安装前请求退出应用。",
+        WCHAR prompt[96];
+        StringCchPrintfW(prompt,96,L"更新到 fdSnap %u.%u.%u？",
             unsigned(next>>48),unsigned(next>>32)&65535,unsigned(next>>16)&65535);
-        if(MessageBoxW(prefs,prompt,L"fdSnap",MB_OKCANCEL|MB_ICONINFORMATION)==IDOK&&!busy()){
+        if(Notice::show(prefs,prompt,L"安装前会请你退出应用。现有设置将保留。",L"开始更新")==IDOK&&!busy()){
             STARTUPINFOW si{sizeof(si)};PROCESS_INFORMATION pi{};
             started=CreateProcessW(path,nullptr,nullptr,nullptr,FALSE,0,nullptr,folder,&si,&pi)!=0;
             if(started){CloseHandle(pi.hThread);CloseHandle(pi.hProcess);}

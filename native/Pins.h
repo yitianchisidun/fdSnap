@@ -76,17 +76,7 @@ struct Pin {
     Words* text=nullptr;
     int start=-1,end=-1;
     int find(POINT pt,bool closest){
-        if(!text)return -1;
-        pt.x=LONG(pt.x/zoom);pt.y=LONG(pt.y/zoom);
-        int best=-1;double dist=1.e30;
-        for(int i=0;i<text->count;i++){
-            auto r=text->items[i].r;
-            if(PtInRect(&r,pt))return i;
-            double dx=pt.x-limit(pt.x,r.left,r.right),dy=pt.y-limit(pt.y,r.top,r.bottom);
-            double d=dx*dx+6*dy*dy;
-            if(closest&&d<dist){best=i;dist=d;}
-        }
-        return best;
+        return TextRange::locate(text,{LONG(floor(pt.x/zoom)),LONG(floor(pt.y/zoom))},closest);
     }
     void resize(POINT anchor,double ratio,bool absolute=false){
         RECT r;GetWindowRect(window,&r);
@@ -115,8 +105,8 @@ struct Pin {
         Graphics g(dc);
         if(text&&start>=0&&end>=0){
             SolidBrush wash(Color(88,90,145,236));
-            for(int i=lo(start,end);i<=hi(start,end);i++){
-                auto r=text->items[i].r;
+            for(int i=TextRange::index(lo(start,end));i<=TextRange::index(hi(start,end));i++){
+                auto r=TextRange::bounds(*text,i,start,end);
                 g.FillRectangle(&wash,REAL(r.left*zoom),REAL(r.top*zoom),REAL(wid(r)*zoom),REAL(hgt(r)*zoom));
             }
         }
@@ -190,6 +180,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
     auto pin=(Pin*)GetWindowLongPtrW(w,GWLP_USERDATA);
     if(!pin)return DefWindowProcW(w,m,k,l);
     POINT p={GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+    if((m==WM_DRAWITEM||m==WM_MEASUREITEM)&&Popup::handle(m,l))return TRUE;
     switch(m){
     case WM_NCDESTROY:
         SetWindowLongPtrW(w,GWLP_USERDATA,0);
@@ -209,7 +200,8 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
             if(pin->beginLine(p)){SetCapture(w);pin->extend(p);}return 0;
         }
         pin->grab=p;SetCapture(w);
-        pin->start=pin->end=GetKeyState(VK_SPACE)<0?-1:pin->find(p,false);
+        pin->end=GetKeyState(VK_SPACE)<0?-1:pin->find(p,false);
+        if(pin->start<0||pin->end<0||!(k&MK_SHIFT))pin->start=pin->end;
         pin->selecting=pin->start>=0;pin->moving=!pin->selecting;InvalidateRect(w,nullptr,FALSE);return 0;
     case WM_MOUSEMOVE:
         if(pin->drawing)pin->extend(p);
@@ -217,7 +209,11 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
         else if(pin->selecting){pin->end=pin->find(p,true);InvalidateRect(w,nullptr,FALSE);}
         else SetCursor(LoadCursorW(nullptr,pin->mode?IDC_CROSS:pin->find(p,false)>=0?IDC_IBEAM:IDC_SIZEALL));
         return 0;
-    case WM_LBUTTONUP:pin->extend(p);if(GetCapture()==w)ReleaseCapture();return 0;
+    case WM_LBUTTONUP:
+        pin->extend(p);
+        if(pin->selecting){pin->end=pin->find(p,true);InvalidateRect(w,nullptr,FALSE);}
+        if(GetCapture()==w)ReleaseCapture();
+        pin->moving=pin->selecting=false;return 0;
     case WM_CAPTURECHANGED:pin->drawing=pin->moving=pin->selecting=false;return 0;
     case WM_MOUSEWHEEL:{
         pin->delta+=GET_WHEEL_DELTA_WPARAM(k);int steps=pin->delta/WHEEL_DELTA;pin->delta%=WHEEL_DELTA;
@@ -232,6 +228,17 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
     case WM_KEYDOWN:
         if(pin->drawing)return 0;
         if(GetKeyState(VK_CONTROL)<0&&(k=='Z'||k=='Y')){pin->undoLine(k=='Y');return 0;}
+        if(k=='C'&&GetKeyState(VK_SHIFT)<0&&GetKeyState(VK_CONTROL)>=0){
+            if(pin->text&&pin->text->count){
+                pin->start=0;pin->end=TextRange::tail(*pin->text);
+                pin->copy();InvalidateRect(w,nullptr,FALSE);
+            }return 0;
+        }
+        if(pin->text&&pin->end>=0&&GetKeyState(VK_SHIFT)<0&&(k==VK_LEFT||k==VK_RIGHT)){
+            pin->end=TextRange::step(*pin->text,pin->end,k==VK_LEFT?-1:1);
+            InvalidateRect(w,nullptr,FALSE);return 0;
+        }
+        if(k==VK_ESCAPE&&pin->start>=0){pin->start=pin->end=-1;InvalidateRect(w,nullptr,FALSE);return 0;}
         if(k==VK_ESCAPE&&pin->mode){pin->modeChange(0);return 0;}
         if(!(l&(1LL<<30))&&GetKeyState(VK_CONTROL)>=0){
             if(k=='M'||k=='B'){pin->modeChange(k=='B'?1:2);return 0;}
@@ -258,7 +265,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
         AppendMenuW(menu,MF_STRING,8,L"垂直翻转\tV");
         AppendMenuW(menu,MF_STRING,9,L"鼠标穿透（托盘可找回）\tP");
         AppendMenuW(menu,MF_STRING,4,L"关闭贴图\tEsc");
-        ClientToScreen(w,&p);int action=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,w,nullptr);
+        ClientToScreen(w,&p);int action=Popup::show(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,w);
         DestroyMenu(menu);
         if(!IsWindow(w))return 0;
         if(action==1)pin->copy();

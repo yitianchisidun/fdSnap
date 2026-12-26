@@ -143,6 +143,7 @@ bool listening=false;
 int bindingTarget=0;
 void drawPrefs(HDC dc){
     using namespace Pref;
+    Liquid::Flow refraction;
     bool animatedFrame=dc==canvas.dc&&partial&&frosted==glassAllowed()&&!keyboard;
     // An expose event can reuse a settled private DIB with no re-rasterization.
     static bool settled=false;
@@ -155,8 +156,7 @@ void drawPrefs(HDC dc){
     if(animatedFrame&&toggleId(gesture.id)&&!slide.active){
         for(int i=0;i<count;i++)if(hits[i].id==gesture.id){
             RECT a=motionArea();
-            SetDCBrushColor(dc,frosted?RGB(252,252,253):RGB(250,250,251));
-            FillRect(dc,&a,(HBRUSH)GetStockObject(DC_BRUSH));
+            restorePaper(dc,a);
             toggleFace(dc,gesture.id,MulDiv(hits[i].box.top,96,dpi)-1);
             return;
         }
@@ -179,7 +179,8 @@ void drawPrefs(HDC dc){
         int dx=int(roundf(shift)),z=int(p*1.7f);
         int r=lo(h/2,main?19:14);
         if(frosted){
-            if(!main)roundBox(dc,x+dx,y,w,h,r,over==id?0xe6e7e9:0xedeef0);
+            if(!main)roundBox(dc,x+dx,y,w,h,r,over==id?0xc9d2df:0xd8dfea,0,215);
+            refraction.follow((x+shift+w*.5f)*k,(y+h*.5f)*k,(w+4*p)*k,(h+4*p)*k,k,p,shift*.26f);
             lensCache.draw(main?7:id==22?8:9,dc,(x+shift+w*.5f)*k,(y+h*.5f)*k,(w+4*p)*k,(h+4*p)*k,
                          (r+2*p)*k,k,main?Liquid::Primary:Liquid::Key,p,live?tanhf((gesture.contact-x-w*.5f)/float(w)*2.f+shift*.35f):0.f);
         }else{
@@ -191,12 +192,13 @@ void drawPrefs(HDC dc){
     auto segment=[&](int id,int y,LPCWSTR name,int n,const WCHAR** options,int chosen,int width){
         if(!segmentOnly)label(dc,name,235,y,145,68);
         int x=741-n*width;
-        roundBox(dc,x-3,y+15,n*width+6,38,19,0xe9eaee);
+        roundBox(dc,x-3,y+15,n*width+6,38,19,frosted?0xd8dfe9:0xe6e7eb);
         bool live=segStart(gesture.id)==id;
         float v=live?gesture.value(now):float(chosen);
         float pressure=live?gesture.force(now):0;
         if(frosted){
             float span=(width+pressure*(width*.26f+4*fabsf(gesture.lean)))*k,height=(32+pressure*11)*k;
+            refraction.follow((x+width*(v+.5f))*k,(y+34)*k,span,height,k,pressure,gesture.lean);
             lensCache.draw(id==40?10:11,dc,(x+width*(v+.5f))*k,(y+34)*k,span,height,height*.5f,k,
                          Liquid::Segment,pressure,gesture.lean);
         }else roundBox(dc,x+int(roundf(v*width)),y+18,width,32,15,0xffffff);
@@ -204,18 +206,17 @@ void drawPrefs(HDC dc){
             int l=x+i*width;
             target(id+i,l,y+15,width,38);
             bool on=i==int(roundf(v));
-            if(on&&pressure>0)l+=int((v-i)*width*.24f*pressure);
+            // Keep label origins stationary. The moving surface handles the optical displacement.
             label(dc,options[i],l,y,width,68,14,on?0x202126:0x52545d,on,DT_CENTER);
         }
     };
     if(segmentOnly){
         RECT a=motionArea();
-        SetDCBrushColor(dc,frosted?RGB(252,252,253):RGB(250,250,251));
-        FillRect(dc,&a,(HBRUSH)GetStockObject(DC_BRUSH));
+        restorePaper(dc,a);
         const WCHAR* rates[]={L"15",L"24",L"30",L"60"};const WCHAR* levels[]={L"720p",L"1080p",L"原尺寸"};
         if(segStart(gesture.id)==40)segment(40,119,L"",4,rates,rate,62);
         else segment(44,187,L"",3,levels,quality,83);
-        textCache.draw(dc,a);return;
+        textCache.draw(dc,a);refraction.apply(dc);return;
     }
     RECT navArea=box(0,65,198,326);
     if(rail){
@@ -232,7 +233,24 @@ void drawPrefs(HDC dc){
     float cy=98.5f+nav*44;
     if(frosted){
         float h=36+pressure*6+travel*7;
-        lensCache.draw(2,dc,99*k,cy*k,(162+pressure*6)*k,h*k,h*.5f*k,k,Liquid::Selection,pressure,tabId(gesture.id)?(gesture.contact-99)/81.f:0);
+        float lensForce=Liquid::unit(pressure+travel*.86f);
+        refraction.follow(99*k,cy*k,(162+pressure*6)*k,h*k,k,lensForce,0,
+            slide.active?(page>slide.previous?travel:-travel):gesture.lean);
+        // The navigation rail is already diffused. Draw the thin shell once,
+        // then pass its background, icon and label through the same moving lens.
+        float w=(162+pressure*6)*k;
+        Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
+        float left=99*k-w*.5f,top=(cy-h*.5f)*k,d=h*k;
+        GraphicsPath pill;pill.AddArc(left,top,d,d,90.f,180.f);
+        pill.AddArc(left+w-d,top,d,d,270.f,180.f);pill.CloseFigure();
+        SolidBrush shade(Color(10,31,45,62));
+        g.TranslateTransform(0.f,1.45f*k);g.FillPath(&shade,&pill);g.ResetTransform();
+        SolidBrush body(Color(int(177-72*lensForce),255,255,255));g.FillPath(&body,&pill);
+        if(lensForce>.015f){
+            LinearGradientBrush rim(PointF(left,top),PointF(left+w,top+d),
+                Color(int(203*lensForce),255,255,255),Color(int(96*lensForce),255,255,255));
+            Pen edge(&rim,k*.95f);g.DrawPath(&edge,&pill);
+        }
     }else roundBox(dc,18,int(cy-18),162,36,16,0xffffff);
     for(int i=0;i<7;i++){
         int y=79+i*44;
@@ -249,7 +267,7 @@ void drawPrefs(HDC dc){
         }
         label(dc,names[i],64,y,114,39,15,0x26282f,fabsf(nav-i)<.49f);
     }
-    if(rail){textCache.draw(dc,navArea);transition(dc,now);return;}
+    if(rail){textCache.draw(dc,navArea);refraction.apply(dc);transition(dc,now);return;}
     button(100,L"开始截图",23,403,152,38,true);
     target(101,23,451,152,37);
     label(dc,L"退出程序",23,451,152,37,14,over==101?0x222731:0x626b79,false,DT_CENTER);
@@ -284,12 +302,25 @@ void drawPrefs(HDC dc){
         row(119,L"自动吸附窗口和控件",L"移动预选，单击确认，Tab 切换范围，拖动自由框选");toggle(23,119,snap);
         row(187,L"调暗选区外画面",L"开始时全屏调暗，移动鼠标只点亮候选区域");toggle(24,187,softDim);
         title(L"文字",287);group(318,1);
-        row(318,L"直接选择文字",L"自动使用本机识别语言，拖选文字后按 Ctrl + C");toggle(25,318,automaticText);
+        row(318,L"直接选择文字",L"逐字拖选后 Ctrl + C，Shift + C 复制全部文字");toggle(25,318,automaticText);
         note(L"识别在本地完成。添加遮盖后会清除已识别的文字。",400);
     }else if(page==2){
         title(L"默认笔触",88);group(119,4);
         auto adjust=[&](int id,int y,LPCWSTR name,int v){
-            label(dc,name,235,y,230,68);WCHAR txt[24];StringCchPrintfW(txt,24,L"%d px",v);
+            int code=60+(id-30)/2;
+            bool live=gesture.id==code;
+            float at=live?gesture.value(now):current(code),power=live?gesture.force(now):0;
+            if(live)v=brushReading(code,at);
+            target(code,391,y+14,176,40);
+            int mid=y+34,end=408+int(roundf(143*at));
+            roundBox(dc,408,mid-2,143,4,2,0xc5cdd8);
+            if(end-408>3)roundBox(dc,408,mid-2,end-408,4,2,0x404753);
+            if(frosted){
+                float width=(22+12*power)*k,height=(15+10*power)*k;
+                Liquid::lens(dc,end*k,mid*k,width,height,height*.5f,k,Liquid::Thumb,power,gesture.lean);
+                refraction.follow(end*k,mid*k,width,height,k,power,gesture.lean);
+            }else roundBox(dc,end-9,mid-9,18,18,9,0xffffff,0xb1b9c3);
+            label(dc,name,235,y,158,68);WCHAR txt[24];StringCchPrintfW(txt,24,L"%d px",v);
             label(dc,txt,613,y,88,68,15,0x262b35,false,DT_CENTER);
             button(id,L"−",576,y+16,36,36);button(id+1,L"+",706,y+16,36,36);
         };
@@ -348,7 +379,7 @@ void drawPrefs(HDC dc){
             g.DrawLine(&line,px(x+23),px(33),px(x+13),px(43));
         }
     }
-    textCache.draw(dc,box(0,0,W,H));
+    textCache.draw(dc,box(0,0,W,H));refraction.apply(dc);
     if(slide.active&&departing.dc)arriving.take(canvas,{px(205),px(14),px(782),px(492)});
     transition(dc,now);
     if(keyboard&&focus>=0&&focus<count){auto r=hits[focus].box;InflateRect(&r,2,2);DrawFocusRect(dc,&r);}
@@ -370,6 +401,7 @@ void useSetting(int action){
             if(!startup(!autoStart)){say(prefs,L"无法修改登录启动，请检查是否存在其他版本的快捷方式。");return;}
             autoStart=!autoStart;
         }
+        if(brushTrack(action))brushValue(action)=brushReading(action,gesture.at);
         if(action==21)glass=!glass;
         if(action==22)chooseFolder();
         if(action==23)snap=!snap;
@@ -474,7 +506,8 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     if(m==WM_LBUTTONUP&&pressed>=0){
         int a=pressed,next=hit(pt);track(pt);
         int action=next==a?a:-1;
-        if(toggleId(a)&&gesture.dragged&&gesture.anchor>=681){
+        if(brushTrack(a))action=a;
+        else if(toggleId(a)&&gesture.dragged&&gesture.anchor>=681){
             action=(gesture.at>=.5f)!=switchState(a)?a:-1;
         }else if(segStart(a)>=0&&segStart(next)==segStart(a))action=next;
         else if(tabId(a)&&gesture.dragged){
@@ -518,9 +551,13 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
             }
             InvalidateRect(w,nullptr,FALSE);return 0;
         }
+        if(keyboard&&focus>=0&&focus<count&&brushTrack(hits[focus].id)&&(wp==VK_LEFT||wp==VK_RIGHT)){
+            int id=hits[focus].id;
+            useSetting(30+(id-60)*2+(wp==VK_RIGHT));return 0;
+        }
         if(wp==VK_TAB&&count){keyboard=true;focus=(focus+(GetKeyState(VK_SHIFT)<0?-1:1)+count)%count;InvalidateRect(w,nullptr,FALSE);return 0;}
         if(wp==VK_UP||wp==VK_DOWN){keyboard=true;useSetting(10+(page+(wp==VK_UP?6:1))%7);return 0;}
-        if((wp==VK_SPACE||wp==VK_RETURN)&&focus>=0&&focus<count){useSetting(hits[focus].id);return 0;}
+        if((wp==VK_SPACE||wp==VK_RETURN)&&focus>=0&&focus<count){if(!brushTrack(hits[focus].id))useSetting(hits[focus].id);return 0;}
     }
     return DefWindowProcW(w,m,wp,lp);
 }
@@ -546,7 +583,16 @@ int settingsSample(){
         return SendMessageW(hidden,WM_NCHITTEST,0,MAKELPARAM(p.x,p.y));
     };
     int scales[]={96,120,144,192};
-    page=0;glass=true;
+    glass=true;
+    for(int i=0;i<7;i++){
+        page=i;SaveTask row{};
+        if(!row.pixels.create(px(W),px(H)))return 63;
+        drawPrefs(row.pixels.dc);GdiFlush();
+        StringCchPrintfW(row.path,kMax,L"fdSnap-page-%d.png",i);
+        if(!writePng(&row))return 68;
+        row.pixels.clear();
+    }
+    page=0;
     for(int scale:scales){
         dpi=scale;SaveTask shot{};
         if(!shot.pixels.create(px(W),px(H)))return 63;
