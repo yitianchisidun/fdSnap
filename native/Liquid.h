@@ -129,8 +129,8 @@ struct Flow {
     }
 };
 bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float scale,
-          Kind kind,float hold,float lean=0,float offset=0){
-    if(width<2||height<2)return false;
+          Kind kind,float hold,float lean=0,float offset=0,float visibility=1){
+    if(width<2||height<2||visibility<=0)return false;
     hold=unit(hold);
     DIBSECTION img{};
     if(GetObjectW(GetCurrentObject(dc,OBJ_BITMAP),sizeof(img),&img)!=sizeof(img)||
@@ -176,7 +176,7 @@ bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float s
             opacity*=.7f+.3f*y*invY+.3f*press;
             opacity/=z*z;
             base=mix(base,0x0f1726,opacity);
-            if(d>=.5f){pixel=base;continue;}
+            if(d>=.5f){pixel=visibility<1?mix(pixel,base,visibility):base;continue;}
         }
         float nx,ny;
         if(qx<=0||qy<=0){nx=float(qx>qy);ny=1-nx;}
@@ -258,7 +258,8 @@ bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float s
         color=mix(color,0xffffff,glint*glint*(.011f+(kind==Dark?.04f:.12f)*press)*unit(.35f-.65f*y*invY));
         if(edge>.04f&&press>.01f)
             color=glimmer(color,x*invX,y*invY,edge*(1-.34f*rim),press,lean+.28f*offset);
-        pixel=d<=-.5f?color:mix(base,color,.5f-d);
+        U finish=d<=-.5f?color:mix(base,color,.5f-d);
+        pixel=visibility<1?mix(pixel,finish,visibility):finish;
     }
     SecureZeroMemory(snapshot,w*h*4);
     return true;

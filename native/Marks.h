@@ -5,13 +5,16 @@ enum Type { Box, Oval, Arrow, Line, Number, Triangle, Diamond, Highlight, Spotli
 constexpr const wchar_t* titles[]={L"矩形",L"椭圆",L"箭头",L"直线",L"序号",L"三角",L"菱形",L"荧光",L"聚光",L"放大"};
 int &type=markKind,&ink=markInk;
 int sequence=1,priorSequence=1;
-struct Entry {Surface image;int sequence;};
+// The crop can move between edits. Every snapshot belongs to a fixed
+// rectangle of the frozen desktop, including the current undo image.
+RECT priorArea{};
+struct Entry {Surface image;int sequence;RECT area;};
 struct Stack {
     Entry list[16]{};
     int n=0;
-    void popInto(Surface& dst,int& number){
-        if(!n)return;
-        Entry& e=list[--n];dst=e.image;number=e.sequence;e={};
+    void popInto(Surface& dst,int& number,RECT& area){
+        if(!n){area={};return;}
+        Entry& e=list[--n];dst=e.image;number=e.sequence;area=e.area;e={};
     }
     void drop(){
         if(!n)return;
@@ -20,44 +23,54 @@ struct Stack {
         list[--n]={};
     }
     void clear(){while(n)drop();}
-    void push(Surface& src,int number){
+    void push(Surface& src,int number,RECT area){
         if(n==16)drop();
-        list[n++]={src,number};src={};
+        list[n++]={src,number,area};src={};
     }
 } older,newer;
 void reset(){
     older.clear();newer.clear();history.clear();
-    sequence=priorSequence=1;
+    sequence=priorSequence=1;priorArea={};
 }
 bool begin(){
     Surface s;
     if(!s.take(frame,region)){s.clear();return false;}
     GdiFlush();
     newer.clear();
-    if(history.dc)older.push(history,priorSequence);
-    int keep=limit(24000000/(s.w*s.h),1,16);
-    while(older.n>=keep)older.drop();
-    history=s;priorSequence=sequence;
+    if(history.dc)older.push(history,priorSequence,priorArea);
+    int64_t pixels=int64_t(s.w)*s.h;
+    for(int i=0;i<older.n;i++)pixels+=int64_t(older.list[i].image.w)*older.list[i].image.h;
+    while(older.n&&(older.n>=16||pixels>24000000)){
+        pixels-=int64_t(older.list[0].image.w)*older.list[0].image.h;
+        older.drop();
+    }
+    history=s;priorSequence=sequence;priorArea=region;
     freeText();changed=true;
     return true;
 }
 bool step(bool forward){
     if(forward?!newer.n:!history.dc)return false;
-    Surface now;
-    if(!now.take(frame,region)){now.clear();return false;}
+    // Swap in place. Undo and redo together keep exactly one bitmap per
+    // operation, even when a large edit is outside today's smaller crop.
+    Entry entry{};
+    if(forward)newer.popInto(entry.image,entry.sequence,entry.area);
+    else{entry={history,priorSequence,priorArea};history={};}
     GdiFlush();
-    Surface next{};int nextNumber=1;
-    if(forward){
-        newer.popInto(next,nextNumber);
-        if(history.dc)older.push(history,priorSequence);
-        history=now;priorSequence=sequence;
-    }else{
-        next=history;nextNumber=priorSequence;history={};
-        newer.push(now,sequence);older.popInto(history,priorSequence);
+    for(int y=0;y<entry.image.h;y++){
+        U* a=frame.pixels+(entry.area.top+y)*frame.w+entry.area.left;
+        U* b=entry.image.pixels+y*entry.image.w;
+        for(int x=0;x<entry.image.w;x++){
+            U tmp=a[x];a[x]=b[x];b[x]=tmp;
+        }
     }
-    sequence=nextNumber;
-    BitBlt(frame.dc,region.left,region.top,next.w,next.h,next.dc,0,0,SRCCOPY);
-    GdiFlush();next.clear();
+    int number=sequence;sequence=entry.sequence;
+    if(forward){
+        if(history.dc)older.push(history,priorSequence,priorArea);
+        history=entry.image;priorSequence=number;priorArea=entry.area;
+    }else{
+        newer.push(entry.image,number,entry.area);
+        older.popInto(history,priorSequence,priorArea);
+    }
     return true;
 }
 void shape(Graphics& g,int mode,POINT a,POINT b,float size,int number,bool symbol=false){

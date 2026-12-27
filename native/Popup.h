@@ -3,6 +3,17 @@
 // the original HMENU, which also remains intact for the accessible fallback.
 namespace Popup {
 bool allowed(){return MenuStyle::available();}
+void unframe(HWND window){
+    // Both the composited menu and its optional diffusion window are
+    // borderless. Don't let a system frame or a trailing hide animation
+    // show through the rounded surface. Older compositors ignore this.
+    COLORREF none=0xfffffffe;
+    DwmSetWindowAttribute(window,34,&none,sizeof none);
+    DWORD customCorners=1; // DWMWCP_DONOTROUND, the menu supplies its own mask.
+    DwmSetWindowAttribute(window,33,&customCorners,sizeof customCorners);
+    BOOL disable=TRUE;
+    DwmSetWindowAttribute(window,DWMWA_TRANSITIONS_FORCEDISABLED,&disable,sizeof disable);
+}
 int dpiAt(POINT point,HWND owner){
     UINT x=0,y=0;
     auto lib=LoadLibraryExW(L"shcore.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -233,7 +244,7 @@ struct Sheet {
     // Sample only the app-owned flattened image under this menu. No desktop
     // capture, no live foreign window content, and no retained pointer to a pin.
     bool prepare(const Surface* image,RECT window){
-        rendered=false;standalone=glassy&&(!image||!image->pixels);
+        rendered=false;standalone=!image||!image->pixels;
         if(!plate.create(width,height)||!face.create(width,height))return false;
         if(!backdrop(plate,glassy,night,image,window,pos,dpi,pad))return false;
         for(int i=0;i<count;i++)if(!rows[i].id){
@@ -280,6 +291,7 @@ struct Sheet {
         }
         GdiFlush();
         CopyMemory(face.pixels+first*width,plate.pixels+first*width,size_t(width)*(last-first)*4);
+        float lensW=0,lensH=0;
         if(hot>=0){
             auto& a=rows[hot];
             float q=progress(now),travel=4*q*(1-q);
@@ -287,6 +299,7 @@ struct Sheet {
             float force=down?.92f:.70f*travel;
             float h=a.bottom-a.top-(down?4:2)*k+travel*2*k;
             float w=width-2*inset-(down?3*k:0);
+            lensW=w; lensH=h;
             float lean=contact<0?0:Liquid::unit(float(contact)/width)*2-1;
             MenuStyle::highlight(dc,width*.5f,cy,w,h,MenuStyle::corner*k,k,glassy,night,force,
                                  lean*(1-travel)+(center(hot)>=from?travel:-travel));
@@ -313,7 +326,7 @@ struct Sheet {
         int shoulder=pad+int(ceilf(radius));
         for(int y=first;y<last;y++)for(int x=0;x<width;x++){
             // No coverage, shadow or lens math is needed in the opaque body.
-            if(!standalone&&x==shoulder&&y>=pad&&y<height-pad&&2*shoulder<width){
+            if(!(standalone&&glassy)&&x==shoulder&&y>=pad&&y<height-pad&&2*shoulder<width){
                 U* row=face.pixels+y*width;
                 for(int i=shoulder;i<width-shoulder;i++)row[i]|=0xff000000u;
                 x=width-shoulder;
@@ -322,16 +335,19 @@ struct Sheet {
             float u=Liquid::positive(pad+radius-lo(x,width-1-x)-.5f);
             float v=Liquid::positive(pad+radius-lo(y,height-1-y)-.5f);
             float d=sqrtf(u*u+v*v)-radius;
+            // No contact shadow around the tray. Clear the entire outer
+            // margin, including the cutouts of the four rounded corners.
+            if(standalone&&d>=.5f){c=0;continue;}
             // Owner pixels are already refracted. Only transmit the system
             // backdrop when there is no app image. Protect glyphs and rim.
             int a=255;
-            if(standalone){
+            if(standalone&&glassy){
                 // DWM has already diffused the live background. Transmit more
                 // of it without sacrificing the contrast of ink or hot rows.
                 int trans=diffused?102:MenuStyle::transmissionAlpha;
                 if(hot>=0){
-                    float dx=Liquid::positive(fabsf(x+.5f-width*.5f)-(width*.5f-inset-MenuStyle::corner*k));
-                    float dy=Liquid::positive(fabsf(y+.5f-cy)-(.5f*(rows[hot].bottom-rows[hot].top)-k-MenuStyle::corner*k));
+                    float dx=Liquid::positive(fabsf(x+.5f-width*.5f)-(lensW*.5f-MenuStyle::corner*k));
+                    float dy=Liquid::positive(fabsf(y+.5f-cy)-(lensH*.5f-MenuStyle::corner*k));
                     float cover=Liquid::unit(.5f+MenuStyle::corner*k-sqrtf(dx*dx+dy*dy));
                     trans-=int(cover*trans/3);
                 }
@@ -339,7 +355,10 @@ struct Sheet {
             }
             if(d>-.5f){
                 float cover=Liquid::unit(.5f-d),s=Liquid::unit(1-d/(pad+.1f));
-                float shadow=(y>height/2?30.f:12.f)*s*s;
+                // Continuous falloff along the sides. A step at half
+                // height used to leave a dark ledge beside the middle row.
+                float down=Liquid::smooth(float(y)/height);
+                float shadow=standalone?0.f:(4.f+11.f*down)*s*s;
                 int body=int(cover*a+.5f),shade=int(shadow*(1-cover));
                 c=(U(body+shade)<<24)|blend(0,c,body+(body==255));
             }else if(a==255)c|=0xff000000;
@@ -411,13 +430,16 @@ struct SystemBackdrop {
         DWORD enabled=1,size=sizeof enabled;
         if(RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                         L"EnableTransparency",RRF_RT_REG_DWORD,nullptr,&enabled,&size)==ERROR_SUCCESS&&!enabled)return false;
-        int p=s.pad,w=s.width-2*p,h=s.height-2*p,d=s.px(2*MenuStyle::radius);
+        // Keep the compositor's integer clip one physical pixel inside
+        // the antialiased menu. Its outer fringe must never be exposed.
+        int p=s.pad+1,w=s.width-2*p,h=s.height-2*p,d=s.px(2*MenuStyle::radius)-2;
         WNDCLASSW cls{};cls.lpfnWndProc=DefWindowProcW;cls.hInstance=instance;
         cls.lpszClassName=L"fdSnap.Diffusion";
         if(!RegisterClassW(&cls)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return false;
         window=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TRANSPARENT,
                  cls.lpszClassName,L"",WS_POPUP,s.pos.x+p,s.pos.y+p,w,h,owner,nullptr,instance,nullptr);
         if(!window)return false;
+        unframe(window);
         HRGN clip=CreateRoundRectRgn(0,0,w+1,h+1,d,d);
         if(!clip)return false;
         if(!SetWindowRgn(window,clip,FALSE)){DeleteObject(clip);return false;}
@@ -455,6 +477,7 @@ int show(HMENU menu,UINT flags,int x,int y,HWND owner,const Surface* pin){
     HWND w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,cls.lpszClassName,
         L"fdSnap 菜单",WS_POPUP,s.pos.x,s.pos.y,s.width,s.height,owner,nullptr,instance,&s);
     if(!w)return fallback();
+    unframe(w);
     SystemBackdrop backdrop;
     s.diffused=backdrop.prepare(s,owner);
     if(!s.present(w)){DestroyWindow(w);return fallback();}

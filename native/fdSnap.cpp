@@ -323,7 +323,7 @@ void freeText(){
     KillTimer(screen,1);pendingFormula=false;generation++;first=last=-1;
     discardWords(words);
 }
-void queueText(){freeText();if(selected&&!changed&&!imageEdit.any()&&automaticText)SetTimer(screen,1,285,nullptr);}
+void queueText(){freeText();if(selected&&!editor&&!changed&&!imageEdit.any()&&automaticText)SetTimer(screen,1,285,nullptr);}
 VOID CALLBACK expireWorker(PVOID handle,BOOLEAN){TerminateProcess((HANDLE)handle,124);}
 struct Job{bool formula;int id,w,h;U data[1];};
 bool exact(HANDLE h,void* p,DWORD bytes){
@@ -762,6 +762,15 @@ bool showPanel(){
     if(!fitsAbove&&!fitsBelow)return false;
     // Keep the panel on the outside of the selection whenever there is room.
     int y=fitsAbove&&(!fitsBelow||bar.bottom<=region.top)?above:below;
+    // If the panel folds back into the selection, keep the edge under
+    // the cursor free for the next resize, even on a short display.
+    if(!manualBar&&!barMoving){
+        int space=toolPx(12);
+        if(bar.top>=region.bottom&&y==above&&y+h>region.bottom-space)
+            y=hi(a.top+4,region.bottom-space-h);
+        if(bar.bottom<=region.top&&y==below&&y<region.top+space)
+            y=lo(a.bottom-4-h,region.top+space);
+    }
     pane={x,y,x+width,y+h};material(panel,pane,panelNight,true);
     if(panel.dc&&screen&&!barMoving&&motion()&&(testing||SetTimer(screen,7,15,nullptr))){openedAt=opticsNow();opening=0;}
     return panel.dc!=nullptr;
@@ -795,6 +804,7 @@ int choiceGroup(int cmd){
     if(cmd>=70&&cmd<=73)return 70;
     if(cmd>=74&&cmd<=76)return 74;
     if(cmd>=78&&cmd<=79)return 78;
+    if(cmd>=81&&cmd<=84)return 81;
     if(cmd>=90&&cmd<=99)return 90;
     if(cmd>=100&&cmd<=105)return 100;
     return 0;
@@ -810,8 +820,8 @@ int currentIndex(int group){
     if(group==74)return quality;
     return int(gifMode);
 }
-int panelStep(int group){return group==10?82:group==78?76:group==74||gifMode?87:65;}
-int panelMax(int group){return group==10?3:group==78?1:group==74||gifMode?2:3;}
+int panelStep(int group){return group==10||group==81?82:group==78?76:group==74||gifMode?87:65;}
+int panelMax(int group){return group==10||group==81?3:group==78?1:group==74||gifMode?2:3;}
 void insetTrack(HDC dc,int x,int y,int w,int h,bool dark,int alpha=28,int localDpi=0){
     Graphics g(dc);
     if(localDpi)g.ScaleTransform(localDpi/96.f,localDpi/96.f);
@@ -847,7 +857,7 @@ int panelControl(POINT pt,HDC dc=nullptr){
             insetTrack(dc,x+72,y+51,265,37,dark,28);
             insetTrack(dc,x+182,y+95,154,36,dark,28);
         }
-        if(tool==Adjust)insetTrack(dc,x+7,y+43,332,39,dark,26);
+        if(tool==Adjust)insetTrack(dc,x+7,y+43,332,39,dark);
     }
     auto hit=[&](RECT r){return PtInRect(&r,pt)!=FALSE;};
     int state=0;
@@ -856,9 +866,12 @@ int panelControl(POINT pt,HDC dc=nullptr){
         if(!dc)return;
         int group=choiceGroup(cmd);
         bool tracked=group&&panelMotion.track==group;
-        if(tracked)chosen=panelIndex(cmd)==currentIndex(group);
-        bool live=tracked?chosen:cmd&&panelMotion.choice==cmd;
-        bool pressed=tracked?chosen&&panelMotion.down:cmd&&hotChoice==cmd;
+        // Rotation is momentary. The two flips are independent toggles.
+        // Keep their state separate from the single travelling contact.
+        bool action=group==81;
+        if(tracked&&!action)chosen=panelIndex(cmd)==currentIndex(group);
+        bool live=tracked&&!action?chosen:cmd&&panelMotion.choice==cmd;
+        bool pressed=live&&panelMotion.down;
         if(cmd==85){
             // Reset is momentary, so it has no selected plate.
             float strength=live?panelMotion.force:0;
@@ -873,7 +886,7 @@ int panelControl(POINT pt,HDC dc=nullptr){
             int l=a.left,t=a.top,w=wid(a),h=hgt(a);
             float p=live?panelMotion.force:0;
             float flow=panelMotion.velocity;
-            if(tracked){
+            if(tracked&&live){
                 auto now=opticsNow();
                 float v=Liquid::greater(0,Liquid::lesser(float(panelMax(group)),panelMotion.index(now)));
                 l+=int(roundf((v-panelIndex(cmd))*panelStep(group)));
@@ -886,15 +899,18 @@ int panelControl(POINT pt,HDC dc=nullptr){
             }
             float cx=l+w*.5f,cy=t+h*.5f;
             float height=h+6*p,width=w+(9+6*fabsf(flow))*p;
+            float visibility=1;
+            if(action&&live&&!pressed&&!chosen)
+                visibility=1-Liquid::smooth(Liquid::unit((opticsNow()-panelMotion.start)/205.f));
             if(transparent){
-                Liquid::lens(dc,absX(cx),absY(cy),width*scale,height*scale,height*.5f*scale,scale,dark?Liquid::Dark:Liquid::Segment,p,flow);
+                Liquid::lens(dc,absX(cx),absY(cy),width*scale,height*scale,height*.5f*scale,scale,dark?Liquid::Dark:Liquid::Segment,p,flow,0,visibility);
                 refraction.follow(absX(cx),absY(cy),width*scale,height*scale,scale,p,flow);
             }else{
                 Graphics flat(dc);menuSpace(flat);flat.SetSmoothingMode(SmoothingModeAntiAlias);
                 GraphicsPath shape;float size=float(h-1);
                 shape.AddArc(float(l),float(t),size,size,90.f,180.f);
                 shape.AddArc(float(l+w-h),float(t),size,size,-90.f,180.f);shape.CloseFigure();
-                SolidBrush fill(Theme::paint(Theme::tint(pressed?0xeeeef1:0xffffff,36)));flat.FillPath(&fill,&shape);
+                SolidBrush fill(Theme::paint(Theme::tint(pressed?0xeeeef1:0xffffff,36),int(255*visibility+.5f)));flat.FillPath(&fill,&shape);
             }
         }
         if(cmd>=90&&cmd<100){
@@ -913,7 +929,17 @@ int panelControl(POINT pt,HDC dc=nullptr){
     auto cell=[&](int row,int col,int cmd,LPCWSTR title,bool active,bool wide){
         int l=x+(wide?9:75)+col*(wide?82:87),t=y+9+row*37;
         if(!wide)t=y+53;
-        RECT a={l,t,l+(wide?80:83),t+33};text(a,title,hotChoice&&choiceGroup(cmd)&&choiceGroup(cmd)==choiceGroup(hotChoice)?cmd==hotChoice:active,cmd);
+        RECT a={l,t,l+(wide?80:83),t+33};
+        int group=choiceGroup(cmd);
+        text(a,title,group&&group!=81&&group==choiceGroup(hotChoice)?cmd==hotChoice:active,cmd);
+        // Adjacent controls share one continuous hit area. Only the
+        // visual capsules have spacing between them.
+        if(group==81||group==10){
+            InflateRect(&a,1,3);
+            if(col==0)a.left=7;
+            if(col==3)a.right=339;
+        }
+        if(group==74)InflateRect(&a,2,2);
         if(PtInRect(&a,pt))id=cmd;
     };
     auto sizes=[&](int row,LPCWSTR title,int cmd,int value,int min,int max){
@@ -986,7 +1012,7 @@ int panelControl(POINT pt,HDC dc=nullptr){
         for(int i=0;i<Marks::Types;i++){
             int l=x+9+i%5*66,t=y+9+i/5*36;RECT r{l,t,l+64,t+32};
             text(r,Marks::titles[i],hotChoice>=90&&hotChoice<100?hotChoice==90+i:Marks::type==i,90+i);
-            if(hit(r))id=90+i;
+            InflateRect(&r,1,2);if(hit(r))id=90+i;
         }
         sizes(2,L"线宽",63,thickness,1,16);
         palette(136);
@@ -1005,7 +1031,9 @@ int panelControl(POINT pt,HDC dc=nullptr){
         for(int i=0;i<(gifMode?3:4);i++){
             int l=x+75+(gifMode?87:65)*i;RECT a={l,y+10,l+(gifMode?84:62),y+41};
             WCHAR fps[20];StringCchPrintfW(fps,20,L"%d",fpsList[i]);
-            text(a,fps,hotChoice>=70&&hotChoice<=73?hotChoice==70+i:i==effectiveRate,70+i);if(hit(a))id=70+i;
+            text(a,fps,hotChoice>=70&&hotChoice<=73?hotChoice==70+i:i==effectiveRate,70+i);
+            a.left--;a.right+=2;a.top-=3;a.bottom+=3;
+            if(hit(a))id=70+i;
         }
         text({x+6,y+53,x+72,y+86},L"清晰度",false);
         cell(1,0,74,L"720p",!quality,false);cell(1,1,75,L"1080p",quality==1,false);cell(1,2,76,L"原尺寸",quality==2,false);
@@ -1014,6 +1042,7 @@ int panelControl(POINT pt,HDC dc=nullptr){
         text({x+5,y+97,x+181,y+128},desc,false);
         RECT mp{ x+185,y+98,x+257,y+128 },gif{ x+261,y+98,x+333,y+128 };
         text(mp,L"MP4",choiceGroup(hotChoice)==78?hotChoice==78:!gifMode,78);text(gif,L"GIF",choiceGroup(hotChoice)==78?hotChoice==79:gifMode,79);
+        InflateRect(&mp,2,3);InflateRect(&gif,2,3);
         if(hit(mp))id=78;if(hit(gif))id=79;
         RECT go={x+12,y+139,x+334,y+175};if(dc&&hotChoice==77)InflateRect(&go,-4,-2);
         if(dc){
@@ -1174,7 +1203,12 @@ void present(HDC front,RECT dirty){
             }
         }
     }
-    Draft::draw(dc,r);
+    if(editor&&dragKind==2){
+        int saved=SaveDC(dc);
+        IntersectClipRect(dc,region.left,region.top,region.right,region.bottom);
+        Draft::draw(dc,r);
+        RestoreDC(dc,saved);
+    }else Draft::draw(dc,r);
     drawSize(dc,r);
     if(selected&&(!dragKind||dragKind==4)){
         drawToolbar(dc);panelControl({},dc);
@@ -1395,9 +1429,38 @@ void selectionMenu(POINT p){
     if(action==2)copySingle();
 }
 int edgeAt(POINT p){
-    if(!selected||changed||tool!=Move)return 0;
-    int pad=MulDiv(6,borderDpi,96);RECT a=region;InflateRect(&a,pad,pad);if(!PtInRect(&a,p))return 0;
-    return (abs(p.x-region.left)<pad?1:abs(p.x-region.right)<pad?2:0)|(abs(p.y-region.top)<pad?4:abs(p.y-region.bottom)<pad?8:0);
+    if(!selected)return 0;
+    int dpi=limit(borderDpi,96,192),pad=MulDiv(6,dpi,96);
+    RECT a=region;InflateRect(&a,pad,pad);if(!PtInRect(&a,p))return 0;
+    // Keep strokes near the inside edge usable. Give the midpoint handles
+    // and the inset grips at monitor edges their full hit targets.
+    int l=abs(p.x-region.left),r=abs(p.x-region.right),t=abs(p.y-region.top),b=abs(p.y-region.bottom);
+    if(lo(l,r)>=pad&&lo(t,b)>=pad)return 0;
+    int px=pad,py=pad;
+    if(tool!=Move&&PtInRect(&region,p)){
+        RECT monitor=displayFor(p,region).area;
+        int slop=MulDiv(9,dpi,96);
+        if(!(hgt(region)>MulDiv(90,dpi,96)&&abs(p.y-(region.top+region.bottom)/2)<=slop)&&
+           (l<=r?region.left!=monitor.left:region.right!=monitor.right))px=MulDiv(3,dpi,96);
+        if(!(wid(region)>MulDiv(90,dpi,96)&&abs(p.x-(region.left+region.right)/2)<=slop)&&
+           (t<=b?region.top!=monitor.top:region.bottom!=monitor.bottom))py=MulDiv(3,dpi,96);
+    }
+    return (lo(l,r)<px?(l<=r?1:2):0)|(lo(t,b)<py?(t<=b?4:8):0);
+}
+void refreshCrop(){
+    imageEdit.radius=lo(imageEdit.radius,radiusLimit());
+    if(!manualBar)getBar();
+    if(editor)Draft::update(true);
+    material(strip,bar,night,false);
+    if(panel.dc){
+        if(!showPanel())hidePanel();
+        opening=1;
+    }
+    queueText();
+}
+int savedSlider=0;
+int& sliderValue(int id){
+    return id==61?diam:id==62?grain:id==63?thickness:id==64?txtSize:imageEdit.radius;
 }
 void slideTo(int x){
     int p=limit(toolDip(x-pane.left)-80,0,189);
@@ -1431,9 +1494,14 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
     if(m==WM_COMMAND&&editor&&(HWND)lp==editor&&HIWORD(key)==EN_CHANGE){Draft::update();return 0;}
     if(m==WM_CAPTURECHANGED||m==WM_CANCELMODE){
         Draft::moving=Draft::selecting=false;
-        if(m==WM_CANCELMODE&&(held>=0||hotChoice||sliding)){
+        if(held>=0||hotChoice||sliding){
+            if(sliding){
+                sliderValue(sliding)=savedSlider;
+                if(sliding==64&&editor)Draft::update();
+                if(sliding==65){queueText();InvalidateRect(screen,&region,FALSE);}
+            }
             held=-1;hotChoice=sliding=0;panelMotion={};
-            if(GetCapture()==w)ReleaseCapture();
+            if(m==WM_CANCELMODE&&GetCapture()==w)ReleaseCapture();
             redrawPart(bar);if(panel.dc)redrawPart(pane);return 0;
         }
     }
@@ -1476,7 +1544,8 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
         path.delta=rest;
         return 0;
     }
-    if(m==WM_MOUSEWHEEL&&selected&&!dragKind&&!changed&&tool==Move&&held<0){
+    if(m==WM_MOUSEWHEEL&&selected&&!dragKind&&held<0&&!sliding&&!hotChoice&&
+       !Draft::moving&&!Draft::selecting){
         p.x-=originX;p.y-=originY;
         if(!PtInRect(&region,p)||PtInRect(&bar,p)||(panel.dc&&PtInRect(&pane,p)))return 0;
         wheelDelta+=GET_WHEEL_DELTA_WPARAM(key);
@@ -1488,16 +1557,13 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
             a=hi(0,a-delta);b=lo(extent,b+delta);
         };
         resize(region.left,region.right,frame.w);resize(region.top,region.bottom,frame.h);
-        imageEdit.radius=lo(imageEdit.radius,radiusLimit());
-        if(!manualBar)lens();queueText();InvalidateRect(w,nullptr,FALSE);return 0;
+        refreshCrop();InvalidateRect(w,nullptr,FALSE);return 0;
     }
     if(m==WM_MOUSEMOVE||m==WM_LBUTTONDOWN||m==WM_LBUTTONUP){
         if(m==WM_MOUSEMOVE&&!selected&&!dragKind&&p.x==pointerPx.x&&p.y==pointerPx.y)return 0;
         pointerPx=p;
     }
-    if((m==WM_CAPTURECHANGED||m==WM_CANCELMODE)&&(held>=0||hotChoice||sliding)){
-        held=-1;hotChoice=sliding=0;panelMotion={};redrawPart(bar);if(panel.dc)redrawPart(pane);return 0;
-    }
+    if(m==WM_RBUTTONUP&&(hotChoice||sliding))return captureProc(w,WM_CANCELMODE,0,0);
     if((m==WM_SYSKEYDOWN||m==WM_SYSKEYUP||m==WM_KEYDOWN||m==WM_KEYUP)&&key&&
        key==Keys::items[Keys::Bypass].value&&!selected&&!dragKind&&!fullMode){
         bool down=m==WM_SYSKEYDOWN||m==WM_KEYDOWN;
@@ -1507,7 +1573,11 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
         return 0;
     }
     if(m==WM_KEYDOWN||m==WM_SYSKEYDOWN){
-        if(held>=0||hotChoice||sliding)return 0;
+        if(held>=0||hotChoice||sliding){
+            if(hotChoice&&Keys::event(Keys::Edit,key)==Keys::Leave)
+                captureProc(w,WM_CANCELMODE,0,0);
+            return 0;
+        }
         int id=Keys::event(!selected?Keys::Before:tool==Record?Keys::Video:Keys::Edit,key);
         if(id==Keys::None)return m==WM_SYSKEYDOWN?DefWindowProcW(w,m,key,lp):0;
         bool repeat=(lp&(1LL<<30))!=0;
@@ -1582,11 +1652,11 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
             if(option<0)return 0;
             opening=1;
             int group=choiceGroup(option);
-            if(motion()&&(group==10||group==70||group==74||group==78))
-                panelMotion.aim(group,p.x,currentIndex(group),panelIndex(option));
+            if(motion()&&(group==10||group==70||group==74||group==78||group==81))
+                panelMotion.aim(group,p.x,group==81?panelIndex(option):currentIndex(group),panelIndex(option));
             else panelMotion.track=0;
             SetCapture(w);hotChoice=option;pointX=p.x;panelMotion.begin(option);panelMotion.contactY=p.y;
-            if(option>=61&&option<=65){sliding=option;slideTo(p.x);}
+            if(option>=61&&option<=65){sliding=option;savedSlider=sliderValue(option);slideTo(p.x);}
             redrawPart(pane);return 0;
         }
         int cmd=buttonAt(p);
@@ -1595,13 +1665,16 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
             heldSince=opticsNow();heldPressure=motion()?0:1;animate();
             SetCapture(w);redrawPart(bar);return 0;
         }
-        if(editor&&Draft::start(p))return 0;
-        if(editor&&!commitText(true))return 0;
-        bool editing=selected&&PtInRect(&region,p)&&tool>=ShapeTool&&tool<=TextTool;
-        if(!editing)hidePanel();
+        hotEdge=edgeAt(p);
+        if(!hotEdge){
+            if(editor&&Draft::start(p))return 0;
+            if(editor&&!commitText(true))return 0;
+            bool editing=selected&&PtInRect(&region,p)&&tool>=ShapeTool&&tool<=TextTool;
+            if(!editing)hidePanel();
+        }
         int character=selected&&tool==Move&&!Keys::down(Keys::Carry,key)?wordAt(p):-1;
         int anchor=Keys::down(Keys::SelectMore,key)?first:-1;
-        first=last=-1;down=previous=p;oldRegion=region;hotEdge=edgeAt(p);
+        first=last=-1;down=previous=p;oldRegion=region;
         if(character>=0&&PtInRect(&region,p))hotEdge=0;
         if(hotEdge){freeText();dragKind=2;}
         else if(!selected||!PtInRect(&region,p)){
@@ -1623,7 +1696,7 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
             if(tool==Mask)prepareMask();
             dragKind=3;brush(p);
         }else if(character>=0){first=anchor>=0?anchor:character;last=character;dragKind=4;SetCursor(LoadCursorW(nullptr,IDC_IBEAM));}
-        else if(!changed){freeText();dragKind=5;}
+        else if(tool==Move){freeText();dragKind=5;}
         if(dragKind)SetCapture(w);
         InvalidateRect(w,dragKind==4?&region:nullptr,FALSE);return 0;
     }
@@ -1663,7 +1736,7 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
             if(int group=panelMotion.track){
                 if(abs(p.x-panelMotion.origin)>toolPx(3))panelMotion.dragging=true;
                 if(panelMotion.dragging){
-                    float center=group==10?49.f:group==78?221.f:group==70&&!gifMode?106.f:117.f;
+                    float center=group==10||group==81?49.f:group==78?221.f:group==70&&!gifMode?106.f:117.f;
                     panelMotion.dragAt=Liquid::greater(0,Liquid::lesser(float(panelMax(group)),
                                         (toolDip(p.x-pane.left)-center)/panelStep(group)));
                 }
@@ -1674,8 +1747,8 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
             if(m==WM_LBUTTONUP){
                 int cmd=hotChoice;bool wasSliding=sliding!=0;
                 if(int group=panelMotion.track)
-                    panelMotion.settle(cmd==next?panelIndex(cmd):currentIndex(group));
-                panelMotion.choice=wasSliding?0:cmd;panelMotion.finish();
+                    panelMotion.settle(cmd==next||group==81?panelIndex(cmd):currentIndex(group));
+                panelMotion.choice=wasSliding||(!panelMotion.track&&cmd!=next)?0:cmd;panelMotion.finish();
                 sliding=hotChoice=0;ReleaseCapture();
                 if(wasSliding){if(cmd!=65&&!rememberSoon())say(screen,L"参数未能保存。");}
                 else if(cmd==next){
@@ -1692,7 +1765,8 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
             redrawPart(pane);return 0;
         }
         if(!dragKind){
-            if(Draft::contains(p)&&!PtInRect(&bar,p)&&!panelControl(p)){
+            int edge=edgeAt(p);
+            if(!edge&&Draft::contains(p)&&!PtInRect(&bar,p)&&!panelControl(p)){
                 SetCursor(LoadCursorW(nullptr,PtInRect(&draftRect,p)?IDC_IBEAM:IDC_SIZEALL));return 0;
             }
             if(panelControl(p)){SetCursor(LoadCursorW(nullptr,IDC_HAND));return 0;}
@@ -1701,7 +1775,6 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
             if(!selected&&!fullMode){
                 updatePreview(w,p);
             }
-            int edge=edgeAt(p);
             SetCursor(LoadCursorW(nullptr,b>=0?IDC_HAND:edge?((edge&3)&&(edge&12)?((edge==5||edge==10)?IDC_SIZENWSE:IDC_SIZENESW):edge&3?IDC_SIZEWE:IDC_SIZENS):
                 selected&&(tool==TextTool||(tool==Move&&wordAt(p)>=0))?IDC_IBEAM:IDC_CROSS));
             return 0;
@@ -1712,10 +1785,14 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
             manualDrag|=abs(p.x-down.x)>3||abs(p.y-down.y)>3;
             if(manualDrag)region=between(p,down);
         }else if(dragKind==2){
-            if(hotEdge&1)region.left=lo(p.x,region.right-4);
-            if(hotEdge&2)region.right=hi(p.x,region.left+4);
-            if(hotEdge&4)region.top=lo(p.y,region.bottom-4);
-            if(hotEdge&8)region.bottom=hi(p.y,region.top+4);
+            // Preserve the cursor-to-handle offset (including inset grips).
+            auto edge=[](int start,int point,int anchor,int end){
+                return point==0||point==end?point:limit(start+point-anchor,0,end);
+            };
+            if(hotEdge&1)region.left=lo(edge(oldRegion.left,p.x,down.x,frame.w),region.right-4);
+            if(hotEdge&2)region.right=hi(edge(oldRegion.right,p.x,down.x,frame.w),region.left+4);
+            if(hotEdge&4)region.top=lo(edge(oldRegion.top,p.y,down.y,frame.h),region.bottom-4);
+            if(hotEdge&8)region.bottom=hi(edge(oldRegion.bottom,p.y,down.y,frame.h),region.top+4);
         }else if(dragKind==3)brush(p);
         else if(dragKind==6)Marks::update(p,m==WM_LBUTTONUP);
         else if(dragKind==4){
@@ -1735,13 +1812,11 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
             int k=dragKind;dragKind=0;ReleaseCapture();edit.clear();
             selected=wid(region)>=4&&hgt(region)>=4;
             if(!selected)region={};
-            imageEdit.radius=lo(imageEdit.radius,radiusLimit());
             if(selected){
-                if(k==3||k==6||manualBar){
+                if(k==3||k==6){
                     material(strip,bar,night,false);
                     if(panel.dc)material(panel,pane,panelNight,true);
-                }else lens();
-                if(k!=3&&k!=6)queueText();
+                }else refreshCrop();
             }
             InvalidateRect(w,nullptr,FALSE);
         }else if(dragKind!=3&&!EqualRect(&before,&region)){

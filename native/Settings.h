@@ -1026,8 +1026,9 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         if(partial&&gesture.id>=0)refreshMotion(w);else InvalidateRect(w,nullptr,FALSE);
         return 0;
     }
-    if((m==WM_CAPTURECHANGED&&pressed>=0)||m==WM_KILLFOCUS){
+    if(((m==WM_CAPTURECHANGED||m==WM_CANCELMODE)&&pressed>=0)||m==WM_KILLFOCUS){
         partial=false;pressed=-1;gesture={};listening=false;InvalidateRect(w,nullptr,FALSE);
+        if(m==WM_CANCELMODE&&!simulated&&GetCapture()==w)ReleaseCapture();
     }
     if(m==WM_KEYDOWN||m==WM_SYSKEYDOWN){
         partial=false;

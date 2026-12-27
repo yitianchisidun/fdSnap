@@ -238,7 +238,28 @@ int surfaceChecks(bool movie){
     if(fabsf(panelMotion.index(replayClock)-midway)>.001f)return 637;
     mouse(WM_LBUTTONUP,pane.left-20,pane.top-20);replayClock+=500;animateStep();
     if(rate!=3||panelMotion.track||panelMotion.choice)return 638;
-    rate=priorRate;gifMode=priorGif;tool=priorTool;replayClock=0;hidePanel();
+    rate=priorRate;gifMode=priorGif;replayClock=0;hidePanel();
+    // A cancelled preview must restore the value, even if capture was
+    // lost to a different window instead of an explicit Escape.
+    int oldStyle=style;style=1;
+    for(int cmd=61;cmd<=65;cmd++){
+        tool=cmd<=62?Mask:cmd==63?PenTool:cmd==64?TextTool:Adjust;
+        lens();if(!showPanel())return 940;
+        opening=1;
+        int prior=sliderValue(cmd),y=pane.top+toolPx(cmd==61?63:cmd==62?100:25);
+        mouse(WM_LBUTTONDOWN,pane.left+toolPx(80),y);
+        if(sliding!=cmd)return 941;
+        int x=pane.left+toolPx(sliderValue(cmd)==prior?269:80);
+        mouse(WM_MOUSEMOVE,x,y);
+        if(sliderValue(cmd)==prior)return 942;
+        if(cmd==62||cmd==65){
+            if(GetCapture()==screen)ReleaseCapture();
+            captureProc(screen,WM_CAPTURECHANGED,0,0);
+        }else captureProc(screen,WM_KEYDOWN,VK_ESCAPE,0);
+        if(sliding||hotChoice||panelMotion.choice||sliderValue(cmd)!=prior||!panel.dc)return 943;
+        hidePanel();
+    }
+    style=oldStyle;tool=priorTool;
     // Same light, opposite travel. No chromatic cast on uniform gray.
     // Ink should split at the lens edges, nearby colors should reflect.
     Surface atlas;
@@ -410,6 +431,17 @@ int surfaceChecks(bool movie){
         if(!optical&&(s.night||s.plate.pixels[s.inset*s.width+s.inset]!=MenuStyle::solid))return fail(554);
         s.draw();
         if(s.face.pixels[0]||s.face.pixels[s.height*s.width-1])return fail(541);
+        auto clearOutside=[&](){
+            if(!tray)return true;
+            float radius=MenuStyle::radius*s.dpi/96.f;
+            for(int y=0;y<s.height;y++)for(int x=0;x<s.width;x++){
+                float u=Liquid::positive(s.pad+radius-lo(x,s.width-1-x)-.5f);
+                float v=Liquid::positive(s.pad+radius-lo(y,s.height-1-y)-.5f);
+                if(u*u+v*v>=(radius+.5f)*(radius+.5f)&&s.face.pixels[y*s.width+x])return false;
+            }
+            return true;
+        };
+        if(!clearOutside())return fail(909);
         if(tray&&!recording){
             bool found=false;
             for(int i=0;i<s.count;i++)found|=s.rows[i].id==kOpenFolder;
@@ -421,7 +453,7 @@ int surfaceChecks(bool movie){
             if(optical?(alpha>=250||alpha<=195):alpha!=255)return fail(621);
             if(optical){
                 s.diffused=true;s.rendered=false;s.draw();
-                if((s.face.pixels[sample]>>24)>=alpha)return fail(622);
+                if(!clearOutside()||(s.face.pixels[sample]>>24)>=alpha)return fail(622);
                 s.diffused=false;s.rendered=false;s.draw();
             }
         }
@@ -445,7 +477,7 @@ int surfaceChecks(bool movie){
         if(optical){
             U rest=s.face.pixels[probe];
             s.pressed=focus;s.draw();
-            if(s.face.pixels[probe]==rest||(!s.night&&luminance(s.face.pixels[probe])<150))return fail(560);
+            if(!clearOutside()||s.face.pixels[probe]==rest||(!s.night&&luminance(s.face.pixels[probe])<150))return fail(560);
             s.pressed=-1;s.draw();
             if(s.face.pixels[probe]!=rest)return fail(561);
         }
@@ -459,6 +491,19 @@ int surfaceChecks(bool movie){
             if((!offset&&atlas.w!=space)||atlas.w>space||atlas.h+offset>lineup.h)return fail(543+col);
             BitBlt(lineup.dc,col*slot,offset,atlas.w,atlas.h,atlas.dc,0,0,SRCCOPY);
             GdiFlush();
+        }
+        if(tray&&optical&&file&&!lstrcmpW(file,L"fdSnap-tray-settings.png")){
+            Surface pair;
+            if(!pair.create(s.width*2,s.height))return fail(912);
+            for(int mode=0;mode<2;mode++){
+                U behind=mode?0x17191e:0xffffff;
+                for(int y=0;y<s.height;y++)for(int x=0;x<s.width;x++){
+                    U p=s.face.pixels[y*s.width+x],opacity=p>>24;
+                    pair.pixels[y*pair.w+mode*s.width+x]=(p&0xffffff)+blend(behind,0,opacity+(opacity==255));
+                }
+            }
+            if(!shot(pair,L"fdSnap-tray-edges.png"))return fail(913);
+            pair.clear();
         }
         ok=!file||shot(atlas,file);
         atlas.clear();return ok;
@@ -489,6 +534,12 @@ int surfaceChecks(bool movie){
     Theme::select(-1);
     if(!menuTest(trayMenu(),L"fdSnap-menu-graphite.png",true,0,96,true))return menuFailure;
     if(!menuTest(trayMenu(),L"fdSnap-tray.png",false,0,96,true))return 452;
+    HMENU setupMenu=trayMenu();
+    int setup=-1;
+    for(int i=0;i<GetMenuItemCount(setupMenu);i++)if(GetMenuItemID(setupMenu,i)==kSetup)setup=i;
+    DestroyMenu(setupMenu);
+    if(setup<0||!menuTest(trayMenu(),L"fdSnap-tray-settings.png",true,setup,96,true)||
+       !menuTest(trayMenu(),L"fdSnap-tray-settings-solid.png",false,setup,96,true))return 910;
     {
         Popup::Sheet compact;
         HMENU actions=Pins::contextMenu(&samplePin);
@@ -509,7 +560,8 @@ int surfaceChecks(bool movie){
         canvas(0x121725,0xa8ddee);
     }
     for(int scale:scalesForMenus){
-        if(!menuTest(trayMenu(),nullptr,true,1,scale,true)||
+        if(!menuTest(trayMenu(),nullptr,false,setup,scale,true)||
+           !menuTest(trayMenu(),nullptr,true,setup,scale,true)||
            !menuTest(Pins::contextMenu(&samplePin),nullptr,true,1,scale))return 450;
     }
     // Compare actual premultiplied command pixels against the body before
@@ -726,10 +778,25 @@ int surfaceChecks(bool movie){
             if(toolDpi!=dpi||!strip.dc||!showPanel()||pane.top<=bar.bottom||wid(pane)!=toolPx(346))return 237;
             if(buttonAt({panelAnchor(),bar.top+toolPx(25)})!=tool)return 238;
             auto option=[&](int x,int y){return panelControl({pane.left+toolPx(x),pane.top+toolPx(y)});};
+            // Sweep physical pixels through every seam (including fractional DPI).
+            auto continuous=[&](int group,int left,int right,int y){
+                for(int dx=toolPx(left);dx<toolPx(right);dx++){
+                    int cmd=panelControl({pane.left+dx,pane.top+toolPx(y)});
+                    if(choiceGroup(cmd)!=group)return false;
+                }
+                return true;
+            };
+            if(t==Mask&&!continuous(10,10,336,26))return 935;
+            if(t==Adjust&&!continuous(81,10,336,61))return 936;
+            if(t==ShapeTool&&(!continuous(90,10,336,24)||!continuous(90,10,336,44)||
+                             !continuous(90,10,336,60)||!continuous(100,24,269,136)))return 937;
+            if((t==TextTool||t==PenTool)&&!continuous(100,24,269,63))return 938;
+            if(t==Record&&(!continuous(70,76,331,25)||!continuous(74,76,331,70)||
+                          !continuous(78,186,332,113)))return 939;
             if(t==Record&&(option(238,153)!=77||option(300,27)!=73))return 239;
             if(t==Record){
                 int stored=rate;rate=3;gifMode=true;
-                if(option(302,26)!=72||option(107,26)!=70)return 289;
+                if(!continuous(70,76,331,25)||option(302,26)!=72||option(107,26)!=70)return 289;
                 captureProc(screen,WM_KEYDOWN,VK_RIGHT,0);
                 if(rate!=3)return 290;
                 captureProc(screen,WM_KEYDOWN,VK_LEFT,0);

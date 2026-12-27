@@ -174,6 +174,43 @@ int selectionChecks(){
     StringCchCopyW(sample.path,kMax,L"fdSnap-adjust.png");if(!writePng(&sample))return 125;
     if(same(785,97)||!same(895,140))return 127;
     adjustImage(85);hidePanel();
+    // All four transforms share the same drag surface. Crossing a button
+    // never applies it, and the two mirrors can be toggled independently.
+    for(int pass=0;pass<3;pass++){
+        glass=pass!=0;replayClock=pass==2?0:1000;
+        imageEdit={};tool=Adjust;lens();
+        if(!showPanel())return 924;
+        opening=1;
+        auto act=[&](UINT msg,int dx,int dy=62){mouse(msg,pane.left+toolPx(dx),pane.top+toolPx(dy));};
+        auto tick=[&](int ms){if(replayClock){replayClock+=ms;animateStep();}};
+        act(WM_LBUTTONDOWN,49);tick(126);
+        act(WM_MOUSEMOVE,131);act(WM_MOUSEMOVE,172);tick(16);
+        if(imageEdit.any()||hotChoice!=83)return 925;
+        if(replayClock&&(!panelMotion.dragging||fabsf(panelMotion.index(replayClock)-1.5f)>.02f))return 926;
+        paint();
+        if(pass<2){
+            StringCchCopyW(sample.path,kMax,pass?L"fdSnap-flip-drag.png":L"fdSnap-flip-solid.png");
+            if(!writePng(&sample))return 927;
+        }
+        act(WM_MOUSEMOVE,295);act(WM_LBUTTONUP,295);
+        if(imageEdit.turns||imageEdit.mirrorX||!imageEdit.mirrorY||hotChoice)return 928;
+        tick(450);
+        act(WM_LBUTTONDOWN,295);act(WM_MOUSEMOVE,213);act(WM_LBUTTONUP,213);tick(450);
+        if(imageEdit.turns||!imageEdit.mirrorX||!imageEdit.mirrorY)return 929;
+        act(WM_LBUTTONDOWN,213);act(WM_MOUSEMOVE,49);act(WM_LBUTTONUP,295,99);tick(450);
+        if(imageEdit.turns||!imageEdit.mirrorX||!imageEdit.mirrorY)return 930;
+        act(WM_LBUTTONDOWN,213);act(WM_MOUSEMOVE,49);
+        captureProc(screen,WM_KEYDOWN,VK_ESCAPE,0);act(WM_LBUTTONUP,49);
+        if(hotChoice||imageEdit.turns||!panel.dc||!imageEdit.mirrorX||!imageEdit.mirrorY)return 931;
+        act(WM_LBUTTONDOWN,295,99);act(WM_LBUTTONUP,295,99);
+        if(imageEdit.any())return 932;
+        act(WM_LBUTTONDOWN,213);act(WM_MOUSEMOVE,49);act(WM_LBUTTONUP,131);tick(450);
+        if(imageEdit.turns!=1||imageEdit.mirrorX||imageEdit.mirrorY||panelMotion.track)return 933;
+        act(WM_LBUTTONDOWN,49);act(WM_LBUTTONUP,49);tick(450);
+        if(imageEdit.any())return 934;
+        hidePanel();replayClock=0;
+    }
+    glass=false;lens();
     mouse(WM_LBUTTONDOWN,784,96);mouse(WM_LBUTTONUP,766,70);
     if(!selected||region.top!=70||region.left!=766)return 107;
     captureProc(screen,WM_MOUSEWHEEL,MAKEWPARAM(0,-120),MAKELPARAM(180,86));

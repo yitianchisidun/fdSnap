@@ -6,7 +6,7 @@ void selectionOutline(Graphics& g){
     if(w<=0||h<=0||region.left<0||region.top<0||region.right>frame.w||region.bottom>frame.h)return;
     const bool settled=steadySelection();
     const bool hoverOnly=!selected&&!dragKind;
-    const bool sizing=(tool==Move&&!changed&&(settled||dragKind==1||dragKind==2));
+    const bool sizing=settled||dragKind==1||dragKind==2;
     const float scale=limit(borderDpi,96,192)/96.f;
     float x0=region.left-1.f,y0=region.top-1.f,x1=(float)region.right,y1=(float)region.bottom;
     // Inset grips at physical edges so full-screen selections remain adjustable.

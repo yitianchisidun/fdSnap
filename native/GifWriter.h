@@ -1,4 +1,5 @@
 #pragma once
+#include <emmintrin.h>
 // Streaming GIF89a. The previous indexed image lets static regions stay off disk.
 struct GifWriter {
     HANDLE file=INVALID_HANDLE_VALUE;
@@ -40,19 +41,47 @@ struct GifWriter {
         put(3);put(1);word(0);put(0);
         return status;
     }
+    static BYTE palette(const BYTE* src){
+        int blue=src[0],g=src[1],red=src[2];
+        int dr=red-g,db=blue-g;
+        return BYTE(dr*dr+db*db<285?216+((red+2*g+blue)*39+510)/1020:
+                    ((red+25)/51*36+(g+25)/51*6+(blue+25)/51));
+    }
     HRESULT frame(const BYTE* dib,int delay,bool initial){
         int l=w,t=h,r=-1,b=-1;
         for(int y=0;y<h;y++){
             const BYTE* src=dib+(h-y-1)*w*4;
             BYTE* dst=indices+y*w;
-            for(int x=0;x<w;x++,src+=4){
-                int blue=src[0],g=src[1],red=src[2];
-                int dr=red-g,db=blue-g;
-                int index=dr*dr+db*db<285?216+((red+2*g+blue)*39+510)/1020:
-                    ((red+25)/51*36+(g+25)/51*6+(blue+25)/51);
-                if(!initial&&dst[x]==BYTE(index))continue;
-                dst[x]=BYTE(index);
-                if(x<l)l=x;if(x>r)r=x;if(y<t)t=y;if(y>b)b=y;
+            for(int x=0;x<w;){
+                // Quantize repeated pixels once. Fall back to the exact same
+                // per-pixel path for a non-uniform group or partial row.
+                int count=w-x<8?w-x:8;
+                if(count==8){
+                    auto a=_mm_loadu_si128((const __m128i*)src);
+                    auto second=_mm_loadu_si128((const __m128i*)(src+16));
+                    auto v=_mm_shuffle_epi32(a,0);
+                    auto equal=_mm_and_si128(_mm_cmpeq_epi8(a,v),_mm_cmpeq_epi8(second,v));
+                    if(_mm_movemask_epi8(equal)==65535){
+                        uint64_t run=uint64_t(palette(src))*0x0101010101010101ULL;
+                        uint64_t prior=0;
+                        if(!initial)CopyMemory(&prior,dst+x,8);
+                        if(initial||prior!=run){
+                            if(initial){l=0;r=w-1;}
+                            else for(int i=0;i<8;i++)if(dst[x+i]!=BYTE(run)){
+                                if(x+i<l)l=x+i;if(x+i>r)r=x+i;
+                            }
+                            CopyMemory(dst+x,&run,8);
+                            if(y<t)t=y;if(y>b)b=y;
+                        }
+                        x+=8;src+=32;continue;
+                    }
+                }
+                for(int i=0;i<count;i++,x++,src+=4){
+                    BYTE index=palette(src);
+                    if(!initial&&dst[x]==index)continue;
+                    dst[x]=index;
+                    if(x<l)l=x;if(x>r)r=x;if(y<t)t=y;if(y>b)b=y;
+                }
             }
         }
         if(l>r)l=r=t=b=0;

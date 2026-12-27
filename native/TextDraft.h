@@ -179,6 +179,7 @@ bool commitText(bool accept){
     return true;
 }
 LRESULT CALLBACK inputProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
+    if(msg==WM_MOUSEWHEEL)return SendMessageW(screen,msg,wp,lp);
     if(msg==WM_ERASEBKGND)return 1;
     if(msg==WM_PAINT){ValidateRect(w,nullptr);return 0;}
     if(msg==WM_IME_REQUEST&&wp==IMR_QUERYCHARPOSITION&&lp){
@@ -199,6 +200,7 @@ LRESULT CALLBACK inputProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
             if(id==Keys::CancelText)SendMessageW(screen,WM_CANCELMODE,0,0);
             return 0;
         }
+        if(dragKind==2&&(id==Keys::Finish||id==Keys::CancelText))return 0;
         if(id==Keys::Finish||id==Keys::CancelText){commitText(id==Keys::Finish);return 0;}
         if(id==Keys::NewLine||id==Keys::ExtraLine){SendMessageW(w,EM_REPLACESEL,TRUE,(LPARAM)L"\r\n");return 0;}
     }

@@ -260,10 +260,50 @@ int editorChecks(bool interactive=false,bool demo=false){
     if(style!=4||Ink::solid()!=0x2255bb||Ink::current()!=Ink::defaults[0])return 401;
     drag(153,139,263,139);GdiFlush();
     for(int y=122;y<=156;y++)for(int x=153;x<=263;x++)if(frame.pixels[y*w+x]!=0x2255bb)return 402;
-    if(!shot(L"fdSnap-mask-color.png")||!Marks::step(false)||!same())return 403;
+    if(!shot(L"fdSnap-mask-color.png"))return 403;
+    // Hide the covered pixels outside the crop, edit at a different origin,
+    // then restore both histories without shifting or revealing the cover.
+    RECT full=region;Surface masked,twice;
+    if(!masked.take(frame,frame.bounds()))return 881;
+    auto identical=[&](const Surface& check){GdiFlush();return !memcmp(frame.pixels,check.pixels,w*h*4);};
+    drag(region.left,region.top,300,94);
+    if(!changed||region.left!=300||region.top!=94||!panel.dc||words||!identical(masked))return 882;
+    command(ShapeTool,{});Marks::type=Marks::Box;
+    drag(374,174,528,234);
+    if(identical(masked)||!twice.take(frame,frame.bounds()))return 883;
+    drag(region.left,region.top,full.left,full.top);
+    if(!EqualRect(&region,&full)||!identical(twice)||frame.pixels[139*w+212]!=0x2255bb)return 884;
+    command(Move,{});
+    drag(394,252,412,257);
+    if(region.left!=full.left+18||region.top!=full.top+5||!identical(twice))return 885;
+    drag(412,257,394,252);
+    if(!EqualRect(&region,&full)||!Marks::step(false)||!identical(masked)||!Marks::step(false)||!same())return 886;
+    if(!Marks::step(true)||!identical(masked)||!Marks::step(true)||!identical(twice))return 887;
+    if(!Marks::step(false)||!Marks::step(false)||!same())return 888;
+    masked.clear();twice.clear();command(Mask,{});opening=1;
     click(pane.left+213,pane.top+25);click(pane.left+317,pane.top+128);
     if(!Ink::dialog||!Ink::covering||style!=1)return 404;
     Ink::dismiss(false);if(style!=1)return 405;
+    // Pixelation stays in place through all four edges and all four corners.
+    style=0;drag(164,140,364,140);
+    if(same()||!masked.take(frame,frame.bounds()))return 899;
+    const int grips[]={1,2,4,8,5,6,9,10};
+    for(int grip:grips){
+        int x=grip&1?full.left:grip&2?full.right:(full.left+full.right)/2;
+        int y=grip&4?full.top:grip&8?full.bottom:(full.top+full.bottom)/2;
+        int dx=grip&1?-15:grip&2?15:0,dy=grip&4?-14:grip&8?14:0;
+        drag(x,y,x+dx,y+dy);
+        RECT want={full.left+(grip&1?dx:0),full.top+(grip&4?dy:0),
+                   full.right+(grip&2?dx:0),full.bottom+(grip&8?dy:0)};
+        if(!EqualRect(&region,&want)||!identical(masked)||!panel.dc)return 900+grip;
+        drag(x+dx,y+dy,x,y);
+        if(!EqualRect(&region,&full)||!identical(masked))return 911+grip;
+    }
+    drag(full.left,full.top,0,0);
+    if(region.left||region.top||!identical(masked))return 922;
+    drag(3,3,full.left+3,full.top+3);
+    if(!EqualRect(&region,&full)||!Marks::step(false)||!same())return 923;
+    masked.clear();
     // Start a fresh editing session after proving the mask undo restored every pixel.
     Marks::reset();changed=false;style=0;Ink::covers[0]=Ink::maskDefaults[0];
     click(button(TextTool),bar.top+20);click(186,121);
@@ -314,6 +354,12 @@ int editorChecks(bool interactive=false,bool demo=false){
     drag(edge,draftRect.top+10,edge+366,198);
     if(draftRect.left!=600||draftRect.top!=188||!panel.dc||!same())return 372;
     if(!shot(L"fdSnap-multiline.png"))return 373;
+    // Live multiline input must remain editable even if it temporarily overflows.
+    drag(region.right,region.bottom,704,74);
+    if(editor!=initial||!Draft::overflow||region.bottom!=74||!panel.dc||!same())return 889;
+    drag(region.right,region.bottom,full.right,full.bottom);
+    if(editor!=initial||Draft::overflow||wcscmp(Draft::text,L"评审通过\r\n第二行")||
+       !EqualRect(&region,&full)||!same())return 890;
     RECT textArea=draftRect;Surface expected;
     if(!expected.take(draftImage,draftImage.bounds()))return 357;
     if(Keys::match(Keys::Typing,Keys::chord(VK_RETURN,MOD_CONTROL))!=Keys::Finish||
@@ -325,8 +371,16 @@ int editorChecks(bool interactive=false,bool demo=false){
         U want=PtInRect(&textArea,{x,y})?expected.pixels[(y-textArea.top)*expected.w+x-textArea.left]:original.pixels[y*w+x];
         if(frame.pixels[y*w+x]!=want)return 359;
     }
+    Surface written;
+    if(!written.take(frame,frame.bounds()))return 891;
+    drag(region.left,region.top,98,62);
+    if(region.left!=98||region.top!=62||!identical(written)||!panel.dc||tool!=TextTool)return 892;
+    if(!shot(L"fdSnap-resize-edited.png"))return 893;
     click(button(Undo),bar.top+20);
-    if(!panel.dc||!same()||!Marks::step(true)||same())return 360;
+    if(!panel.dc||!same()||!Marks::step(true)||!identical(written))return 360;
+    drag(region.left,region.top,full.left,full.top);
+    if(!EqualRect(&region,&full)||!identical(written))return 894;
+    written.clear();
     click(236,232);
     if(!editor||!panel.dc)return 361;
     SetWindowTextW(editor,L"撤回本次输入");
@@ -341,6 +395,16 @@ int editorChecks(bool interactive=false,bool demo=false){
     if(bar.top!=125||!panel.dc||tool!=PenTool)return 366;
     RECT moved=bar;drag(510,282,702,312);
     if(!panel.dc||!EqualRect(&moved,&bar))return 367;
+    if(!written.take(frame,frame.bounds()))return 895;
+    drag(region.right,196,772,196);
+    if(region.right!=772||!identical(written))return 896;
+    auto roll=[&](int delta){SendMessageW(screen,WM_MOUSEWHEEL,MAKEWPARAM(0,delta),
+        MAKELPARAM(originX+512,originY+300));};
+    roll(-120);
+    if(region.right>=772||region.top<=full.top||!identical(written))return 897;
+    int shrunk=wid(region);roll(120);
+    if(wid(region)<=shrunk||!identical(written)||!EqualRect(&moved,&bar)||words)return 898;
+    written.clear();
     expected.clear();out.clear();original.clear();closeCapture();DestroyWindow(screen);screen=nullptr;
     return 0;
 }

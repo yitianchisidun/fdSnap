@@ -1,7 +1,36 @@
 #pragma once
 #include <cderr.h>
+#include "../native/VideoPixels.h"
+bool checkVideoPixels(){
+    // Compare packed SSE2 and tail pixels to an independent floating-point
+    // reference. Use non-uniform alpha bytes and a bottom-up DIB.
+    BYTE rgb[46*12*4],output[46*12*3/2+8];
+    DWORD seed=314159;
+    for(auto& value:rgb){seed=1664525*seed+1013904223;value=BYTE(seed>>24);}
+    for(int hd=0;hd<2;hd++)for(int w=32;w<=46;w+=2){
+        double kr=hd?.2126:.299,kb=hd?.0722:.114;
+        FillMemory(output,sizeof output,0xa5);
+        VideoPixels::convert(output,rgb,w,12,hd?VideoPixels::hd:VideoPixels::sd);
+        for(int y=0;y<12;y+=2)for(int x=0;x<w;x+=2){
+            double u=128,v=128;
+            for(int i=0;i<4;i++){
+                int col=x+(i&1),row=y+i/2;
+                auto p=rgb+4*((11-row)*w+col);
+                double luma=kr*p[2]+(1-kr-kb)*p[1]+kb*p[0];
+                if(fabs(output[row*w+col]-(16+219*luma/255))>.53)return false;
+                u+=28*(p[0]-luma)/(255*(1-kb));
+                v+=28*(p[2]-luma)/(255*(1-kr));
+            }
+            auto uv=output+w*12+w*(y/2)+x;
+            if(fabs(uv[0]-u)>.53||fabs(uv[1]-v)>.53)return false;
+        }
+        for(size_t i=w*18;i<sizeof output;i++)if(output[i]!=0xa5)return false;
+    }
+    return true;
+}
 // Deterministic capture fixtures. These paths do not read the desktop, clipboard, or preferences.
 int featureChecks(){
+    if(!checkVideoPixels())return 911;
     testing=true;glass=true;snap=false;
     GetModuleFileNameW(nullptr,root,kMax);wcsrchr(root,L'\\')[1]=0;loadIcons(true);
     WCHAR dest[kMax]{},exePath[kMax]{};
