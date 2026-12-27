@@ -1,4 +1,5 @@
 #pragma once
+#include <cderr.h>
 // Deterministic capture fixtures. These paths do not read the desktop, clipboard, or preferences.
 int featureChecks(){
     testing=true;glass=true;snap=false;
@@ -73,7 +74,21 @@ int featureChecks(){
         if(MovieExport::move(b,a)||exists(b))return 845;
         file=CreateFileW(a,GENERIC_READ,0,nullptr,OPEN_EXISTING,0,nullptr);
         char bytes[6];if(file==INVALID_HANDLE_VALUE||!ReadFile(file,bytes,6,&n,nullptr)||n!=6||memcmp(bytes,"fdSnap",6))return 846;
-        CloseHandle(file);DeleteFileW(a);
+        CloseHandle(file);
+        // The file picker is allowed to mutate its output even on cancel.
+        // The old target must survive both cancellation and dialog failure.
+        StringCchCopyW(MovieExport::destination,kMax,a);
+        for(int i=0;i<4;i++){
+            if(!GetTempFileNameW(temp,L"fds",0,b))return 875;
+            StringCchCopyW(movie.path,kMax,b);movie.gif=bool(i&1);
+            MovieExport::Staged staged(movie.path);
+            if(staged.error)return 876;
+            pendingExports++;MovieExport::choosing=true;
+            MovieExport::afterPicker(staged,false,i<2?0:FNERR_INVALIDFILENAME);
+            if(MovieExport::choosing||pendingExports||!exists(a)||exists(b)!=(i>=2))return 877;
+            if(i>=2)DeleteFileW(b);
+        }
+        DeleteFileW(a);
     }
     for(int axis=0;axis<2;axis++){
         const int w=240,h=320;
@@ -239,6 +254,17 @@ int featureChecks(){
     for(int cycle=0;cycle<12;cycle++){spin(120);spin(-120);}
     RECT after{};GetWindowRect(w,&after);
     if(!EqualRect(&initial,&after)||fabs(pin->zoom-beforeZoom)>.0001||pin->image.pixels[k]!=0xff24262a)return 455;
+    // Test the pointer near the far edge where independent rounding of
+    // the window size and the pointer offset used to drift by a pixel.
+    POINT edge{initial.right-2,initial.bottom-3};
+    double sx=(edge.x-initial.left+.5)/wid(initial),sy=(edge.y-initial.top+.5)/hgt(initial);
+    for(int step=0;step<60;step++){
+        pin->resize(edge,step<30?1.013:1./1.013);
+        GetWindowRect(w,&after);
+        if(fabs(edge.x+.5-after.left-sx*wid(after))>.50001||
+           fabs(edge.y+.5-after.top-sy*hgt(after))>.50001)return 891;
+    }
+    if(!EqualRect(&initial,&after))return 892;
     replayClock=1;
     spin(120);
     if(!pin->zooming||pin->goal<=beforeZoom)return 786;
@@ -247,6 +273,7 @@ int featureChecks(){
     spin(120);pin->advance(pin->clock+48);
     if(fabs(pin->goal-beforeZoom*1.12*1.12)>.00001)return 788;
     spin(-240);
+    if(pin->speed>0)return 893;
     for(int i=0;i<22&&pin->zooming;i++)pin->advance(pin->clock+16);
     GetWindowRect(w,&after);
     if(pin->zooming||fabs(pin->zoom-beforeZoom)>.000001||!EqualRect(&initial,&after))return 789;

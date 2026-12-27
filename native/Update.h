@@ -47,6 +47,12 @@ ULONGLONG version(const WCHAR* path){
     if(info)HeapFree(GetProcessHeap(),0,info);
     return result;
 }
+constexpr LPCWSTR installHint=L"安装时需退出应用，现有设置会保留。";
+constexpr LPCWSTR installAction=L"开始更新";
+void installTitle(WCHAR (&out)[96],ULONGLONG next){
+    StringCchPrintfW(out,96,L"更新到 fdSnap %u.%u.%u",
+        unsigned(next>>48),unsigned(next>>32)&65535,unsigned(next>>16)&65535);
+}
 bool busy(){return Delay::deadline||saving||pendingExports||Stitch::control||Pins::count||recording||IsWindowVisible(screen)||workerBusy||editor||(prefs&&!IsWindowEnabled(prefs));}
 bool acceptable(ULONGLONG next,ULONGLONG expected){
     return next>FDSNAP_VERSION_WORD&&(!expected||next==expected);
@@ -78,9 +84,8 @@ void apply(Package& p,ULONGLONG expected){
     else if(!acceptable(next,expected))say(prefs,L"所选版本与当前版本相同或更早，已取消更新。");
     else{
         WCHAR prompt[96];
-        StringCchPrintfW(prompt,96,L"更新到 fdSnap %u.%u.%u？",
-            unsigned(next>>48),unsigned(next>>32)&65535,unsigned(next>>16)&65535);
-        if(Notice::show(prefs,prompt,L"安装前会请你退出应用。现有设置将保留。",L"开始更新")==IDOK&&!busy()){
+        installTitle(prompt,next);
+        if(Notice::show(prefs,prompt,installHint,installAction,true)==IDOK&&!busy()){
             STARTUPINFOW si{sizeof(si)};PROCESS_INFORMATION pi{};
             started=CreateProcessW(path,nullptr,nullptr,nullptr,FALSE,0,nullptr,folder,&si,&pi)!=0;
             if(started){CloseHandle(pi.hThread);CloseHandle(pi.hProcess);}

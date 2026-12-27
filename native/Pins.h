@@ -1,6 +1,12 @@
 #pragma once
 // Pinned windows own a flattened copy of the selection. A pin never references the desktop.
+namespace Pref {
+ULONGLONG clockMs();
+bool startPinClock(HWND w);
+void stopPinClock(HWND w);
+}
 namespace Pins {
+constexpr UINT zoomTimerId=9;
 constexpr wchar_t name[]=L"fdSnap.Pin";
 long long pixels=0;
 int dockAxis(int at,int extent,int start,int end,int gap){
@@ -153,7 +159,7 @@ struct Pin {
     void stopZoom(){
         if(stripe.dc){GdiFlush();SecureZeroMemory(stripe.pixels,stripe.w*stripe.h*4);stripe.clear();}
         if(!zooming)return;
-        KillTimer(window,9);zooming=false;speed=0;
+        Pref::stopPinClock(window);KillTimer(window,zoomTimerId);zooming=false;speed=0;
         InvalidateRect(window,nullptr,FALSE);
     }
     void advance(ULONGLONG now){
@@ -172,37 +178,45 @@ struct Pin {
     }
     void nudge(POINT anchor,double factor){
         if(!zooming&&!motion()){resize(anchor,factor);return;}
-        auto now=GetTickCount64();
-        if(zooming)advance(now);
         double next=bound((zooming?goal:zoom)*factor);
-        if(!zooming&&fabs(next-zoom)<1e-9)return;
-        if(!zooming&&!SetTimer(window,9,15,nullptr)){place(anchor,next,false);return;}
-        if(speed*(next-zoom)<0)speed*=.18;
-        zooming=true;clock=now;pivot=anchor;goal=next;
+        if(!zooming){
+            if(fabs(next-zoom)<1e-9)return;
+            if(!Pref::startPinClock(window)&&!SetTimer(window,zoomTimerId,15,nullptr)){
+                place(anchor,next,false);return;
+            }
+            zooming=true;clock=Pref::clockMs();
+        }
+        // Coalesce wheel bursts. Never draw a stale target on reversal.
+        if(speed*(next-zoom)<=0)speed=0;
+        pivot=anchor;goal=next;
     }
     void resize(POINT anchor,double ratio,bool absolute=false){
         stopZoom();
         place(anchor,bound(absolute?ratio:zoom*ratio),absolute);
     }
     void place(POINT anchor,double next,bool absolute){
-        RECT r;GetWindowRect(window,&r);
+        RECT r{};
+        if(!GetWindowRect(window,&r)||IsRectEmpty(&r)){stopZoom();return;}
         if(!absolute&&next==zoom)return;
         int w=hi(4,int(image.w*next+.5)),h=hi(4,int(image.h*next+.5));
-        // Keep the same image sample under the pointer, including when
-        // zoom steps reverse. Integer rounding must not accumulate.
+        // Match the painter's pixel centers and the actual integer extent.
+        // Keep this fraction across frames, even when the wheel reverses.
+        auto offset=[](double fraction,int size){return int(round(fraction*size-.5));};
         if(absolute||!anchored||anchor.x!=wheelAnchor.x||anchor.y!=wheelAnchor.y||
-           abs(anchor.x-int(round(sourceX*zoom))-r.left)>1||abs(anchor.y-int(round(sourceY*zoom))-r.top)>1){
-            wheelAnchor=anchor;sourceX=(anchor.x-r.left)/zoom;sourceY=(anchor.y-r.top)/zoom;
+           anchor.x-offset(sourceX,wid(r))!=r.left||anchor.y-offset(sourceY,hgt(r))!=r.top){
+            wheelAnchor=anchor;
+            sourceX=(anchor.x-r.left+.5)/wid(r);
+            sourceY=(anchor.y-r.top+.5)/hgt(r);
         }
         anchored=!absolute;
-        int x=anchor.x-int(round(sourceX*next)),y=anchor.y-int(round(sourceY*next));
+        int x=anchor.x-offset(sourceX,w),y=anchor.y-offset(sourceY,h);
         double prior=zoom;zoom=next;
         if(!absolute&&x==r.left&&y==r.top&&w==wid(r)&&h==hgt(r))return;
-        if(!SetWindowPos(window,nullptr,x,y,w,h,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS)){
+        if(!SetWindowPos(window,nullptr,x,y,w,h,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS|SWP_NOREDRAW)){
             zoom=prior;anchored=false;stopZoom();return;
         }
         corners(w,h);
-        InvalidateRect(window,nullptr,FALSE);
+        RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_NOERASE|(IsWindowVisible(window)?RDW_UPDATENOW:0));
     }
     bool canJoin()const{return text&&!text->formula&&start>=0&&end>=0;}
     void singleLine(){
@@ -408,7 +422,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
     case WM_SHOWWINDOW:if(!k)pin->stopZoom();break;
     case WM_TIMER:
         if(k==6)readImage(pin);
-        else if(k==9)pin->advance(GetTickCount64());
+        else if(k==zoomTimerId)pin->advance(Pref::clockMs());
         return 0;
     case WM_ERASEBKGND:return 1;
     case WM_SETCURSOR:

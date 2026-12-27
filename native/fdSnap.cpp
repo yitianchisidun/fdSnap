@@ -503,7 +503,11 @@ SaveTask* chooseFile(HWND owner){
         OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.hwndOwner=owner;o.lpstrFile=t->path;o.nMaxFile=kMax;
         o.lpstrFilter=L"PNG 图片\0*.png\0";o.lpstrDefExt=L"png";o.lpstrInitialDir=folder;
         o.Flags=OFN_OVERWRITEPROMPT|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_DONTADDTORECENT;
-        if(!GetSaveFileNameW(&o)){delete t;return nullptr;}
+        if(!GetSaveFileNameW(&o)){
+            DWORD err=CommDlgExtendedError();delete t;
+            if(err)say(owner,L"无法打开保存窗口，图片尚未保存。");
+            return nullptr;
+        }
     }else{
         // Directory checks can involve a network share. Do this on the encoder thread.
         t->ensureDir=true;
@@ -1005,7 +1009,7 @@ int panelControl(POINT pt,HDC dc=nullptr){
         }
         text({x+6,y+53,x+72,y+86},L"清晰度",false);
         cell(1,0,74,L"720p",!quality,false);cell(1,1,75,L"1080p",quality==1,false);cell(1,2,76,L"原尺寸",quality==2,false);
-        int w,h;videoSize(region,quality,w,h);
+        int w,h;videoSize(region,quality,w,h,gifMode);
         WCHAR desc[80];StringCchPrintfW(desc,80,L"%d × %d · %d fps",w,h,gifMode?lo(fpsList[rate],30):fpsList[rate]);
         text({x+5,y+97,x+181,y+128},desc,false);
         RECT mp{ x+185,y+98,x+257,y+128 },gif{ x+261,y+98,x+333,y+128 };

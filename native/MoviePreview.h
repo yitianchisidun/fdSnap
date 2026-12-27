@@ -235,7 +235,7 @@ void open(const MONITORINFO& mi,int scale){
     Popup::background(face,0,height,clear);
     if(clear)Popup::rim(face,0,dpi);
     if(!stripBase.take(face,{0,px(140),width,height})){face.clear();return;}
-    int w,h;videoSize(movie.area,movie.quality,w,h);
+    int w,h;videoSize(movie.area,movie.quality,w,h,movie.gif);
     double k=fmin(double(px(W))/w,double(px(H))/h);
     int cw=hi(1,int(w*k+.5)),ch=hi(1,int(h*k+.5));
     int x=(width-cw)/2,y=px(8)+(px(H)-ch)/2;

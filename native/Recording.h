@@ -50,9 +50,14 @@ void startMovie(){
     RECT area=region;OffsetRect(&area,originX,originY);
     HMONITOR monitor=MonitorFromRect(&area,MONITOR_DEFAULTTONULL);
     MONITORINFO mi{sizeof(mi)};RECT clipped{};
-    int w,h;videoSize(area,quality,w,h);
+    int w,h;videoSize(area,quality,w,h,gifMode);
     if(!monitor||!GetMonitorInfoW(monitor,&mi)||!IntersectRect(&clipped,&area,&mi.rcMonitor)||!EqualRect(&clipped,&area)||w<32||h<32){
         say(screen,L"请在单个显示器内选取区域，输出宽高均须至少 32 像素。");return;
+    }
+    if(quality==2&&(wid(area)>w||hgt(area)>h)){
+        WCHAR note[160];
+        StringCchPrintfW(note,160,L"选区超过原尺寸录制上限。继续将缩小至 %d × %d，取消可重新框选。",w,h);
+        if(Notice::show(screen,L"选区超过 4K",note,L"缩小录制")!=IDOK||!selected||changed||!frame.dc)return;
     }
     if(!loadVideo()){say(screen,L"无法加载录屏模块。请检查本地缓存目录权限和系统媒体组件。");return;}
     movie={};movie.area=area;movie.fps=fpsList[rate];movie.quality=quality;movie.finalizing=MovieExport::finalizing;movie.gif=gifMode;

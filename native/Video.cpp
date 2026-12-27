@@ -4,6 +4,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include "Video.h"
 #include <mfapi.h>
+#include <codecapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <strsafe.h>
@@ -32,7 +33,7 @@ struct Capture {
         if(src)ReleaseDC(nullptr,src);
     }
     bool setup(VideoJob& job){
-        videoSize(job.area,job.quality,w,h);
+        videoSize(job.area,job.quality,w,h,job.gif);
         if(w<32||h<32||w>3840||h>3840)return false;
         if(!job.syntheticFrames&&!(src=GetDC(nullptr)))return false;
         dc=CreateCompatibleDC(src);
@@ -42,6 +43,17 @@ struct Capture {
         old=SelectObject(dc,dib);
         SetStretchBltMode(dc,HALFTONE);SetBrushOrgEx(dc,0,0,nullptr);
         return old!=nullptr;
+    }
+    bool copyFrom(HDC from,const RECT& area,DWORD op){
+        int sw=area.right-area.left,sh=area.bottom-area.top;
+        if(w<sw||h<sh)
+            return StretchBlt(dc,0,0,w,h,from,area.left,area.top,sw,sh,op)&&GdiFlush();
+        if(w-sw>1||h-sh>1||!BitBlt(dc,0,0,sw,sh,from,area.left,area.top,op)||!GdiFlush())return false;
+        // Bottom-up RGB32. Never read a desktop pixel outside the selection.
+        auto data=(DWORD*)pixels;
+        if(w>sw)for(int y=h-sh;y<h;y++)data[y*w+sw]=data[y*w+sw-1];
+        if(h>sh)CopyMemory(data,data+w,size_t(w)*4);
+        return true;
     }
     bool grab(VideoJob& job){
         auto a=job.area;
@@ -54,12 +66,23 @@ struct Capture {
             FillRect(dc,&marker,(HBRUSH)GetStockObject(BLACK_BRUSH));
             WCHAR n[64];StringCchPrintfW(n,64,L"fdSnap    %lu    %d fps",job.written,job.fps);
             TextOutW(dc,35,h/2,n,lstrlenW(n));
+            if(job.quality==2){
+                // Thin strokes pass through the same sampling path as the desktop.
+                // Use a separate synthetic DC, never the user's display.
+                HDC chart=CreateCompatibleDC(dc);
+                HBITMAP bmp=CreateCompatibleBitmap(dc,sw,sh);
+                if(!chart||!bmp){if(chart)DeleteDC(chart);if(bmp)DeleteObject(bmp);return false;}
+                auto oldChart=SelectObject(chart,bmp);
+                bool ok=BitBlt(chart,0,0,sw,sh,dc,0,0,SRCCOPY)!=FALSE;
+                for(int x=4;x<sw;x+=2)PatBlt(chart,x,sh/2+32,1,40,BLACKNESS);
+                for(int y=0;y<sh;y+=2)PatBlt(chart,sw/2+80,y,40,1,BLACKNESS);
+                PatBlt(chart,sw-1,0,1,sh,BLACKNESS);PatBlt(chart,0,sh-1,sw,1,BLACKNESS);
+                ok=ok&&copyFrom(chart,{0,0,sw,sh},SRCCOPY);
+                SelectObject(chart,oldChart);DeleteObject(bmp);DeleteDC(chart);
+                return ok;
+            }
             if(job.gif){GdiFlush();unsigned seed=7;for(int i=0;i<w*h/4;i++){seed=seed*1664525u+1013904223u;((uint32_t*)pixels)[i]=seed;}}
-        }else{
-            if(sw==w&&sh==h){
-                if(!BitBlt(dc,0,0,w,h,src,a.left,a.top,SRCCOPY|CAPTUREBLT))return false;
-            }else if(!StretchBlt(dc,0,0,w,h,src,a.left,a.top,sw,sh,SRCCOPY|CAPTUREBLT))return false;
-        }
+        }else return copyFrom(src,a,SRCCOPY|CAPTUREBLT);
         return GdiFlush()!=FALSE;
     }
 };
@@ -71,7 +94,7 @@ HRESULT type(IMFMediaType* t,GUID format,int w,int h,int fps){
     CHECK(MFSetAttributeRatio(t,MF_MT_FRAME_RATE,fps,1));
     return MFSetAttributeRatio(t,MF_MT_PIXEL_ASPECT_RATIO,1,1);
 }
-HRESULT start(Ref<IMFSinkWriter>& writer,DWORD& stream,const WCHAR* file,int w,int h,int fps,int quality,bool hw){
+HRESULT start(Ref<IMFSinkWriter>& writer,DWORD& stream,const WCHAR* file,int w,int h,int fps,int quality,bool hw,bool high=false){
     Ref<IMFAttributes> opts;
     CHECK(MFCreateAttributes(&opts.v,2));
     CHECK(opts->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,hw));
@@ -79,8 +102,11 @@ HRESULT start(Ref<IMFSinkWriter>& writer,DWORD& stream,const WCHAR* file,int w,i
     Ref<IMFMediaType> output,input;
     CHECK(MFCreateMediaType(&output.v));
     CHECK(type(output.v,MFVideoFormat_H264,w,h,fps));
-    int bitrate=int((int64_t)w*h*(fps+30)*(quality==0?65:quality==1?90:128)/1000);
-    CHECK(output->SetUINT32(MF_MT_AVG_BITRATE,bitrate<700000?700000:bitrate>80000000?80000000:bitrate));
+    if(high)CHECK(output->SetUINT32(MF_MT_MPEG2_PROFILE,eAVEncH264VProfile_High));
+    // Give small regions and dense text a larger bit budget at native size.
+    int bitrate=int((int64_t)w*h*(fps+30)*(quality==0?65:quality==1?90:196)/1000);
+    int floorRate=quality==2?2000000:700000,ceiling=quality==2?120000000:80000000;
+    CHECK(output->SetUINT32(MF_MT_AVG_BITRATE,bitrate<floorRate?floorRate:bitrate>ceiling?ceiling:bitrate));
     CHECK(writer->AddStream(output.v,&stream));
     CHECK(MFCreateMediaType(&input.v));
     CHECK(type(input.v,MFVideoFormat_RGB32,w,h,fps));
@@ -109,7 +135,11 @@ HRESULT run(VideoJob& job,const WCHAR* file){
     Ref<IMFSinkWriter> writer;DWORD stream=0;
     GifWriter gif;
     HRESULT result=job.gif?gif.open(file,frame.w,frame.h):
-        start(writer,stream,file,frame.w,frame.h,job.fps,job.quality,true);
+        start(writer,stream,file,frame.w,frame.h,job.fps,job.quality,true,job.quality==2);
+    if(!job.gif&&job.quality==2&&FAILED(result)){
+        writer.clear();
+        result=start(writer,stream,file,frame.w,frame.h,job.fps,job.quality,true);
+    }
     if(job.gif&&FAILED(result))return result;
     if(!job.gif&&FAILED(result)){
         writer.clear();

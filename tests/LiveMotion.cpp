@@ -5,7 +5,8 @@
 #undef wWinMain
 #include <stdio.h>
 
-bool zoomTimer(bool enabled){
+bool zoomTimer(bool enabled,bool paced){
+    Pref::frames.enabled=paced;
     Surface image,display;
     if(!image.create(640,360)||!display.create(960,540))return false;
     for(int i=0;i<image.w*image.h;i++)image.pixels[i]=U(i*2654435761u);
@@ -23,9 +24,17 @@ bool zoomTimer(bool enabled){
     pin->nudge(anchor,1.25);
     bool reversed=false;
     while(pin->zooming&&GetTickCount64()-before<1000){
-        MsgWaitForMultipleObjects(0,nullptr,FALSE,30,QS_TIMER);
-        if(PeekMessageW(&msg,w,WM_TIMER,WM_TIMER,PM_REMOVE)){
-            DispatchMessageW(&msg);pin->paint(display.dc);GdiFlush();frames++;
+        if(Pref::frames.timer){
+            if(!Pref::frames.message(msg))continue;
+        }else{
+            MsgWaitForMultipleObjects(0,nullptr,FALSE,30,QS_TIMER);
+            if(!PeekMessageW(&msg,w,WM_TIMER,WM_TIMER,PM_REMOVE))continue;
+        }
+        // Validate pending paints too. An unhandled WM_PAINT stays in the
+        // queue and can keep the message wait signaled indefinitely.
+        DispatchMessageW(&msg);
+        if(msg.hwnd==w&&msg.message==WM_TIMER&&msg.wParam==Pins::zoomTimerId){
+            pin->paint(display.dc);GdiFlush();frames++;
             if(pin->zoom>initial&&pin->zoom<initial*1.25)intermediate++;
             if(!reversed&&frames==3){pin->nudge(anchor,.8);reversed=true;}
         }
@@ -34,10 +43,11 @@ bool zoomTimer(bool enabled){
     auto elapsed=GetTickCount64()-before;
     GetWindowRect(w,&end);
     Sleep(55);
-    bool idle=!pin->zooming&&!pin->stripe.dc&&!PeekMessageW(&msg,w,WM_TIMER,WM_TIMER,PM_REMOVE);
+    Pref::frames.enabled=false;
+    bool idle=!Pref::frames.timer&&!Pref::frames.pin&&!pin->zooming&&!pin->stripe.dc&&!PeekMessageW(&msg,w,WM_TIMER,WM_TIMER,PM_REMOVE);
     bool matched=EqualRect(&start,&end)&&fabs(initial-pin->zoom)<.00001;
-    printf("zoom enabled=%d frames=%d intermediate=%d elapsed=%llu ms anchor=%d idle=%d\n",
-        enabled,frames,intermediate,elapsed,matched,idle);
+    printf("zoom paced=%d enabled=%d frames=%d intermediate=%d elapsed=%llu ms anchor=%d idle=%d\n",
+        paced,enabled,frames,intermediate,elapsed,matched,idle);
     Pins::clear();display.clear();
     return matched&&idle&&(enabled?(intermediate>=2&&reversed):!frames);
 }
@@ -160,7 +170,7 @@ int main(){
     if(enabled&&passed)for(int mode=0;mode<2;mode++){
         if(!segmentClock(false,mode!=0)||!segmentClock(true,mode!=0))return 8;
     }
-    if(passed)passed=zoomTimer(enabled);
+    if(passed)passed=zoomTimer(enabled,false)&&zoomTimer(enabled,true);
     resources(false);DestroyWindow(prefs);UnregisterClassW(c.lpszClassName,instance);
     typeLayer.release();GdiplusShutdown(token);return passed?0:6;
 }

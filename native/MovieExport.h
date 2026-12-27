@@ -45,11 +45,40 @@ DWORD WINAPI transfer(void*){
     DWORD err=move(movie.path,destination);
     PostMessageW(host,transferred,err,0);return 0;
 }
+// Pin the identity while the modal file picker pumps messages. Never use
+// its mutable destination buffer (or an old recording path) for cleanup.
+struct Staged {
+    HANDLE handle=INVALID_HANDLE_VALUE;
+    DWORD error=0;
+    explicit Staged(LPCWSTR path){
+        handle=CreateFileW(path,DELETE|FILE_READ_ATTRIBUTES,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+                           FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+        if(handle==INVALID_HANDLE_VALUE)error=GetLastError();
+        else{
+            BY_HANDLE_FILE_INFORMATION info{};
+            if(!GetFileInformationByHandle(handle,&info))error=GetLastError();
+            else if(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))error=ERROR_ACCESS_DENIED;
+        }
+    }
+    ~Staged(){release();}
+    Staged(const Staged&)=delete;
+    Staged& operator=(const Staged&)=delete;
+    void release(){
+        if(handle!=INVALID_HANDLE_VALUE)CloseHandle(handle);
+        handle=INVALID_HANDLE_VALUE;
+    }
+    DWORD discard(){
+        if(error)return error;
+        FILE_DISPOSITION_INFO info{TRUE};
+        if(!SetFileInformationByHandle(handle,FileDispositionInfo,&info,sizeof info))return GetLastError();
+        release();return ERROR_SUCCESS;
+    }
+};
 void report(DWORD err){
     if(err){
         WCHAR message[1400];
-        LPCWSTR title=err==ERROR_CANCELLED?L"已取消另存":err==retainedCopy?L"已保存，临时副本仍在":L"未能另存";
-        if(err==ERROR_CANCELLED||err==retainedCopy)StringCchPrintfW(message,1400,L"录制已保留在本机。\n%s",movie.path);
+        LPCWSTR title=err==retainedCopy?L"已保存，临时副本仍在":L"未能另存";
+        if(err==retainedCopy)StringCchPrintfW(message,1400,L"录制已保留在本机。\n%s",movie.path);
         else StringCchPrintfW(message,1400,L"录制已保留在本机（%lu）。\n%s",err,movie.path);
         if(Notice::show(host,title,message,L"打开文件夹")==IDOK){
             WCHAR dir[kMax];StringCchCopyW(dir,kMax,movie.path);
@@ -60,6 +89,28 @@ void report(DWORD err){
         WCHAR msg[200];StringCchPrintfW(msg,200,L"已保存。采集跳过了 %lu 帧，可降低清晰度或帧率。",movie.missed);say(host,msg);
     }
     if(quitting)PostMessageW(host,WM_CLOSE,0,0);
+}
+void afterPicker(Staged& stage,bool accepted,DWORD err){
+    // A false return with no extended error is an explicit cancellation.
+    // A broken dialog is a save failure, so keep the recording recoverable.
+    if(!accepted&&!err){
+        DWORD removed=stage.discard();
+        stage.release();
+        if(removed&&removed!=ERROR_FILE_NOT_FOUND&&removed!=ERROR_PATH_NOT_FOUND){
+            WCHAR msg[1400];StringCchPrintfW(msg,1400,L"已取消保存，但未能移除临时录制（%lu）。\n%s",removed,movie.path);
+            Notice::show(host,L"未能清理临时文件",msg);
+        }
+        choosing=false;pendingExports--;
+        if(quitting)PostMessageW(host,WM_CLOSE,0,0);
+        return;
+    }
+    stage.release();choosing=false;
+    if(accepted){
+        ExportStatus::begin(movie.gif?L"正在保存 GIF":L"正在保存 MP4");
+        if(QueueUserWorkItem(transfer,nullptr,WT_EXECUTELONGFUNCTION))return;
+        err=GetLastError();ExportStatus::close();
+    }
+    pendingExports--;report(err?err:ERROR_WRITE_FAULT);
 }
 void complete(HRESULT status){
     result=status;
@@ -72,13 +123,8 @@ void complete(HRESULT status){
     f.lpstrTitle=movie.gif?L"保存 GIF 动图":L"保存 MP4 视频";
     f.lpstrInitialDir=folder;f.lpstrFile=destination;f.nMaxFile=kMax;
     f.Flags=OFN_OVERWRITEPROMPT|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_DONTADDTORECENT;
+    Staged stage(movie.path);
     BOOL accepted=GetSaveFileNameW(&f);
-    DWORD err=accepted?0:CommDlgExtendedError();choosing=false;
-    if(accepted){
-        ExportStatus::begin(movie.gif?L"正在保存 GIF":L"正在保存 MP4");
-        if(QueueUserWorkItem(transfer,nullptr,WT_EXECUTELONGFUNCTION))return;
-        err=GetLastError();ExportStatus::close();
-    }
-    pendingExports--;report(err?err:ERROR_CANCELLED);
+    afterPicker(stage,accepted!=FALSE,accepted?0:CommDlgExtendedError());
 }
 }

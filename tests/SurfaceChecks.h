@@ -562,14 +562,50 @@ int surfaceChecks(bool movie){
     }
     tool=Mask;
     // Real controls and WM_DRAWITEM in a hidden modeless instance. No installer or user interaction.
-    for(int k=0;k<2;k++){
-        Notice::State dialog{k?L"更新到 fdSnap " FDSNAP_VERSION_TEXT L"？":L"fdSnap",
-            k?L"安装前会请你退出应用。现有设置将保留。":L"剪贴板正忙，请重试。",k?L"开始更新":nullptr,k==1};
+    const int modalDpi[]={96,120,144,192};
+    for(int dpi:modalDpi){
+        RECT area{-1920,0,0,1040},parent{-1400,20,-420,990};
+        int cw=MulDiv(348,dpi,96),ch=MulDiv(158,dpi,96);
+        auto box=Notice::centered(area,parent,cw,ch);
+        if(abs(box.left+box.right-parent.left-parent.right)>1||
+           abs(box.top+box.bottom-parent.top-parent.bottom)>1)return 894;
+        box=Notice::centered(area,{-2140,930,-1740,1200},cw,ch);
+        if(box.left!=area.left||box.bottom!=area.bottom)return 895;
+    }
+    for(int k=0;k<4;k++){
+        if(k>=2){
+            RECT area{};SystemParametersInfoW(SPI_GETWORKAREA,0,&area,0);
+            Pref::dpi=k==2?96:120;Pref::page=6;Pref::partial=false;glass=k==3;
+            Online::offered=FDSNAP_VERSION_WORD+65536;Online::state=Online::Available;
+            Pref::resources(true);
+            int cx=Pref::px(Pref::W),cy=Pref::px(Pref::H);
+            prefs=CreateWindowExW(WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,
+                L"STATIC",L"",WS_POPUP,area.left+12,area.top+16,cx,cy,nullptr,nullptr,instance,nullptr);
+            if(!prefs||!SetLayeredWindowAttributes(prefs,0,0,LWA_ALPHA)||!Pref::canvas.create(cx,cy))return 896;
+            ShowWindow(prefs,SW_SHOWNOACTIVATE);
+            drawPrefs(Pref::canvas.dc);GdiFlush();
+        }
+        WCHAR title[96];Update::installTitle(title,FDSNAP_VERSION_WORD);
+        Notice::State dialog{k?title:L"fdSnap",
+            k?Update::installHint:L"剪贴板正忙，请重试。",k?Update::installAction:nullptr,k==1||k==3,k!=0};
         alignas(4) Notice::Template layout{};layout.dlg.style=WS_POPUP|WS_CLIPCHILDREN|DS_NOIDLEMSG;
-        HWND win=CreateDialogIndirectParamW(instance,&layout.dlg,nullptr,Notice::handle,(LPARAM)&dialog);
-        if(!win||!dialog.description||!dialog.yes||(k==1)!=!!dialog.no||IsWindowVisible(win))return 217;
+        HWND win=CreateDialogIndirectParamW(instance,&layout.dlg,prefs,Notice::handle,(LPARAM)&dialog);
+        if(!win||!dialog.description||!dialog.yes||(k!=0)!=!!dialog.no||IsWindowVisible(win))return 217;
         if(LOWORD(SendMessageW(win,DM_GETDEFID,0,0))!=(k?IDCANCEL:IDOK))return 218;
         if(GetNextDlgTabItem(win,nullptr,FALSE)!=(k?dialog.no:dialog.yes))return 225;
+        if(k>=2){
+            if(Notice::attached!=win||Pref::dpi!=dialog.dpi)return 897;
+            RECT owner{},box{};GetWindowRect(prefs,&owner);
+            for(int n=0;n<2;n++){
+                GetWindowRect(win,&box);
+                if(abs(owner.left+owner.right-box.left-box.right)>1||
+                   abs(owner.top+owner.bottom-box.top-box.bottom)>1)return 898;
+                if(n)break;
+                OffsetRect(&owner,33,21);
+                SetWindowPos(prefs,nullptr,owner.left,owner.top,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);
+                SendMessageW(win,Notice::reflow,0,0);
+            }
+        }
         if(!atlas.create(dialog.face.w,dialog.face.h))return 219;
         SendMessageW(win,WM_PRINTCLIENT,(WPARAM)atlas.dc,PRF_CLIENT);
         HWND children[]={dialog.description,dialog.yes,dialog.no};
@@ -620,8 +656,25 @@ int surfaceChecks(bool movie){
                 if(memcmp(neutral.pixels+y*neutral.w,atlas.pixels+(y+rect.top)*atlas.w+rect.left,neutral.w*4))return 230;
             neutral.clear();
         }
-        if(!shot(atlas,k?L"fdSnap-confirm.png":L"fdSnap-notice.png"))return 223;
+        if(k<2&&!shot(atlas,k?L"fdSnap-confirm.png":L"fdSnap-notice.png"))return 223;
+        if(k>=2){
+            Surface page;RECT box=Notice::card;
+            if(!page.take(Pref::canvas,Pref::canvas.bounds()))return 899;
+            Notice::shade(page.dc,page.bounds(),box,Pref::dpi);
+            auto mask=CreateRectRgn(0,0,0,0);
+            if(!mask||GetWindowRgn(win,mask)==ERROR)return 900;
+            OffsetRgn(mask,box.left,box.top);SelectClipRgn(page.dc,mask);
+            BitBlt(page.dc,box.left,box.top,atlas.w,atlas.h,atlas.dc,0,0,SRCCOPY);
+            SelectClipRgn(page.dc,nullptr);DeleteObject(mask);
+            if(!shot(page,k==2?L"fdSnap-update-solid.png":L"fdSnap-update-glass.png"))return 901;
+            page.clear();
+        }
         DestroyWindow(win);atlas.clear();
+        if(k>=2){
+            if(Notice::attached)return 902;
+            DestroyWindow(prefs);prefs=nullptr;Pref::resources(false);
+            Pref::dpi=96;Pref::page=0;Online::offered=0;Online::state=Online::Idle;glass=true;
+        }
     }
     // Use a simulated desktop. The 200% toolbar is wider than 1024 pixels.
     // Exercise both vertical placements and check logical hit targets at every scale.

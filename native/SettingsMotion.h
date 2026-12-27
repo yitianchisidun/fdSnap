@@ -110,9 +110,11 @@ ULONGLONG clockMs(){
     return ULONGLONG(now.QuadPart*1000/hz.QuadPart);
 }
 bool animated(){return simulated||motion();}
-// Use a single outstanding, display-paced wakeup during segment travel.
+// Share a display-paced wakeup between segment travel and pin zoom.
 // No global timer resolution changes, background thread or idle polling.
 struct FrameClock {
+    HWND pin=nullptr;
+    bool yielded=false;
     HANDLE timer=nullptr;
     HMONITOR monitor=nullptr;
     int rate=60;
@@ -120,6 +122,7 @@ struct FrameClock {
     LONGLONG next=0,frequency=0;
     void stop(){
         if(timer){CloseHandle(timer);timer=nullptr;}
+        pin=nullptr;yielded=false;
     }
     bool arm(){
         LARGE_INTEGER t,due;
@@ -131,12 +134,13 @@ struct FrameClock {
         due.QuadPart=-((next-t.QuadPart)*10000000/frequency+1);
         return SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE)!=FALSE;
     }
-    bool start(){
-        if(!enabled||segStart(gesture.id)<0)return false;
+    bool start(HWND target=nullptr){
+        if(!enabled||timer||(!target&&segStart(gesture.id)<0))return false;
         // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION is optional on early builds.
         timer=CreateWaitableTimerExW(nullptr,nullptr,2,TIMER_MODIFY_STATE|SYNCHRONIZE);
         if(!timer)return false;
-        HMONITOR current=MonitorFromWindow(prefs,MONITOR_DEFAULTTONEAREST);
+        pin=target;
+        HMONITOR current=MonitorFromWindow(pin?pin:prefs,MONITOR_DEFAULTTONEAREST);
         if(!monitor||current!=monitor){
             MONITORINFOEXW info{};info.cbSize=sizeof(info);
             DEVMODEW mode{};mode.dmSize=sizeof(mode);
@@ -149,12 +153,31 @@ struct FrameClock {
         if(arm())return true;
         stop();return false;
     }
+    void fallback(){
+        HWND target=pin;stop();
+        if(target){
+            if(!SetTimer(target,Pins::zoomTimerId,15,nullptr)){
+                auto p=(Pins::Pin*)GetWindowLongPtrW(target,GWLP_USERDATA);
+                if(p)p->advance(p->clock+221);
+            }
+        }else ticking=SetTimer(prefs,motionTimer,15,nullptr)!=0;
+    }
     bool message(MSG& event){
         while(timer){
+            if(yielded){
+                yielded=false;
+                if(PeekMessageW(&event,nullptr,0,0,PM_REMOVE))return true;
+                if(!timer)break;
+            }
             DWORD status=MsgWaitForMultipleObjectsEx(1,&timer,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
             if(status==WAIT_OBJECT_0){
-                if(!arm()){
-                    stop();ticking=SetTimer(prefs,motionTimer,15,nullptr)!=0;
+                if(!arm()){fallback();return false;}
+                if(pin){
+                    // Dispatch one zoom step; a continuous input stream
+                    // must not defer every frame until the wheel stops.
+                    yielded=true;
+                    event={};event.hwnd=pin;event.message=WM_TIMER;event.wParam=Pins::zoomTimerId;
+                    return true;
                 }
                 // A slow paint must not starve a reversal, release or quit.
                 if(PeekMessageW(&event,nullptr,0,0,PM_REMOVE))return true;
@@ -162,12 +185,14 @@ struct FrameClock {
                 UpdateWindow(prefs);
                 return false;
             }
-            if(status==WAIT_FAILED){stop();ticking=SetTimer(prefs,motionTimer,15,nullptr)!=0;break;}
+            if(status==WAIT_FAILED){fallback();break;}
             if(PeekMessageW(&event,nullptr,0,0,PM_REMOVE))return true;
         }
         return false;
     }
 } frames;
+bool startPinClock(HWND w){return frames.start(w);}
+void stopPinClock(HWND w){if(frames.pin==w)frames.stop();}
 bool nextEvent(MSG& event){
     while(frames.timer){
         if(frames.message(event))return event.message!=WM_QUIT;
@@ -181,7 +206,7 @@ void schedule(){
     }else if(!ticking)ticking=frames.start()||SetTimer(prefs,motionTimer,15,nullptr)!=0;
 }
 void stopClock(){
-    if(frames.timer)frames.stop();
+    if(frames.timer&&!frames.pin)frames.stop();
     else if(prefs&&ticking)KillTimer(prefs,motionTimer);
     ticking=false;
 }

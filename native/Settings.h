@@ -795,6 +795,7 @@ void interruptArrival(){
 }
 void showSettings(bool launch=false){
     Delay::cancel();
+    if(Notice::attached){SetForegroundWindow(Notice::attached);return;}
     static bool firstPresentation=true;
     if(IsWindowVisible(screen)||recording)return;
     if(glass&&MenuStyle::available())GlassHealth::arm();
@@ -817,6 +818,10 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     using namespace Pref;
     POINT pt={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
     if(m==WM_NCCALCSIZE)return 0;
+    if(m==WM_WINDOWPOSCHANGED&&lp){
+        auto flags=((WINDOWPOS*)lp)->flags;
+        if((flags&(SWP_NOMOVE|SWP_NOSIZE))!=(SWP_NOMOVE|SWP_NOSIZE))Notice::follow(w);
+    }
     if(m==WM_NCHITTEST){
         ScreenToClient(w,&pt);
         return (pt.y>=0&&pt.y<px(72)&&hit(pt)<0)?HTCAPTION:HTCLIENT;
@@ -922,6 +927,7 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
             // directly if a display switch or allocation failure lost its DIB.
             partial=false;drawPrefs(dc);
         }
+        if(Notice::attached&&w==prefs)Notice::shade(dc,r,Notice::card,dpi);
         EndPaint(w,&ps);
         if(ready&&page==6&&!testing&&GetForegroundWindow()==w&&!IsIconic(w)&&IsWindowVisible(w))Online::viewed();
         if(measured&&glass){

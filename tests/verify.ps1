@@ -44,7 +44,7 @@ if($Video){
     Write-Output "PASS GIF 530x314, 48 frames, 2 seconds and decode"
     $cases=@(
         @('--test-720',1,1280,720,60,120),
-        @('--test-native',2,954,660,24,48),
+        @('--test-native',2,956,662,24,48),
         @('--test-60s',3,1920,1080,30,1800)
     )
     foreach($case in $cases){
@@ -57,6 +57,20 @@ if($Video){
         for($i=1;$i -lt $pts.Count;$i++){if($pts[$i] -le $pts[$i-1]){throw "Non-monotonic PTS"}}
         & $decode -v error -xerror -i $file -f null -
         if($LASTEXITCODE){throw "Failed decode"}
+        if($case[1] -eq 2){
+            $raw=Join-Path $out 'odd-size.gray'
+            & $decode -v error -xerror -i $file -frames:v 1 -pix_fmt gray -f rawvideo $raw
+            if($LASTEXITCODE){throw 'Decode odd-size chart'}
+            $gray=[IO.File]::ReadAllBytes($raw)
+            if($gray.Length -ne 956*662){throw 'Wrong chart size'}
+            foreach($i in 12..540){
+                $expected=255*($i%2)
+                if([Math]::Abs($gray[380*956+$i]-$expected) -gt 55 -or
+                   [Math]::Abs($gray[$i*956+571]-$expected) -gt 55){throw "Lost 1px line $i"}
+            }
+            if($gray[30*956+955] -gt 55 -or $gray[661*956+30] -gt 55){throw 'Wrong padding'}
+            Write-Output "PASS native 955x661, 1px vertical and horizontal strokes and edge padding"
+        }
         Write-Output "PASS H.264 $($stream.width)x$($stream.height) $($stream.r_frame_rate) fps, $($pts.Count) frames, timestamps and decode"
     }
 }
