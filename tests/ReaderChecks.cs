@@ -36,6 +36,21 @@ internal static class ReaderChecks {
         if(result.Count!=1||result[0].words.Count!=2||result[0].words[0].text!="A")throw new Exception("baseline");
         var rtl=Line(180,20,"שלום");rtl.Add(new Token(8,20,45,34,"123"));
         if(TextReader.Order(new List<Row>{rtl})[0].words[0].text!="שלום")throw new Exception("bidi");
+#if LOCAL_LINES
+        var band=new LocalLines.Band{x=3,y=6,r=57,b=21};
+        band.old.Add(new Token(3,6,15,21,"样"));
+        band.old.Add(new Token(15,6,26,21,"本"));
+        band.old.Add(new Token(27,6,38,21,"量"));
+        if(LocalLines.Delimiters("样本量（份）",band)!="样本量(份)")throw new Exception("narrow pair");
+        band.r=69;
+        if(LocalLines.Delimiters("样本量（份）",band)!="样本量（份）"||
+           LocalLines.Delimiters("样本量（份",band)!="样本量（份")throw new Exception("wide or missing pair");
+        var grid=LocalLines.Order(new List<Row>{
+            Line(5,10,"图书(册)"),Line(66,10,"费用(元)"),Line(6,39,"19"),Line(65,39,"36.50")});
+        if(grid.Count!=4||grid[1].words[0].text!="19"||grid[2].words[0].text!="费用(元)"||
+           grid[3].words[0].text!="36.50")throw new Exception("label and value order");
+        Console.WriteLine("PASS narrow and wide parentheses, paired columns");
+#endif
         Console.WriteLine("PASS reading order, fragmented lines and bidi");
     }
     static void Sample(int px,bool columns,int scale){

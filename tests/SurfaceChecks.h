@@ -12,6 +12,28 @@ int surfaceChecks(bool movie){
         GdiFlush();SaveTask t{};borrowCrop(t,img,img.bounds());
         StringCchCopyW(t.path,kMax,path);return writePng(&t);
     };
+    if(!movie){
+        Surface table;
+        if(!table.create(400,124))return 867;
+        Pref::fillSolid(table.dc,{0,0,400,62},0xf3f4f5);
+        Pref::fillSolid(table.dc,{0,62,400,124},0x292a30);
+        int sizes[]={16,20,24,32,40};
+        for(int i=0;i<5;i++){
+            int n=sizes[i],x=40+80*i-n/2;
+            auto base=(HICON)LoadImageW(instance,MAKEINTRESOURCEW(1),IMAGE_ICON,n,n,LR_DEFAULTCOLOR);
+            auto icon=TrayIcon::compose(base,n);if(!icon)return 868;
+            for(int j=0;j<2;j++){
+                int y=j*62+31-n/2;
+                if(!DrawIconEx(table.dc,x,y,icon,n,n,0,nullptr,DI_NORMAL))return 869;
+                GdiFlush();
+                U pixel=table.pixels[(y+n/5)*table.w+x+4*n/5];
+                if(((pixel>>16)&255)<225||((pixel>>8)&255)>95||(pixel&255)>95)return 870;
+            }
+            DestroyIcon(icon);DestroyIcon(base);
+        }
+        if(!shot(table,L"fdSnap-update-badge.png"))return 871;
+        table.clear();
+    }
     auto mouse=[](UINT msg,int x,int y){captureProc(screen,msg,0,MAKELPARAM(x,y));};
     region={58,66,806,268};selected=true;tool=Move;
     auto canvas=[](U a,U b){

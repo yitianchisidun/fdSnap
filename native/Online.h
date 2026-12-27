@@ -10,7 +10,7 @@ constexpr DWORD hour=3600000,feedLimit=1024*1024;
 constexpr WCHAR repo[]=L"/yitianchisidun/fdSnap/releases";
 enum State { Idle,Checking,Current,Available,Fetching,Ready,CheckError,FetchError,Invalid };
 State state=Idle;
-ULONGLONG offered=0,notified=0;
+ULONGLONG offered=0;
 void refresh();
 bool onPage();
 void versionText(ULONGLONG v,WCHAR (&s)[24]){
@@ -164,6 +164,14 @@ DWORD WINAPI worker(void*){
 bool running(){return job.thread!=nullptr;}
 bool quiet(){return Delay::busy()||Delay::deadline||Delay::menuOpen||editor;}
 bool offer(){return offered>FDSNAP_VERSION_WORD&&state!=Checking&&state!=CheckError;}
+// Keep an existing alert stable during transient network errors and rechecks.
+// Acknowledging an update never hides the download button.
+bool unread(){return autoUpdates&&offered>FDSNAP_VERSION_WORD&&offered>seenUpdate&&offered!=skipped;}
+void viewed(){
+    if(!offer()||offered<=seenUpdate)return;
+    seenUpdate=offered;updateTray();
+    if(!rememberSoon())say(prefs,L"偏好未能写入，本次仍然有效。");
+}
 bool installing=false;
 void schedule(DWORD ms){
     if(!host||testing)return;
@@ -186,14 +194,6 @@ void start(bool manual,bool download=false){
     if(!job.thread){state=download?FetchError:CheckError;schedule(hour);}
     refresh();
 }
-void notify(){
-    if(!autoUpdates||!offer()||notified==offered||offered==skipped||quiet()||!tray.hWnd)return;
-    NOTIFYICONDATAW info=tray;info.uFlags=NIF_INFO;info.dwInfoFlags=NIIF_INFO|NIIF_RESPECT_QUIET_TIME;
-    WCHAR v[24];versionText(offered,v);
-    StringCchPrintfW(info.szInfoTitle,ARRAYSIZE(info.szInfoTitle),L"fdSnap %s 可用",v);
-    StringCchCopyW(info.szInfo,ARRAYSIZE(info.szInfo),L"点击查看更新。只有你确认后才会下载和安装。");
-    if(Shell_NotifyIconW(NIM_MODIFY,&info))notified=offered;
-}
 void install(){
     if(state!=Ready||running()||installing)return;
     if(Update::busy()){say(prefs,L"请先结束截图或录制，保存工作并关闭贴图。");return;}
@@ -211,7 +211,6 @@ void resolve(bool cancelled){
         state=job.result;
         if(job.found)offered=state==Available&&(job.manual||job.found!=skipped)?job.found:0;
         if(state==Available&&!offered)state=Idle;
-        if(job.manual&&!job.request&&offered)notified=offered;
     }
     if(state!=Ready)job.body.clear();
 }
@@ -226,17 +225,14 @@ void finish(){
     bool cancelled=job.cancel||(!job.manual&&!autoUpdates);
     resolve(cancelled);
     if(state==Ready)SetTimer(host,expire,10*60000,nullptr);
-    schedule(hour);
-    if(!cancelled&&!job.manual&&state==Available){
-        if(quiet())schedule(60000);else notify();
-    }
+    schedule(state==CheckError?5*60000:hour);
     refresh();
     if(state==Ready&&onPage()&&prefs&&IsWindowVisible(prefs)&&GetForegroundWindow()==prefs&&!Update::busy())install();
 }
 void toggle(){
     autoUpdates=!autoUpdates;
     if(!autoUpdates&&running()&&!job.manual)InterlockedExchange(&job.cancel,1);
-    schedule(12000);
+    schedule(12000);updateTray();
 }
 void skip(){
     if(!offer()||running())return;

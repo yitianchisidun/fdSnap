@@ -2,7 +2,7 @@
 namespace MenuStyle {
 // DIP measurements are shared by every contextual command list. Reserve the
 // check column even when no command is currently checked.
-constexpr int bodyWidth=212,row=29,gap=9,padding=6,left=28,right=16,shortcutGap=18;
+constexpr int bodyWidth=218,row=29,gap=9,padding=6,left=28,right=16,shortcutGap=18;
 constexpr int radius=16,corner=9,font=13;
 constexpr U solid=0xf4f5f7,silver=0xe9e9eb,smoke=0x323236;
 constexpr U ink=0x202126,secondary=0x4b4b50;

@@ -35,7 +35,7 @@ bool gifMode=false;
 int markInk=0,markKind=2;
 int delaySeconds=3;
 bool autoUpdates=true;
-ULONGLONG skipped=0;
+ULONGLONG skipped=0,seenUpdate=0;
 bool automaticText=true,softDim=true;
 #include "Shortcuts.h"
 constexpr int fpsList[]={15,24,30,60};
@@ -72,6 +72,8 @@ void paths(){
     WCHAR skip[32]{};
     GetPrivateProfileStringW(L"ui",L"skipped",L"0",skip,ARRAYSIZE(skip),cfg);
     skipped=_wcstoui64(skip,nullptr,10);
+    GetPrivateProfileStringW(L"ui",L"seenUpdate",L"0",skip,ARRAYSIZE(skip),cfg);
+    seenUpdate=_wcstoui64(skip,nullptr,10);
     gifMode=option(L"gif",0,0,1);
     markInk=option(L"ink",0,0,5);markKind=option(L"geometry",2,0,9);
     automaticText=option(L"ocr",1,0,1);softDim=option(L"shadeOutside",1,0,1);
@@ -122,7 +124,7 @@ namespace PreferenceIO {
     HANDLE worker=nullptr;
     WCHAR buf[6144];
     bool snapshot(){
-        HRESULT hr=StringCchPrintfW(buf,6144,L"\xfeff[ui]\r\nfolder=%s\r\nglassOptIn=%d\r\nask=%d\r\npen=%d\r\nbrush=%d\r\ngrain=%d\r\nstyle=%d\r\nsize=%d\r\nrate=%d\r\nquality=%d\r\nocr=%d\r\nshadeOutside=%d\r\nink=%d\r\ngeometry=%d\r\ngif=%d\r\ndelaySeconds=%d\r\nautoUpdates=%d\r\nskipped=%llu\r\n",folder,glass&&!GlassHealth::pending,ask,thickness,diam,grain,style,txtSize,rate,quality,automaticText,softDim,markInk,markKind,gifMode,delaySeconds,autoUpdates,skipped);
+        HRESULT hr=StringCchPrintfW(buf,6144,L"\xfeff[ui]\r\nfolder=%s\r\nglassOptIn=%d\r\nask=%d\r\npen=%d\r\nbrush=%d\r\ngrain=%d\r\nstyle=%d\r\nsize=%d\r\nrate=%d\r\nquality=%d\r\nocr=%d\r\nshadeOutside=%d\r\nink=%d\r\ngeometry=%d\r\ngif=%d\r\ndelaySeconds=%d\r\nautoUpdates=%d\r\nskipped=%llu\r\nseenUpdate=%llu\r\n",folder,glass&&!GlassHealth::pending,ask,thickness,diam,grain,style,txtSize,rate,quality,automaticText,softDim,markInk,markKind,gifMode,delaySeconds,autoUpdates,skipped,seenUpdate);
         if(FAILED(hr)||!Keys::write(buf,6144)||!Ink::write(buf,6144)||!Theme::write(buf,6144))return false;
         return true;
     }
@@ -1739,6 +1741,7 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
 #include "Delay.h"
 #include "Update.h"
 #include "Online.h"
+#include "TrayIcon.h"
 bool resolveSaveFolder(LPCWSTR path,WCHAR (&dest)[kMax]){
     if(!path||!*path)return false;
     DWORD n=GetFullPathNameW(path,kMax,dest,nullptr);
@@ -1756,6 +1759,7 @@ void openSaveFolder(HWND owner){
 #include "Settings.h"
 bool Online::onPage(){return Pref::page==6;}
 void Online::refresh(){
+    updateTray();
     if(prefs&&onPage()){Pref::partial=false;InvalidateRect(prefs,nullptr,FALSE);}
 }
 HMENU trayMenu(){
@@ -1792,13 +1796,14 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     if(m==WM_DISPLAYCHANGE||m==WM_WTSSESSION_CHANGE||m==WM_ENDSESSION||
        (m==WM_POWERBROADCAST&&wp==PBT_APMSUSPEND))Delay::cancel();
     if(m==WM_DISPLAYCHANGE)lastArea={};
+    if((m==WM_DISPLAYCHANGE||m==WM_SETTINGCHANGE)&&tray.hWnd&&TrayIcon::size()!=TrayIcon::extent)updateTray();
     if(m==WM_APP+0x61){
         if(Update::busy())return 2;
         if(wp==1)PostMessageW(w,WM_APP+0x62,0,0);
         return 1;
     }
     if(m==WM_APP+0x62){if(!Update::busy())SendMessageW(w,WM_CLOSE,0,0);return 0;}
-    if(m==taskbar&&taskbar){Shell_NotifyIconW(NIM_ADD,&tray);return 0;}
+    if(m==taskbar&&taskbar){updateTray();Shell_NotifyIconW(NIM_ADD,&tray);return 0;}
     if(m==Result){
         workerBusy=0;auto found=(Words*)lp;
         if(!found&&int(wp)<0)Pins::readFailed(int(wp));
@@ -2133,9 +2138,7 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,LPWSTR args,int){
     taskbar=RegisterWindowMessageW(L"TaskbarCreated");
     tray.cbSize=sizeof(tray);tray.hWnd=host;tray.uID=1;tray.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP;tray.uCallbackMessage=Tray;
     // Select the small optical master directly at the taskbar's requested size.
-    HICON small=(HICON)LoadImageW(app,MAKEINTRESOURCEW(1),IMAGE_ICON,
-        GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),0);
-    normalIcon=small?small:wc.hIcon;recIcon=LoadIconW(app,MAKEINTRESOURCEW(2));tray.hIcon=normalIcon;StringCchCopyW(tray.szTip,128,L"fdSnap");bool trayOk=Shell_NotifyIconW(NIM_ADD,&tray);
+    TrayIcon::load();recIcon=LoadIconW(app,MAKEINTRESOURCEW(2));tray.hIcon=normalIcon;StringCchCopyW(tray.szTip,128,L"fdSnap");bool trayOk=Shell_NotifyIconW(NIM_ADD,&tray);
     WTSRegisterSessionNotification(host,NOTIFY_FOR_THIS_SESSION);
     Online::schedule(12000);
     bool keysOK=Keys::start();
@@ -2155,7 +2158,7 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,LPWSTR args,int){
         TranslateMessage(&msg);DispatchMessageW(&msg);
     }
     if(PreferenceIO::flush())GlassHealth::settle();Delay::cancel();WTSUnRegisterSessionNotification(host);
-    Keys::stop();Shell_NotifyIconW(NIM_DELETE,&tray);if(small)DestroyIcon(small);if(prefs)DestroyWindow(prefs);
+    Keys::stop();Shell_NotifyIconW(NIM_DELETE,&tray);TrayIcon::release();if(prefs)DestroyWindow(prefs);
     Online::shutdown();
     DestroyWindow(screen);DestroyWindow(host);DeleteObject(font);
     typeLayer.release();CoUninitialize();CloseHandle(single);GdiplusShutdown(token);return 0;

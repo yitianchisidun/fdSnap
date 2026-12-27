@@ -257,6 +257,34 @@ int distance(LPCWSTR a,LPCWSTR b){
     }
     return d[n];
 }
+// Read a test image followed by expected UTF-16 ranges on stdin. The probe
+// reports counts only; it does not send input or use the clipboard.
+int checkRanges(){
+    HANDLE input=GetStdHandle(STD_INPUT_HANDLE);
+    int wh[2]{};
+    if(GetFileType(input)==FILE_TYPE_CHAR||!exact(input,wh,8)||wh[0]<8||wh[1]<8||
+       wh[0]>4096||wh[1]>4096||int64_t(wh[0])*wh[1]>9000000||!frame.create(wh[0],wh[1])||
+       !exact(input,frame.pixels,wh[0]*wh[1]*4))return 71;
+    host=screen;automaticText=selected=true;region=frame.bounds();
+    auto begin=now();recognizeLater();if(!workerBusy)return 72;
+    MSG m{};if(GetMessageW(&m,screen,Result,Result)<=0)return 73;
+    workerBusy=0;auto out=(Words*)m.lParam;if(!out||!out->count)return 74;
+    int n=0,errors=0;
+    for(;;){
+        int fields[5];
+        if(!exact(input,fields,sizeof fields))return 75;
+        if(!fields[4])break;
+        WCHAR expected[2048]{},value[2048]{};
+        if(fields[4]<0||fields[4]>=2048||!exact(input,expected,2*fields[4]))return 76;
+        int a=fields[0]<0?0:TextRange::locate(out,{fields[0],fields[1]},false);
+        int b=fields[2]<0?TextRange::tail(*out):TextRange::locate(out,{fields[2],fields[3]},false);
+        if(TextRange::extract(out,a,b)>=2048)return 77;
+        TextRange::extract(out,a,b,value);
+        ++n;int d=distance(expected,value);errors+=d;
+        if(d)printf("case %d edits %d\n",n,d);
+    }
+    discardWords(out);printf("ranges=%d edits=%d us=%d\n",n,errors,micros(begin));return !n||errors?78:0;
+}
 int accuracy(){
     static const WCHAR* lines[][4]={
         {L"本周六上午图书馆暂停开放，请提前归还借阅资料。",L"山谷中的列车缓缓驶入隧道，沿岸灯光倒映在水面上。",L"更换设备后请检查地址簿中的常用联系人。",L"露台上有几盆刚浇过水的薄荷，傍晚记得关窗。"},
@@ -428,6 +456,7 @@ int main(int argc,char** argv){
     QueryPerformanceFrequency(&Perf::freq);
     int result=0;
     if(!strcmp(argv[1],"masks"))result=Perf::masksGolden();
+    else if(!strcmp(argv[1],"ranges"))result=Perf::checkRanges();
     else if(!strcmp(argv[1],"accuracy"))result=Perf::accuracy();
     else if(!strcmp(argv[1],"scroll")||!strcmp(argv[1],"scroll-copy"))result=Perf::scroll(!argv[1][6]);
     else if(!strcmp(argv[1],"rapid")||!strcmp(argv[1],"rapid-glass"))result=Perf::rapid(argv[1][5]!=0);

@@ -8,12 +8,12 @@ bool renderNote(HDC dc,RECT bounds,Words* source,double zoom){
     auto color=[](U c)->D2D1_COLOR_F{return {float((c>>16)&255)/255,float((c>>8)&255)/255,float(c&255)/255,1};};
     auto t=typeLayer.target;
     auto paper=color(source->paper);
-    float pad=float(source->pad);
+    float pad=zoom>0?float(round(source->pad*zoom)/zoom):float(source->pad);
     D2D1_MATRIX_3X2_F prior,scale{float(zoom),0,0,float(zoom),0,0};
     t->GetTransform(&prior);
     t->BeginDraw();t->Clear(&paper);t->SetTransform(&scale);
     typeLayer.brush->SetColor(color(source->ink));
-    t->DrawTextLayout({pad,pad},source->note,typeLayer.brush,D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+    t->DrawTextLayout({pad,pad},source->note,typeLayer.brush,D2D1_DRAW_TEXT_OPTIONS_NONE);
     t->SetTransform(&prior);
     return SUCCEEDED(t->EndDraw());
 }

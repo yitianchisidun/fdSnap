@@ -518,7 +518,7 @@ void drawPrefs(HDC dc){
         title(L"软件更新",88);group(119,4);
         row(119,L"当前版本",L"Windows x64   ·   预览版");
         label(dc,L"" FDSNAP_VERSION_TEXT,595,119,143,68,16,0x303641,true,DT_RIGHT);
-        row(187,L"自动检查更新",L"从 GitHub 获取版本信息，确认后才下载");toggle(23,187);
+        row(187,L"自动检查更新",L"发现新版时，在托盘图标右上角显示红点");toggle(23,187);
         WCHAR status[144];Online::status(status);
         row(255,L"在线更新",status);button(Online::buttonId(),Online::button(),607,272,135,34);
         row(323,L"本地更新",L"选择 .fdsnap 更新包，验证签名和版本");
@@ -842,6 +842,7 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         if(!Find::moving(clockMs()))KillTimer(w,Find::timer);
         Find::refresh();return 0;
     }
+    if(m==WM_SETFOCUS&&page==6&&!testing&&Online::unread())InvalidateRect(w,nullptr,FALSE);
     if(m==WM_SETFOCUS&&Find::active&&Find::edit){SetFocus(Find::edit);return 0;}
     if(m==WM_DESTROY&&w==prefs)Find::teardown();
     if(m==WM_SHOWWINDOW&&!wp){keyWheel={};Find::teardown();typeLayer.release();resources(false);listening=false;}
@@ -901,6 +902,7 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
             ready=BitBlt(dc,a.left,a.top,wid(a),hgt(a),canvas.dc,a.left,a.top,SRCCOPY)!=FALSE;
         }
         EndPaint(w,&ps);
+        if(ready&&page==6&&!testing&&GetForegroundWindow()==w&&!IsIconic(w)&&IsWindowVisible(w))Online::viewed();
         if(measured&&glass){
             if(!ready||backdropFailed||GlassHealth::slow(clockMs()-before))disableGlass(true);
             else if(frosted){

@@ -20,11 +20,7 @@ DWORD WINAPI encodeScreen(void*){
     HRESULT hr=recordProc(&movie);
     PostMessageW(host,Finished,(WPARAM)hr,0);return 0;
 }
-void updateTray(){
-    tray.hIcon=recording&&recIcon?recIcon:normalIcon;
-    StringCchCopyW(tray.szTip,128,recording?(movie.paused?L"fdSnap  已暂停 · 单击结束":L"fdSnap  录制中 · 单击结束"):L"fdSnap");
-    Shell_NotifyIconW(NIM_MODIFY,&tray);
-}
+void updateTray();
 void finishMovie(HRESULT hr){
     if(encoder){WaitForSingleObject(encoder,INFINITE);CloseHandle(encoder);encoder=nullptr;}
     if(movie.stop){CloseHandle(movie.stop);movie.stop=nullptr;}

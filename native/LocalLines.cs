@@ -18,7 +18,7 @@ internal static class LocalLines {
         return (data[p]*29+data[p+1]*150+data[p+2]*77+128)>>8;
     }
     internal sealed class Band {
-        internal int x,y,r,b;
+        internal int x,y,r,b,background;
         internal List<Token> old=new List<Token>();
         internal int Width{get{return r-x;}}
         internal int Height{get{return b-y;}}
@@ -27,6 +27,15 @@ internal static class LocalLines {
     }
     // For a uniform document background, recover complete lines even when a
     // native detection skips a word. Long gaps remain separate text blocks.
+    static bool NewColumn(byte[] data,int w,int y,int left,int right){
+        // A short gutter between two tinted cells is significant even when
+        // neither cell has a border. Probe the blank scanline above the text.
+        if(y<1)return false;
+        int a=4*((y-1)*w+Math.Max(0,left-3)),b=4*((y-1)*w+Math.Min(w-1,right+2));
+        int color=0;
+        for(int c=0;c<3;c++)color+=Math.Abs(data[a+c]-data[b+c]);
+        return color>=18;
+    }
     static List<Band> Bands(byte[] input,int w,int h,int bg){
         List<Band> bands=new List<Band>();
         int[] xs=new int[w];
@@ -45,7 +54,8 @@ internal static class LocalLines {
             if(height>=6&&height<=80){
                 int start=-1,right=0;
                 for(int x=0;x<=w;x++){
-                    if(start>=0&&(x==w||x-right>Math.Max(16,2*height))){
+                    if(start>=0&&(x==w||x-right>Math.Max(16,2*height)||
+                        (xs[x]>0&&x-right>=Math.Max(7,height*2/3)&&NewColumn(input,w,top,right,x)))){
                         if(right-start>=4)bands.Add(new Band{x=start,y=top,r=right,b=y});
                         if(bands.Count>12)return null;
                         start=-1;
@@ -127,12 +137,24 @@ internal static class LocalLines {
         for(int i=1;i<256;i++)if(hist[i]>hist[bg])bg=i;
         int paper=0;
         for(int i=Math.Max(0,bg-16);i<=Math.Min(255,bg+16);i++)paper+=hist[i];
-        if(paper<w*h*.58)return original;
+        // Wallpaper and gutters can outnumber any single panel shade.
+        // Choose the most populated lightness range, then use the local
+        // panel's own color for padding each model input.
+        if(paper<w*h*.58){
+            int count=0;
+            for(int i=0;i<256;i++){
+                count+=hist[i];if(i>=33)count-=hist[i-33];
+                if(i>=32&&count>paper){bg=i-16;paper=count;}
+            }
+            if(paper<w*h*.58)return original;
+        }
         var bands=Bands(input,w,h,bg);
         if(bands==null||bands.Count==0)return original;
         int samples=0;
         foreach(var band in bands){
             if(band.Size>3072||band.Size<12)return original;
+            int paperPixel=Gray(input,Math.Max(0,band.y-1)*w+band.x+band.Width/2);
+            band.background=Math.Abs(paperPixel-bg)<=32?paperPixel:bg;
             samples+=band.Size;
         }
         if(samples>5900)return original;
@@ -140,12 +162,64 @@ internal static class LocalLines {
             if(!Supported(token.text))return original;
             int x=(token.x+token.r)/2,y=(token.y+token.b)/2;
             var target=bands.Find(a=>x>=a.x-3&&x<a.r+3&&y>=a.y-3&&y<a.b+3);
-            if(target==null)return original;
+            if(target==null){
+                if((token.x<=1||token.r>=w-1)&&token.r-token.x<=3)continue;
+                return original;
+            }
             target.old.Add(token);
         }
-        return Run(input,w,original,bands,bg);
+        return Run(input,w,original,bands);
     }
-    static List<Row> Run(byte[] input,int w,List<Row> original,List<Band> bands,int bg){
+    internal static string Delimiters(string value,Band band){
+        // Some models normalize narrow parentheses to full ems. Only correct
+        // the width when measured character advances support it; never invent
+        // a missing delimiter, word or unit.
+        if(value.Length<5||!value.EndsWith("）",StringComparison.Ordinal)||value.IndexOf('（')<2)return value;
+        int letters=0;
+        foreach(char c in value){
+            if(c>=0x4e00&&c<=0x9fff)letters++;
+            else if(c!='（'&&c!='）')return value;
+        }
+        if(letters+2!=value.Length)return value;
+        var widths=new List<double>();
+        for(int i=1;i<band.old.Count&&i<value.IndexOf('（');i++){
+            var a=band.old[i-1];var b=band.old[i];
+            if(a.text.Length==1&&b.text.Length==1&&a.text[0]>=0x4e00&&a.text[0]<=0x9fff&&
+               b.text[0]>=0x4e00&&b.text[0]<=0x9fff){
+                double advance=b.x-a.x;
+                // The first pass can miss one Han character. Estimate a
+                // double advance only if both visible glyphs support it.
+                if(Math.Abs(advance-(a.r-a.x+b.r-b.x))<=3&&advance>band.Height*1.35)
+                    advance*=.5;
+                if(advance>band.Height*.5&&advance<=band.Height*1.3)widths.Add(advance);
+            }
+        }
+        if(widths.Count<2)return value;
+        widths.Sort();double em=(widths[(widths.Count-1)/2]+widths[widths.Count/2])*.5;
+        double extra=band.Width/(double)em-letters;
+        return extra>.12&&extra<1.12?value.Replace('（','(').Replace('）',')'):value;
+    }
+    internal static List<Row> Order(List<Row> rows){
+        // Keep a row of labels paired with the values directly below them.
+        // Only use this path for a complete, consistently aligned grid.
+        if(rows.Count<4)return TextReader.Order(rows);
+        int n=1;
+        while(n<rows.Count&&rows[n].y==rows[0].y)n++;
+        if(n<2||rows.Count%(2*n)!=0)return TextReader.Order(rows);
+        var ordered=new List<Row>();
+        for(int i=0;i<rows.Count;i+=2*n){
+            for(int j=0;j<n;j++){
+                var key=rows[i+j];var val=rows[i+n+j];
+                if(key.y!=rows[i].y||val.y!=rows[i+n].y||val.y<=key.b||
+                   Math.Abs(val.x-key.x)>Math.Max(4,(key.b-key.y)/2)||
+                   val.y-key.b>3*(key.b-key.y)||!val.words.Any(t=>t.text.Any(Char.IsDigit)))
+                    return TextReader.Order(rows);
+                ordered.Add(key);ordered.Add(val);
+            }
+        }
+        return ordered;
+    }
+    static List<Row> Run(byte[] input,int w,List<Row> original,List<Band> bands){
         using(var source=typeof(LocalLines).Assembly.GetManifestResourceStream("fdSnap.Lines"))
         using(var stream=new InMemoryRandomAccessStream()){
             if(source==null)return original;
@@ -167,15 +241,15 @@ internal static class LocalLines {
                 var rows=new List<Row>();
                 var timer=System.Diagnostics.Stopwatch.StartNew();
                 foreach(var line in bands){
-                    string value=timer.ElapsedMilliseconds<1700?Predict(session,alphabet,input,w,line,bg):null;
+                    string value=timer.ElapsedMilliseconds<1700?Predict(session,alphabet,input,w,line,line.background):null;
                     var row=new Row();
                     int oldLength=0;foreach(var token in line.old)oldLength+=token.text.Length;
                     if(!String.IsNullOrEmpty(value)&&value.Length>=oldLength*.72)
-                        row.Add(new Token(line.x,line.y,line.r,line.b,value));
+                        row.Add(new Token(line.x,line.y,line.r,line.b,Delimiters(value,line)));
                     else foreach(var token in line.old)row.Add(token);
                     if(row.words.Count!=0)rows.Add(row);
                 }
-                return rows.Count==0?original:TextReader.Order(rows);
+                return rows.Count==0?original:Order(rows);
             }
         }
     }

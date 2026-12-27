@@ -38,7 +38,7 @@ void tick(){
     }
     if(testing)return;
     StringCchPrintfW(tray.szTip,128,L"fdSnap  %u 秒后截图 · 单击取消",(left+999)/1000);
-    Shell_NotifyIconW(NIM_MODIFY,&tray);
+    updateTray();
 }
 void toggle(){
     if(deadline){cancel();return;}

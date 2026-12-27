@@ -45,8 +45,16 @@ int deliveryChecks(){
     job.manual=false;job.found=higher+65536;job.result=Online::Available;
     Online::resolve(false);
     if(Online::offered!=higher+65536||!Online::offer())return 771;
-    Online::toggle();if(autoUpdates)return 745;
-    Online::toggle();if(!autoUpdates)return 746;
+    if(!Online::unread())return 861;
+    Online::toggle();if(autoUpdates||Online::unread())return 745;
+    Online::toggle();if(!autoUpdates||!Online::unread())return 746;
+    Online::viewed();
+    if(Online::unread()||!Online::offer()||Online::buttonId()!=109)return 862;
+    Online::resolve(false);if(Online::unread())return 863;
+    job.found+=65536;Online::resolve(false);if(!Online::unread())return 864;
+    Online::skip();if(Online::unread())return 865;
+    job.found=FDSNAP_VERSION_WORD;job.result=Online::Current;Online::resolve(false);
+    if(Online::unread())return 866;
     if(Pref::brushReading(64,0)!=1||Pref::brushReading(64,1)!=60||Pref::brushReading(64,.5f)!=31)return 747;
     Delay::deadline=3000;
     if(Delay::next(2999)!=Delay::Wait||Delay::next(3000)!=Delay::Take||Delay::next(6000)!=Delay::Stop)return 748;

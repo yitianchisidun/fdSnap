@@ -267,7 +267,7 @@ struct Pin {
             painted=livePaint(dc,a.right,a.bottom);
         }else if(text&&text->note){
             painted=renderNote(dc,a,text,zoom);
-        }else if(zoom>1){
+        }else{
             // BGRX DIBs do not have reliable alpha. Clamp the interpolation
             // footprint to the image so the outermost pixels keep their color.
             GdiFlush();
