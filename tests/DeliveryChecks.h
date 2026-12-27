@@ -11,13 +11,13 @@ int deliveryChecks(){
     testing=true;
     constexpr char sample[]=
         "<feed xmlns=\"http://www.w3.org/2005/Atom\">"
-        "<entry><link href=\"https://github.com/yitianchisidun/fdSnap/releases/tag/v0.3.16\"/>"
+        "<entry><link href=\"https://github.com/yitianchisidun/fdSnap/releases/tag/v0.3.17\"/>"
         "<content><link href=\"https://github.com/yitianchisidun/fdSnap/releases/tag/v80.0.0\"/></content></entry>"
         "<entry><link href=\"https://example.org/releases/tag/v42.0.0\"/></entry>"
         "<entry><link href=\"https://github.com/yitianchisidun/fdSnap/releases/tag/v0.3.9\"/></entry>"
         "<entry><link href=\"https://github.com/yitianchisidun/fdSnap/releases/tag/v4.3.1x\"/></entry></feed>";
     auto v=Online::latest(sample,sizeof(sample)-1);
-    if(v!=0x0000000300100000ULL||Online::latest(sample,sizeof(sample)-3)||Online::latest(sample,0))return 740;
+    if(v!=0x0000000300110000ULL||Online::latest(sample,sizeof(sample)-3)||Online::latest(sample,0))return 740;
     const char* bad[]={"3.0.1.2","65536.1.0","3.-1.8","01.2.3","4..1","0.2","3.1.0/"};
     for(auto s:bad)if(Online::parse(s,s+strlen(s)))return 741;
     if(!Online::validCDN(L"release-assets.githubusercontent.com")||
@@ -45,13 +45,18 @@ int deliveryChecks(){
     job.manual=false;job.found=higher+65536;job.result=Online::Available;
     Online::resolve(false);
     if(Online::offered!=higher+65536||!Online::offer())return 771;
-    if(!Online::unread())return 861;
-    Online::toggle();if(autoUpdates||Online::unread())return 745;
+    if(!Online::unread()||!Online::shouldNotify())return 861;
+    job.manual=true;if(Online::shouldNotify())return 911;
+    job.manual=false;
+    notifiedUpdate=Online::offered;
+    if(Online::shouldNotify()||!Online::unread())return 912;
+    notifiedUpdate=0;
+    Online::toggle();if(autoUpdates||Online::unread()||Online::shouldNotify())return 745;
     Online::toggle();if(!autoUpdates||!Online::unread())return 746;
     Online::viewed();
-    if(Online::unread()||!Online::offer()||Online::buttonId()!=109)return 862;
+    if(Online::unread()||Online::shouldNotify()||!Online::offer()||Online::buttonId()!=109)return 862;
     Online::resolve(false);if(Online::unread())return 863;
-    job.found+=65536;Online::resolve(false);if(!Online::unread())return 864;
+    notifiedUpdate=job.found;job.found+=65536;Online::resolve(false);if(!Online::unread()||!Online::shouldNotify())return 864;
     Online::skip();if(Online::unread())return 865;
     job.found=FDSNAP_VERSION_WORD;job.result=Online::Current;Online::resolve(false);
     if(Online::unread())return 866;

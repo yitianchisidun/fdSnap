@@ -11,6 +11,13 @@ bool checkVideoPixels(){
         double kr=hd?.2126:.299,kb=hd?.0722:.114;
         FillMemory(output,sizeof output,0xa5);
         VideoPixels::convert(output,rgb,w,12,hd?VideoPixels::hd:VideoPixels::sd);
+        BYTE packed[46*12*4],check[sizeof output];
+        FillMemory(packed,sizeof packed,0x7e);FillMemory(check,sizeof check,0xa5);
+        int pitch=(3*w+3)&~3;
+        for(int y=0;y<12;y++)for(int x=0;x<w;x++)
+            CopyMemory(packed+y*pitch+x*3,rgb+4*(y*w+x),3);
+        VideoPixels::convert<3>(check,packed,w,12,hd?VideoPixels::hd:VideoPixels::sd);
+        if(memcmp(check,output,sizeof output))return false;
         for(int y=0;y<12;y+=2)for(int x=0;x<w;x+=2){
             double u=128,v=128;
             for(int i=0;i<4;i++){
@@ -63,10 +70,10 @@ int featureChecks(){
             MoviePreview::open(mi,scale);
             HWND view=MoviePreview::view;
             if(!view||MoviePreview::pauseOnly||!movie.preview)return 826;
-            movie.preview((DWORD*)photo.pixels,640,360,9);
-            movie.preview((DWORD*)photo.pixels,640,360,10);pump();
+            movie.preview((BYTE*)photo.pixels,640,360,9,4);
+            movie.preview((BYTE*)photo.pixels,640,360,10,4);pump();
             if(MoviePreview::thumb.busy||MoviePreview::lastSecond!=9)return 827;
-            movie.preview((DWORD*)photo.pixels,640,360,61);pump();
+            movie.preview((BYTE*)photo.pixels,640,360,61,4);pump();
             if(MoviePreview::lastSecond!=61||!FloatingPanel::present(view,MoviePreview::face))return 828;
             auto pic=MoviePreview::picture;
             auto& panel=MoviePreview::face;

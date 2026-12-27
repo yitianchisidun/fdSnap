@@ -89,25 +89,32 @@ struct Thumbnail {
     DWORD* pixels;
     int w,h,second;
     volatile LONG busy;
-    void sample(const DWORD* data,int width,int height,int seconds){
+    template<int bytes>
+    void sample(const BYTE* data,int width,int height,int seconds){
+        int pitch=(width*bytes+3)&~3;
+        auto rgb=[&](int row,int col){
+            auto p=data+row+col*bytes;
+            return DWORD(p[0])|(DWORD(p[1])<<8)|(DWORD(p[2])<<16);
+        };
         double k=fmin(1.,fmin(double(wid(picture))/width,double(hgt(picture))/height));
         w=hi(1,int(width*k+.5));h=hi(1,int(height*k+.5));second=seconds;
         for(int y=0;y<h;y++){
             // Both encoders receive a bottom-up DIB.
-            int a=(height-1-(4*y+1)*height/(4*h))*width;
-            int b=(height-1-(4*y+3)*height/(4*h))*width;
+            int a=(height-1-(4*y+1)*height/(4*h))*pitch;
+            int b=(height-1-(4*y+3)*height/(4*h))*pitch;
             for(int x=0;x<w;x++){
                 int l=(4*x+1)*width/(4*w),r=(4*x+3)*width/(4*w);
                 auto avg=[](DWORD u,DWORD v){return (u&v)+(((u^v)&0xfefefe)>>1);};
-                pixels[y*w+x]=avg(avg(data[a+l],data[a+r]),avg(data[b+l],data[b+r]));
+                pixels[y*w+x]=avg(avg(rgb(a,l),rgb(a,r)),avg(rgb(b,l),rgb(b,r)));
             }
         }
     }
 } thumb{};
-void WINAPI submit(const DWORD* data,int width,int height,int seconds){
+void WINAPI submit(const BYTE* data,int width,int height,int seconds,int bytes){
     if(!data){PostMessageW(view,held,0,0);return;}
     if(InterlockedCompareExchange(&thumb.busy,1,0))return; // An unread frame is enough.
-    thumb.sample(data,width,height,seconds);
+    if(bytes==3)thumb.sample<3>(data,width,height,seconds);
+    else thumb.sample<4>(data,width,height,seconds);
     InterlockedExchange(&thumb.busy,2);
     if(!PostMessageW(view,ready,0,0))InterlockedExchange(&thumb.busy,0);
 }

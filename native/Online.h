@@ -6,7 +6,7 @@
 namespace Online {
 constexpr UINT completed=WM_APP+0x73;
 constexpr UINT_PTR poll=4201,expire=4202;
-constexpr DWORD hour=3600000,feedLimit=1024*1024;
+constexpr DWORD interval=15*60000,feedLimit=1024*1024;
 constexpr WCHAR repo[]=L"/yitianchisidun/fdSnap/releases";
 enum State { Idle,Checking,Current,Available,Fetching,Ready,CheckError,FetchError,Invalid };
 State state=Idle;
@@ -167,6 +167,24 @@ bool offer(){return offered>FDSNAP_VERSION_WORD&&state!=Checking&&state!=CheckEr
 // Keep an existing alert stable during transient network errors and rechecks.
 // Acknowledging an update never hides the download button.
 bool unread(){return autoUpdates&&offered>FDSNAP_VERSION_WORD&&offered>seenUpdate&&offered!=skipped;}
+// A successful shell request is not an acknowledgement. The tray and
+// sidebar badges survive suppressed OS notifications until actually read.
+bool shouldNotify(){
+    return !job.manual&&state==Available&&unread()&&offered>notifiedUpdate;
+}
+void notify(){
+    if(testing||!tray.hWnd)return;
+    NOTIFYICONDATAW info=tray;
+    info.uFlags=NIF_INFO;
+    info.dwInfoFlags=NIIF_INFO|NIIF_NOSOUND|NIIF_RESPECT_QUIET_TIME;
+    WCHAR version[24];versionText(offered,version);
+    StringCchPrintfW(info.szInfoTitle,ARRAYSIZE(info.szInfoTitle),L"fdSnap %s 可用",version);
+    StringCchCopyW(info.szInfo,ARRAYSIZE(info.szInfo),L"点击查看更新。下载和安装前会征求你的确认。");
+    if(Shell_NotifyIconW(NIM_MODIFY,&info)){
+        notifiedUpdate=offered;
+        rememberSoon();
+    }
+}
 void viewed(){
     if(!offer()||offered<=seenUpdate)return;
     seenUpdate=offered;updateTray();
@@ -191,7 +209,7 @@ void start(bool manual,bool download=false){
     job.manual=manual;job.found=0;job.cancel=0;
     state=download?Fetching:Checking;
     job.thread=CreateThread(nullptr,0,worker,nullptr,0,nullptr);
-    if(!job.thread){state=download?FetchError:CheckError;schedule(hour);}
+    if(!job.thread){state=download?FetchError:CheckError;schedule(5*60000);}
     refresh();
 }
 void install(){
@@ -225,8 +243,12 @@ void finish(){
     bool cancelled=job.cancel||(!job.manual&&!autoUpdates);
     resolve(cancelled);
     if(state==Ready)SetTimer(host,expire,10*60000,nullptr);
-    schedule(state==CheckError?5*60000:hour);
+    schedule(state==CheckError?5*60000:interval);
     refresh();
+    if(!cancelled&&shouldNotify()){
+        if(quiet())schedule(60000);
+        else if(!(onPage()&&prefs&&IsWindowVisible(prefs)&&GetForegroundWindow()==prefs&&!IsIconic(prefs)))notify();
+    }
     if(state==Ready&&onPage()&&prefs&&IsWindowVisible(prefs)&&GetForegroundWindow()==prefs&&!Update::busy())install();
 }
 void toggle(){

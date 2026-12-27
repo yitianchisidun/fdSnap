@@ -43,7 +43,6 @@ void tick(){
 void toggle(){
     if(deadline){cancel();return;}
     if(busy()||testing||!host||(prefs&&!IsWindowEnabled(prefs)))return;
-    if(IsWindowVisible(prefs))ShowWindow(prefs,SW_HIDE);
     deadline=GetTickCount64()+delaySeconds*1000;
     tick();
 }

@@ -5,6 +5,7 @@
 #include "Video.h"
 #include <mfapi.h>
 #include <codecapi.h>
+#include <icodecapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <strsafe.h>
@@ -26,7 +27,7 @@ struct Capture {
     HBITMAP dib=nullptr;
     HGDIOBJ old=nullptr;
     BYTE* pixels=nullptr;
-    int w=0,h=0;
+    int w=0,h=0,bpp=4,pitch=0;
     ~Capture(){release();}
     void release(){
         if(old)SelectObject(dc,old);
@@ -35,27 +36,40 @@ struct Capture {
         if(src)ReleaseDC(nullptr,src);
         src=dc=nullptr;old=nullptr;dib=nullptr;pixels=nullptr;
     }
+    // A packed DIB has all three source channels but no unused alpha byte.
+    // Keep the original layout for GIF, small sources and the RGB fallback.
+    bool surface(int bytes){
+        BITMAPINFO bi{};bi.bmiHeader={sizeof(BITMAPINFOHEADER),w,h,1,WORD(8*bytes),BI_RGB};
+        BYTE* bits=nullptr;
+        HBITMAP next=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,(void**)&bits,nullptr,0);
+        if(!next)return false;
+        HGDIOBJ prior=SelectObject(dc,next);
+        if(!prior||prior==HGDI_ERROR){DeleteObject(next);return false;}
+        if(!dib)old=prior;
+        else DeleteObject(dib);
+        dib=next;pixels=bits;bpp=bytes;pitch=(w*bpp+3)&~3;
+        return true;
+    }
     bool setup(VideoJob& job){
         videoSize(job.area,job.quality,w,h,job.gif);
         if(w<32||h<32||w>3840||h>3840)return false;
         if(!job.syntheticFrames&&!(src=GetDC(nullptr)))return false;
         dc=CreateCompatibleDC(src);
-        BITMAPINFO bi{};bi.bmiHeader={sizeof(BITMAPINFOHEADER),w,h,1,32,BI_RGB};
-        dib=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,(void**)&pixels,nullptr,0);
-        if(!dc||!dib)return false;
-        old=SelectObject(dc,dib);
+        if(!dc)return false;
         SetStretchBltMode(dc,HALFTONE);SetBrushOrgEx(dc,0,0,nullptr);
-        return old!=nullptr;
+        return true;
     }
     bool copyFrom(HDC from,const RECT& area,DWORD op){
         int sw=area.right-area.left,sh=area.bottom-area.top;
         if(w<sw||h<sh)
             return StretchBlt(dc,0,0,w,h,from,area.left,area.top,sw,sh,op)&&GdiFlush();
         if(w-sw>1||h-sh>1||!BitBlt(dc,0,0,sw,sh,from,area.left,area.top,op)||!GdiFlush())return false;
-        // Bottom-up RGB32. Never read a desktop pixel outside the selection.
-        auto data=(DWORD*)pixels;
-        if(w>sw)for(int y=h-sh;y<h;y++)data[y*w+sw]=data[y*w+sw-1];
-        if(h>sh)CopyMemory(data,data+w,size_t(w)*4);
+        // Even-size padding always repeats an in-bounds pixel.
+        if(w>sw)for(int y=h-sh;y<h;y++){
+            auto last=pixels+y*pitch+sw*bpp;
+            CopyMemory(last,last-bpp,bpp);
+        }
+        if(h>sh)CopyMemory(pixels,pixels+pitch,pitch);
         return true;
     }
     bool grab(VideoJob& job){
@@ -85,7 +99,11 @@ struct Capture {
                 return ok;
             }
             if(job.gif){GdiFlush();unsigned seed=7;for(int i=0;i<w*h/4;i++){seed=seed*1664525u+1013904223u;((uint32_t*)pixels)[i]=seed;}}
-        }else return copyFrom(src,a,SRCCOPY|CAPTUREBLT);
+        }else{
+            if(copyFrom(src,a,SRCCOPY|CAPTUREBLT))return true;
+            // Retry with the standard layout for incompatible display drivers.
+            return bpp==3&&surface(4)&&copyFrom(src,a,SRCCOPY|CAPTUREBLT);
+        }
         return GdiFlush()!=FALSE;
     }
 };
@@ -96,6 +114,36 @@ HRESULT type(IMFMediaType* t,GUID format,int w,int h,int fps){
     CHECK(MFSetAttributeSize(t,MF_MT_FRAME_SIZE,w,h));
     CHECK(MFSetAttributeRatio(t,MF_MT_FRAME_RATE,fps,1));
     return MFSetAttributeRatio(t,MF_MT_PIXEL_ASPECT_RATIO,1,1);
+}
+// Enabling hardware transforms is a preference. The writer may silently
+// select the synchronous system encoder, which otherwise buffers roughly
+// one input per logical CPU. Leave asynchronous hardware encoders alone.
+void boundSoftwareFrames(IMFSinkWriter* writer,DWORD stream,int w,int h,int fps){
+    Ref<IMFSinkWriterEx> detail;
+    if(FAILED(writer->QueryInterface(IID_IMFSinkWriterEx,(void**)&detail.v)))return;
+    for(DWORD i=0;i<8;i++){
+        GUID category{};
+        Ref<IMFTransform> transform;
+        if(FAILED(detail->GetTransformForStream(stream,i,&category,&transform.v)))return;
+        if(category!=MFT_CATEGORY_VIDEO_ENCODER)continue;
+        Ref<IMFAttributes> attrs;UINT32 async=0;
+        if(FAILED(transform->GetAttributes(&attrs.v))||
+           (SUCCEEDED(attrs->GetUINT32(MF_TRANSFORM_ASYNC,&async))&&async))return;
+        Ref<ICodecAPI> codec;
+        if(FAILED(writer->GetServiceForStream(stream,GUID_NULL,IID_ICodecAPI,(void**)&codec.v)))return;
+        VARIANT value{};value.vt=VT_BOOL;value.boolVal=VARIANT_TRUE;
+        if(FAILED(codec->SetValue(&MF_LOW_LATENCY,&value)))return;
+        // Slice mode no longer needs a full picture queue per worker. Avoid
+        // oversubscribing small recordings. Keep the system's thread choice
+        // for high pixel rates and machines with fewer processors.
+        const DWORD workers=(int64_t(w)*h*fps<=1280LL*720*30)?3:4;
+        if(int64_t(w)*h*fps<=1920LL*1080*60&&GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)>workers){
+            constexpr GUID worker={STATIC_CODECAPI_AVEncNumWorkerThreads};
+            value.vt=VT_UI4;value.ulVal=workers;
+            codec->SetValue(&worker,&value);
+        }
+        return;
+    }
 }
 HRESULT start(Ref<IMFSinkWriter>& writer,DWORD& stream,const WCHAR* file,int w,int h,int fps,int quality,bool hw,bool high,bool compact){
     Ref<IMFAttributes> opts;
@@ -124,6 +172,7 @@ HRESULT start(Ref<IMFSinkWriter>& writer,DWORD& stream,const WCHAR* file,int w,i
     if(compact)describe(input.v);
     CHECK(input->SetUINT32(MF_MT_DEFAULT_STRIDE,(UINT32)(compact?w:-4*w)));
     CHECK(writer->SetInputMediaType(stream,input.v,nullptr));
+    boundSoftwareFrames(writer.v,stream,w,h,fps);
     return writer->BeginWriting();
 }
 HRESULT write(IMFSinkWriter* writer,DWORD stream,Capture& frame,LONGLONG index,int fps,bool gap,bool compact){
@@ -134,7 +183,8 @@ HRESULT write(IMFSinkWriter* writer,DWORD stream,Capture& frame,LONGLONG index,i
     BYTE* p=nullptr;CHECK(buffer->Lock(&p,nullptr,nullptr));
     if(compact){
         const auto& matrix=frame.w>=1280||frame.h>576?VideoPixels::hd:VideoPixels::sd;
-        VideoPixels::convert(p,frame.pixels,frame.w,frame.h,matrix);
+        if(frame.bpp==3)VideoPixels::convert<3>(p,frame.pixels,frame.w,frame.h,matrix);
+        else VideoPixels::convert<4>(p,frame.pixels,frame.w,frame.h,matrix);
     }else CopyMemory(p,frame.pixels,bytes);
     CHECK(buffer->Unlock());CHECK(buffer->SetCurrentLength(bytes));
     CHECK(MFCreateSample(&sample.v));CHECK(sample->AddBuffer(buffer.v));
@@ -157,6 +207,7 @@ struct Deadline {
         }
         return WaitForSingleObject(stop,DWORD((units+9999)/10000))==WAIT_TIMEOUT;
     }
+    LONGLONG cost=0;
     bool room(IMFSinkWriter* sink,DWORD index,DWORD bytes,HANDLE stop,LONGLONG until){
         // Some drivers retain input until another frame arrives. Bound the
         // wait, allow pipelining and leave sink writer throttling enabled.
@@ -191,6 +242,8 @@ HRESULT run(VideoJob& job,const WCHAR* file){
         }
     }
     if(FAILED(result))return result;
+    const bool packed=compact&&frame.w*frame.h>=1600*900;
+    if(!(packed&&frame.surface(3))&&!frame.surface(4))return E_OUTOFMEMORY;
     Deadline pacing;
     const DWORD bytes=compact?frame.w*frame.h*3/2:frame.w*frame.h*4;
     if(!job.syntheticFrames)DwmFlush();
@@ -200,7 +253,7 @@ HRESULT run(VideoJob& job,const WCHAR* file){
         if(job.syntheticFrames&&job.written>=job.syntheticFrames)break;
         if(InterlockedCompareExchange(&job.paused,0,0)){
             LONGLONG before=ticks();
-            if(InterlockedCompareExchange(&job.paused,2,1)==1&&job.preview)job.preview(nullptr,0,0,0);
+            if(InterlockedCompareExchange(&job.paused,2,1)==1&&job.preview)job.preview(nullptr,0,0,0,0);
             while(InterlockedCompareExchange(&job.paused,0,0)&&WaitForSingleObject(job.stop,35)==WAIT_TIMEOUT){}
             begin+=ticks()-before;
             continue;
@@ -224,19 +277,25 @@ HRESULT run(VideoJob& job,const WCHAR* file){
             result=gif.frame(frame.pixels,delay<2?2:delay,!job.written);
             centis=end;
         }else{
-            // Capture on the deadline. Apply backpressure only to the
-            // handoff and reserve most of the next interval for encoding.
+            // The next frame's scheduled start is a hard limit for queue
+            // waiting. Reserve twice the recent conversion/write cost, with
+            // fast attack and gradual decay when the driver slows down.
             if(job.written){
-                LONGLONG limit=begin+(due*4+1)*freq.QuadPart/(job.fps*4);
-                LONGLONG cap=ticks()+freq.QuadPart/(4*job.fps);
+                const LONGLONG interval=freq.QuadPart/job.fps;
+                const LONGLONG reserve=pacing.cost*2>interval/5?pacing.cost*2:interval/5;
+                const LONGLONG limit=begin+(due+1)*freq.QuadPart/job.fps-reserve;
+                const LONGLONG cap=ticks()+freq.QuadPart/16;
                 if(!pacing.room(writer.v,stream,bytes,job.stop,limit<cap?limit:cap))break;
                 if(InterlockedCompareExchange(&job.paused,0,0))continue;
             }
+            LONGLONG started=ticks();
             result=write(writer.v,stream,frame,due,job.fps,due!=next,compact);
+            LONGLONG elapsed=ticks()-started;
+            pacing.cost=elapsed>pacing.cost?elapsed:(pacing.cost*3+elapsed)/4;
         }
         if(FAILED(result))break;
         if(job.preview&&due>=nextPreview){
-            job.preview((const DWORD*)frame.pixels,frame.w,frame.h,int(due/job.fps));
+            job.preview(frame.pixels,frame.w,frame.h,int(due/job.fps),frame.bpp);
             nextPreview=due+(job.fps+9)/10;
         }
         job.missed+=(DWORD)(due-next);job.written++;next=due+1;

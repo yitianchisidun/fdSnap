@@ -726,10 +726,11 @@ int surfaceChecks(bool movie){
                 for(int y=0;y<plain.h;y++)for(int x=0;x<plain.w;x++){
                     U diff=plain.pixels[y*plain.w+x]^atlas.pixels[(y+rect.top)*atlas.w+rect.left+x];
                     if(!(diff&0xffffff))continue;
-                    if(x<inset||y<inset||x>=plain.w-inset||y>=plain.h-inset)return 227;
+                    if(abs(x-plain.w/2)>dialog.px(13)||y<plain.h-inset-dialog.px(6)||y>=plain.h-inset)return 227;
                     changed++;
                 }
                 if(changed<20)return 228;
+                if(!flags&&child==dialog.no&&k==3&&!shot(atlas,L"fdSnap-cancel-focused.png"))return 229;
                 if(child==dialog.yes&&!k&&!shot(atlas,flags?L"fdSnap-pressed.png":L"fdSnap-focused.png"))return 229;
                 plain.clear();
             }

@@ -375,6 +375,11 @@ void drawPrefs(HDC dc){
                 g.DrawLine(&ink,px(41),px(y+19),px(41),px(y+23));
                 g.DrawLine(&ink,px(41),px(y+16),px(41)+1,px(y+16));
             }
+            if(i==6&&page!=6&&Online::unread()){
+                Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
+                SolidBrush dot(Color(252,63,65));
+                g.FillEllipse(&dot,158.f*k,(y+16.f)*k,7.f*k,7.f*k);
+            }
             label(dc,names[i],62,y-1,114,39,15,page==i?Theme::ink(0x202126):0x202126,page==i);
         }
     }
@@ -518,7 +523,7 @@ void drawPrefs(HDC dc){
         title(L"软件更新",88);group(119,4);
         row(119,L"当前版本",L"Windows x64   ·   预览版");
         label(dc,L"" FDSNAP_VERSION_TEXT,595,119,143,68,16,0x303641,true,DT_RIGHT);
-        row(187,L"自动检查更新",L"发现新版时，在托盘图标右上角显示红点");toggle(23,187);
+        row(187,L"自动检查更新",L"发现新版时发送系统通知，在托盘和设置中显示红点");toggle(23,187);
         WCHAR status[144];Online::status(status);
         row(255,L"在线更新",status);button(Online::buttonId(),Online::button(),607,272,135,34);
         row(323,L"本地更新",L"选择 .fdsnap 更新包，验证签名和版本");
@@ -671,7 +676,7 @@ void useSetting(int action){
     if(action==105){Online::skip();return;}
     if(action==106){if(host&&!testing)PostMessageW(host,WM_COMMAND,kDelay,0);return;}
     if(action>=10&&action<=16){changePage(action-10);}
-    else if(action==100){ShowWindow(prefs,SW_HIDE);DwmFlush();PostMessageW(host,WM_COMMAND,kStart,0);}
+    else if(action==100)PostMessageW(host,WM_COMMAND,kStart,0);
     else if(action==101)PostMessageW(host,WM_CLOSE,0,0);
     else {
         if(action==20){
@@ -1120,7 +1125,10 @@ int settingsSample(){
             if(hit({px(675),px(289)})!=109||hit({px(675),px(427)})!=105)return 764;
             StringCchCopyW(row.path,kMax,L"fdSnap-update-sample.png");
             if(!writePng(&row))return 68;
-            Online::state=Online::Idle;Online::offered=0;
+            page=0;drawPrefs(row.pixels.dc);GdiFlush();
+            StringCchCopyW(row.path,kMax,L"fdSnap-update-nav.png");
+            if(!writePng(&row))return 68;
+            page=6;Online::state=Online::Idle;Online::offered=0;
         }
         row.pixels.clear();
     }

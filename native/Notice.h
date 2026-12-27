@@ -226,13 +226,12 @@ struct State {
         }
         if(!label&&(item.itemState&ODS_FOCUS)&&!(item.itemState&ODS_NOFOCUSRECT)){
             Graphics g(tile.dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
-            // Keep keyboard focus inside the pill at every DPI and pressure.
-            // A fixed outer stroke leaves a light moat when the button shrinks.
-            float k=dpi/96.f,inset=d+2.8f*k,r=tile.h-2*inset;
-            Pen ring(Theme::paint(primary?0xffffff:MenuStyle::text(night),primary?136:155),1.4f*k);
-            GraphicsPath path;
-            path.AddArc(inset,inset,r,r,90,180);path.AddArc(tile.w-inset-r,inset,r,r,-90,180);path.CloseFigure();
-            g.DrawPath(&ring,&path);
+            // Keyboard users get a short mark below the label. A second
+            // contour looked like an unpainted seam against the dark fill.
+            float k=dpi/96.f,cx=.5f*tile.w,y=tile.h-d-3.3f*k;
+            Pen cue(Theme::paint(primary?0xffffff:MenuStyle::text(night),200),1.7f*k);
+            cue.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
+            g.DrawLine(&cue,cx-10*k,y,cx+10*k,y);
         }
         BitBlt(item.hDC,0,0,tile.w,tile.h,tile.dc,0,0,SRCCOPY);tile.clear();
     }
@@ -243,7 +242,11 @@ INT_PTR CALLBACK handle(HWND w,UINT message,WPARAM wp,LPARAM lp){
         state=(State*)lp;SetWindowLongPtrW(w,DWLP_USER,lp);
         if(!state->prepare(w)){EndDialog(w,-1);return TRUE;}
         if(!testing){
-            SendMessageW(w,WM_CHANGEUISTATE,MAKEWPARAM(UIS_INITIALIZE,0),0);
+            // Opening via a shortcut does not mean the user navigated the
+            // dialog with Tab. Honor always-visible system keyboard cues.
+            BOOL always=TRUE;
+            SystemParametersInfoW(SPI_GETKEYBOARDCUES,0,&always,0);
+            SendMessageW(w,WM_CHANGEUISTATE,MAKEWPARAM(always?UIS_CLEAR:UIS_SET,UISF_HIDEFOCUS),0);
             SetFocus(state->no?state->no:state->yes);
         }
         return FALSE;

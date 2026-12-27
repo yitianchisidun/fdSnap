@@ -35,7 +35,7 @@ bool gifMode=false;
 int markInk=0,markKind=2;
 int delaySeconds=3;
 bool autoUpdates=true;
-ULONGLONG skipped=0,seenUpdate=0;
+ULONGLONG skipped=0,seenUpdate=0,notifiedUpdate=0;
 bool automaticText=true,softDim=true;
 #include "Shortcuts.h"
 constexpr int fpsList[]={15,24,30,60};
@@ -74,6 +74,8 @@ void paths(){
     skipped=_wcstoui64(skip,nullptr,10);
     GetPrivateProfileStringW(L"ui",L"seenUpdate",L"0",skip,ARRAYSIZE(skip),cfg);
     seenUpdate=_wcstoui64(skip,nullptr,10);
+    GetPrivateProfileStringW(L"ui",L"notifiedUpdate",L"0",skip,ARRAYSIZE(skip),cfg);
+    notifiedUpdate=_wcstoui64(skip,nullptr,10);
     gifMode=option(L"gif",0,0,1);
     markInk=option(L"ink",0,0,5);markKind=option(L"geometry",2,0,9);
     automaticText=option(L"ocr",1,0,1);softDim=option(L"shadeOutside",1,0,1);
@@ -124,7 +126,7 @@ namespace PreferenceIO {
     HANDLE worker=nullptr;
     WCHAR buf[6144];
     bool snapshot(){
-        HRESULT hr=StringCchPrintfW(buf,6144,L"\xfeff[ui]\r\nfolder=%s\r\nglassOptIn=%d\r\nask=%d\r\npen=%d\r\nbrush=%d\r\ngrain=%d\r\nstyle=%d\r\nsize=%d\r\nrate=%d\r\nquality=%d\r\nocr=%d\r\nshadeOutside=%d\r\nink=%d\r\ngeometry=%d\r\ngif=%d\r\ndelaySeconds=%d\r\nautoUpdates=%d\r\nskipped=%llu\r\nseenUpdate=%llu\r\n",folder,glass&&!GlassHealth::pending,ask,thickness,diam,grain,style,txtSize,rate,quality,automaticText,softDim,markInk,markKind,gifMode,delaySeconds,autoUpdates,skipped,seenUpdate);
+        HRESULT hr=StringCchPrintfW(buf,6144,L"\xfeff[ui]\r\nfolder=%s\r\nglassOptIn=%d\r\nask=%d\r\npen=%d\r\nbrush=%d\r\ngrain=%d\r\nstyle=%d\r\nsize=%d\r\nrate=%d\r\nquality=%d\r\nocr=%d\r\nshadeOutside=%d\r\nink=%d\r\ngeometry=%d\r\ngif=%d\r\ndelaySeconds=%d\r\nautoUpdates=%d\r\nskipped=%llu\r\nseenUpdate=%llu\r\nnotifiedUpdate=%llu\r\n",folder,glass&&!GlassHealth::pending,ask,thickness,diam,grain,style,txtSize,rate,quality,automaticText,softDim,markInk,markKind,gifMode,delaySeconds,autoUpdates,skipped,seenUpdate,notifiedUpdate);
         if(FAILED(hr)||!Keys::write(buf,6144)||!Ink::write(buf,6144)||!Theme::write(buf,6144))return false;
         return true;
     }
@@ -1287,7 +1289,9 @@ void capture(UINT launchChord=0,bool recall=false){
     if(recording||MovieExport::choosing)return;
     if(IsWindowVisible(screen)||saving)return;
     if(ExportStatus::panel){ExportStatus::close();DwmFlush();}
-    if(IsWindowVisible(prefs)){ShowWindow(prefs,SW_HIDE);DwmFlush();}
+    // Keep ordinary application windows in the same desktop snapshot that
+    // will be used to select the recording area. Flush the button release.
+    if(IsWindowVisible(prefs)){UpdateWindow(prefs);DwmFlush();}
     originX=GetSystemMetrics(SM_XVIRTUALSCREEN);originY=GetSystemMetrics(SM_YVIRTUALSCREEN);
     int width=GetSystemMetrics(SM_CXVIRTUALSCREEN),height=GetSystemMetrics(SM_CYVIRTUALSCREEN);
     if(!frame.create(width,height)||!base.create(width,height)){frame.clear();base.clear();say(host,L"屏幕过大或内存不足。");return;}
@@ -1850,7 +1854,7 @@ void openSaveFolder(HWND owner){
 bool Online::onPage(){return Pref::page==6;}
 void Online::refresh(){
     updateTray();
-    if(prefs&&onPage()){Pref::partial=false;InvalidateRect(prefs,nullptr,FALSE);}
+    if(prefs&&IsWindowVisible(prefs)){Pref::partial=false;InvalidateRect(prefs,nullptr,FALSE);}
 }
 HMENU trayMenu(){
     HMENU menu=CreatePopupMenu();
@@ -1881,6 +1885,7 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         else Online::start(false);
         return 0;
     }
+    if(m==WM_POWERBROADCAST&&wp==PBT_APMRESUMEAUTOMATIC&&autoUpdates)Online::schedule(12000);
     if(m==WM_TIMER&&wp==Online::expire){Online::forget();Online::refresh();return 0;}
     if(m==WM_TIMER&&wp==Delay::timer){Delay::tick();return 0;}
     if(m==WM_DISPLAYCHANGE||m==WM_WTSSESSION_CHANGE||m==WM_ENDSESSION||
