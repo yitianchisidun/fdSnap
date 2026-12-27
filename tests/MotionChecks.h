@@ -154,6 +154,20 @@ int motionChecks(bool movie,bool sliders=false){
         QueryPerformanceCounter(&end);times[f]=(end.QuadPart-begin.QuadPart)*1000000/hz.QuadPart;
         if(!f&&(light(728,221)<242||light(700,221)>95||light(43,420)>95))return 93;
 
+        if(slide.active&&page!=slide.previous){
+            if(!arriving.dc)return 570;
+            RECT area=pageBody();
+            int dy=bodyShift(sampleClock);
+            if(paintedShift!=dy)return 573;
+            if(dy&&page==1)for(int i=0;i<count;i++)if(hits[i].id==24){
+                RECT r=hits[i].box;
+                POINT edge{(r.left+r.right)/2,(dy>0?r.bottom-1:r.top)+dy};
+                if(hit(edge)!=24)return 574;
+            }
+            for(int j=hi(0,-dy);j<arriving.h-hi(0,dy);j++)
+                if(memcmp(arriving.pixels+j*arriving.w,canvas.pixels+(area.top+j+dy)*canvas.w+area.left,
+                          arriving.w*sizeof(U)))return 571;
+        }else if(!slide.active&&arriving.dc)return 572;
         if(f==27){
             // The lifted thumb has a bright shoulder above the refracted rail.
             int shoulder=light(722,212),middle=light(722,221);
@@ -200,13 +214,59 @@ int motionChecks(bool movie,bool sliders=false){
     glass=true;endMotion();page=3;rate=0;drawPrefs(canvas.dc);
     down(707,153);sampleClock+=48;
     float between=gesture.value(sampleClock);
-    if(between<=0||between>=3)return 107;
+    if(between<.28f||between>1.18f)return 107;
+    float velocity=gesture.travel.sample(sampleClock,true);
     up(707,153);
     if(rate!=3||fabsf(gesture.value(sampleClock)-between)>.01f)return 108;
     down(520,153);
-    if(fabsf(gesture.value(sampleClock)-between)>.01f)return 109;
+    if(fabsf(gesture.value(sampleClock)-between)>.01f||
+       fabsf(gesture.travel.sample(sampleClock,true)-velocity)>.00001f)return 109;
     move(580,153);SendMessageW(prefs,WM_CAPTURECHANGED,0,0);
     if(pressed!=-1||rate!=3)return 110;
+    endMotion();page=3;rate=0;quality=0;partial=false;drawPrefs(canvas.dc);
+    // Exercise the same timebase for clicks, a reversal, and both keyboard stops.
+    HANDLE strip=movie?CreateFileW(L"segments.bgra",GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,
+                                    FILE_ATTRIBUTE_NORMAL,nullptr):INVALID_HANDLE_VALUE;
+    if(movie&&strip==INVALID_HANDLE_VALUE)return 623;
+    auto origin=sampleClock+100;
+    for(int f=0;f<144;f++){
+        sampleClock=origin+f*1000/60;tick(sampleClock);
+        if(f==3)down(709,153);
+        if(f==7)up(709,153);
+        if(f==34)down(520,153);
+        if(f==37)up(520,153);
+        if(f==42)down(648,153);
+        if(f==45)up(648,153);
+        if(f==76)down(697,221);
+        if(f==80)up(697,221);
+        if(f==111)down(533,221);
+        if(f==115)up(533,221);
+        drawPrefs(canvas.dc);partial=true;GdiFlush();
+        if(f==12&&(gesture.value(sampleClock)<1.4f||gesture.value(sampleClock)>2.86f))return 624;
+        if(f==32&&(gesture.id!=-1||rate!=3))return 625;
+        if(f==73&&(gesture.id!=-1||rate!=2))return 626;
+        if(f==108&&(gesture.id!=-1||quality!=2))return 627;
+        if(movie){
+            DWORD n=0,bytes=canvas.w*canvas.h*4;
+            if(!WriteFile(strip,canvas.pixels,bytes,&n,nullptr)||n!=bytes)return 628;
+        }
+    }
+    if(movie)CloseHandle(strip);
+    if(quality!=0||gesture.id!=-1)return 629;
+    for(int i=0;i<count;i++)if(hits[i].id==42)focus=i;
+    keyboard=true;
+    SendMessageW(prefs,WM_KEYDOWN,VK_HOME,0);
+    SendMessageW(prefs,WM_KEYDOWN,VK_RIGHT,0);
+    if(rate!=1||hits[focus].id!=41)return 630;
+    SendMessageW(prefs,WM_KEYDOWN,VK_END,0);
+    if(rate!=3||hits[focus].id!=43)return 631;
+    keyboard=false;
+    // The top of the shortcut strip starts at 75 DIP. A reverse switch
+    // must preserve the arc and its hit area even at the largest offset.
+    endMotion();page=6;partial=false;drawPrefs(canvas.dc);
+    useSetting(15);drawPrefs(canvas.dc);GdiFlush();
+    if(!arriving.dc||paintedShift!=-px(8)||pageBody().top>px(74)+paintedShift||
+       hit({px(260),px(76)+paintedShift})!=200)return 575;
     endMotion();simulated=false;useSetting(11);
     if(page!=1||slide.active||ticking)return 114;
     endMotion();resources(false);DestroyWindow(prefs);prefs=nullptr;

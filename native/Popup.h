@@ -14,12 +14,15 @@ int dpiAt(POINT point,HWND owner){
 }
 void background(Surface& s,int top,int height,bool clear){
     for(int y=0;y<s.h;y++){
+        if(!clear){
+            for(int x=0;x<s.w;x++)s.pixels[y*s.w+x]=MenuStyle::solid;
+            continue;
+        }
         int v=MulDiv(y+top,256,hi(1,height));
         for(int x=0;x<s.w;x++){
             int u=x*256/s.w;
             int reflected=limit(255-abs(v+u/3-125)*2,0,255);
-            U body=blend(MenuStyle::silver,0xc8d3df,68+reflected/4);
-            s.pixels[y*s.w+x]=clear?body:MenuStyle::solid;
+            s.pixels[y*s.w+x]=blend(0xfafafa,0xdededf,42+reflected/2);
         }
     }
 }
@@ -32,28 +35,35 @@ void rim(Surface& s,int pad,int dpi,const Surface* source=nullptr,RECT owner={},
     for(int y=pad;y<s.h-pad;y++){
         int ey=lo(y,s.h-1-y)-pad;
         for(int x=pad;x<s.w-pad;x++){
-            if(ey>=6*k&&x==margin&&s.w>2*margin)x=s.w-margin;
+            if(ey>=8*k&&x==margin&&s.w>2*margin)x=s.w-margin;
             int ex=lo(x,s.w-1-x)-pad;
             float u=Liquid::positive(r-ex-.5f),v=Liquid::positive(r-ey-.5f);
             float d=r-sqrtf(u*u+v*v);
-            if(d<-.5f||d>5*k)continue;
-            float a=1-Liquid::smooth(d/(5*k));
+            // The coverage pixel belongs to the silhouette, never a white
+            // highlight. Move reflections into the body on every DPI grid.
+            if(d<=.5f||d>7*k)continue;
+            float a=(1-Liquid::smooth(d/(7*k)))*Liquid::smooth((d-.5f)/(1.85f*k));
             float nx=(x<s.w/2?u:-u)/r,ny=(y<s.h/2?v:-v)/r;
             U& c=s.pixels[y*s.w+x];
             if(sample){
                 int ax=pos.x+x-owner.left,ay=pos.y+y-owner.top;
-                auto tap=[&](float step){
-                    int sx=limit(ax+int(nx*step*k),0,wid(owner)-1),sy=limit(ay+int(ny*step*k),0,hgt(owner)-1);
-                    return source->pixels[int(int64_t(sy)*source->h/hgt(owner))*source->w+int(int64_t(sx)*source->w/wid(owner))]&0xffffff;
-                };
-                float bend=1.2f+5.f*a;
-                U nearRay=tap(bend-1.25f),farRay=tap(bend+1.25f),mid=tap(bend);
-                U split=(nearRay&0xff0000)|(mid&0xff00)|(farRay&0xff);
-                U ray=Liquid::mix(mid,split,.8f*Liquid::contrast(nearRay,farRay));
-                c=Liquid::mix(c,ray,.23f*a);
+                if(ax>=0&&ay>=0&&ax<wid(owner)&&ay<hgt(owner)){
+                    auto tap=[&](float step){
+                        int sx=limit(ax+int(nx*step*k),0,wid(owner)-1),sy=limit(ay+int(ny*step*k),0,hgt(owner)-1);
+                        return source->pixels[int(int64_t(sy)*source->h/hgt(owner))*source->w+int(int64_t(sx)*source->w/wid(owner))]&0xffffff;
+                    };
+                    float bend=1.f+7.5f*a*a;
+                    U nearRay=tap(bend-1.6f),farRay=tap(bend+1.6f),mid=tap(bend);
+                    U split=(nearRay&0xff0000)|(mid&0xff00)|(farRay&0xff);
+                    // A broad patch of dark content must not draw a dark rim
+                    // around an otherwise light sheet.
+                    float detail=Liquid::contrast(nearRay,farRay);
+                    U ray=Liquid::mix(mid,split,.8f*detail);
+                    c=Liquid::mix(c,ray,.53f*detail*a);
+                }
             }
             float light=.52f+.22f*nx+.26f*ny;
-            c=Liquid::mix(c,0xffffff,light*(.10f*a+.39f*(1-Liquid::smooth(d/(1.4f*k)))));
+            c=Liquid::mix(c,0xffffff,light*.104f*a);
         }
     }
 }
@@ -61,11 +71,12 @@ void rim(Surface& s,int pad,int dpi,const Surface* source=nullptr,RECT owner={},
 // when part of a popover extends past its owner. No desktop reads.
 bool backdrop(Surface& plate,bool glassy,bool& night,const Surface* image,RECT window,POINT pos,int dpi,int pad=0){
     int width=plate.w,height=plate.h;
-    background(plate,0,height,glassy);
+    bool hasImage=glassy&&image&&image->pixels&&wid(window)>0&&hgt(window)>0;
+    if(!hasImage)background(plate,0,height,glassy);
     night=false;
-    if(glassy&&image&&image->pixels&&wid(window)>0&&hgt(window)>0){
+    if(hasImage){
         GdiFlush();
-        const int tile=hi(1,MulDiv(10,dpi,96));
+        const int tile=hi(1,MulDiv(8,dpi,96));
         int sum=0;
         for(int j=0;j<5;j++)for(int i=0;i<5;i++){
             int x=limit(pos.x+width*(2*i+1)/10-window.left,0,wid(window)-1);
@@ -74,7 +85,9 @@ bool backdrop(Surface& plate,bool glassy,bool& night,const Surface* image,RECT w
         }
         night=sum<25*MenuStyle::shadeThreshold;
         auto sample=[&](int x,int y){
-            int u=pos.x+x-window.left,v=pos.y+y-window.top;
+            // Refract towards the center before taking the wider scatter samples.
+            int u=pos.x+x-window.left+(width/2-x)/23;
+            int v=pos.y+y-window.top+(height/2-y)/23;
             int red=0,green=0,blue=0;
             for(int j=-2;j<=2;j++)for(int i=-2;i<=2;i++){
                 int ax=u+i*tile/2,ay=v+j*tile/2;
@@ -83,11 +96,16 @@ bool backdrop(Surface& plate,bool glassy,bool& night,const Surface* image,RECT w
                 U c=image->pixels[sy*image->w+sx];
                 red+=(c>>16)&255;green+=(c>>8)&255;blue+=c&255;
             }
-            return U((red/25)<<16|(green/25)<<8|(blue/25));
+            U c=U((red/25)<<16|(green/25)<<8|(blue/25));
+            // Extend the owner's light for a few DIP only. Clamping its last
+            // blue pixel across a taller menu used to produce a colored column.
+            int outside=hi(hi(-u,u-wid(window)+1),hi(-v,v-hgt(window)+1));
+            if(outside>0)c=Liquid::mix(c,night?0x28282a:0xeaeaeb,Liquid::smooth(outside/(tile*4.f)));
+            return c;
         };
-        U upper[64]{},lower[64]{};
+        U upper[72]{},lower[72]{};
         int cols=(width+tile-1)/tile+1;
-        if(cols>64)return false;
+        if(cols>int(ARRAYSIZE(upper)))return false;
         for(int i=0;i<cols;i++)upper[i]=sample(i*tile,0);
         for(int y=0;y<height;y+=tile){
             for(int i=0;i<cols;i++)lower[i]=sample(i*tile,y+tile);
@@ -99,7 +117,7 @@ bool backdrop(Surface& plate,bool glassy,bool& night,const Surface* image,RECT w
                         int x=(i-1)*tile+k;if(x>=width)break;
                         U& c=plate.pixels[(y+j)*width+x];
                         U blurred=blend(left,right,k*256/tile);
-                        c=blend(night?MenuStyle::smoke:c,MenuStyle::frost(blurred,night),night?215:152);
+                        c=MenuStyle::frost(blurred,night);
                     }
                     left=right;
                 }
@@ -120,9 +138,14 @@ struct Sheet {
     Row rows[32]{};
     int count=0,dpi=96,width=0,height=0,pad=0,inset=0;
     int hot=-1,pressed=-1,result=0;
-    bool glassy=false,night=false,done=false;
+    bool glassy=false,night=false,done=false,standalone=false,diffused=false;
+    int contact=-1;
     ULONGLONG began=0;
     float from=0;
+    // Pixels outside the moving highlight and its former position already
+    // contain the final text, rounded edges and premultiplied shadow.
+    bool rendered=false;
+    int previousTop=0,previousBottom=0;
     POINT lastMouse{-32768,-32768};
     POINT pos{};
     Surface plate,face;
@@ -201,6 +224,7 @@ struct Sheet {
     // Sample only the app-owned flattened image under this menu. No desktop
     // capture, no live foreign window content, and no retained pointer to a pin.
     bool prepare(const Surface* image,RECT window){
+        rendered=false;standalone=glassy&&(!image||!image->pixels);
         if(!plate.create(width,height)||!face.create(width,height))return false;
         if(!backdrop(plate,glassy,night,image,window,pos,dpi,pad))return false;
         for(int i=0;i<count;i++)if(!rows[i].id){
@@ -224,22 +248,42 @@ struct Sheet {
         KillTimer(w,1);began=0;
     }
     void draw(){
-        GdiFlush();CopyMemory(face.pixels,plate.pixels,size_t(width)*height*4);
         HDC dc=face.dc;float k=dpi/96.f;
+        ULONGLONG now=opticsNow();
+        float cy=hot<0?0:position(now,hot);
+        int top=height,bottom=0;
+        if(hot>=0){
+            // Include the complete lens read footprint and focused label,
+            // even during a jump from Home to End.
+            int reach=(rows[hot].bottom-rows[hot].top+1)/2+px(7)+1;
+            top=hi(0,lo(rows[hot].top,int(cy)-reach));
+            bottom=lo(height,hi(rows[hot].bottom,int(cy)+reach));
+        }
+        int first=rendered?lo(top,previousTop):0,last=rendered?hi(bottom,previousBottom):height;
+        previousTop=top;previousBottom=bottom;rendered=true;
+        if(first>=last)return;
+        // Never rasterize a fraction of a label in a new DirectWrite box.
+        for(int i=0;i<count;i++){
+            auto& row=rows[i];
+            if(row.top<first&&row.bottom>first)first=row.top;
+            if(row.top<last&&row.bottom>last)last=row.bottom;
+        }
+        GdiFlush();
+        CopyMemory(face.pixels+first*width,plate.pixels+first*width,size_t(width)*(last-first)*4);
         if(hot>=0){
             auto& a=rows[hot];
-            ULONGLONG now=opticsNow();
-            float q=progress(now),travel=4*q*(1-q),cy=position(now,hot);
+            float q=progress(now),travel=4*q*(1-q);
             bool down=pressed==hot;
             float force=down?.92f:.70f*travel;
             float h=a.bottom-a.top-(down?4:2)*k+travel*2*k;
             float w=width-2*inset-(down?3*k:0);
+            float lean=contact<0?0:Liquid::unit(float(contact)/width)*2-1;
             MenuStyle::highlight(dc,width*.5f,cy,w,h,MenuStyle::corner*k,k,glassy,night,force,
-                                 (center(hot)>=from?travel:-travel));
+                                 lean*(1-travel)+(center(hot)>=from?travel:-travel));
         }
         int left=pad+px(MenuStyle::left),right=width-pad-px(MenuStyle::right);
         for(int i=0;i<count;i++){
-            auto& a=rows[i];if(!a.id)continue;
+            auto& a=rows[i];if(!a.id||a.top>=last||a.bottom<=first)continue;
             int end=a.key?right-a.accel-px(MenuStyle::shortcutGap):right;
             U ink=(i==hot||a.checked)?Theme::ink(MenuStyle::text(night),night):MenuStyle::text(night);
             typeLayer.add({left,a.top,end,a.bottom},a.title,px(MenuStyle::font),ink,a.checked||i==hot);
@@ -252,19 +296,34 @@ struct Sheet {
                 PointF points[]={{x-4*k,y},{x-k,y+3*k},{x+5*k,y-4*k}};g.DrawLines(&check,points,3);
             }
         }
-        typeLayer.flush(dc,face.bounds());GdiFlush();
+        typeLayer.flush(dc,{0,first,width,last});GdiFlush();
         // Premultiplied corners and a short, diffuse contact shadow. Keep
         // text opaque, even where the body transmits some background light.
         float radius=MenuStyle::radius*k;
-        for(int y=0;y<height;y++)for(int x=0;x<width;x++){
+        int shoulder=pad+int(ceilf(radius));
+        for(int y=first;y<last;y++)for(int x=0;x<width;x++){
+            // No coverage, shadow or lens math is needed in the opaque body.
+            if(!standalone&&x==shoulder&&y>=pad&&y<height-pad&&2*shoulder<width){
+                U* row=face.pixels+y*width;
+                for(int i=shoulder;i<width-shoulder;i++)row[i]|=0xff000000u;
+                x=width-shoulder;
+            }
             U& c=face.pixels[y*width+x];
             float u=Liquid::positive(pad+radius-lo(x,width-1-x)-.5f);
             float v=Liquid::positive(pad+radius-lo(y,height-1-y)-.5f);
             float d=sqrtf(u*u+v*v)-radius;
-            int a=glassy&&!night&&luminance(c)<244?255-limit((luminance(c)-170)/18,0,4):255;
+            // Owner pixels are already refracted. Only transmit the system
+            // backdrop when there is no app image. Protect glyphs and rim.
+            int a=255;
+            if(standalone){
+                int trans=diffused?57:29;
+                int light=luminance(c);
+                int exposure=limit((light-135)*4,0,256);
+                a-=trans*exposure/256;
+            }
             if(d>-.5f){
                 float cover=Liquid::unit(.5f-d),s=Liquid::unit(1-d/(pad+.1f));
-                float shadow=(y>height/2?40.f:20.f)*s*s;
+                float shadow=(y>height/2?30.f:12.f)*s*s;
                 int body=int(cover*a+.5f),shade=int(shadow*(1-cover));
                 c=(U(body+shade)<<24)|blend(0,c,body+(body==255));
             }else if(a==255)c|=0xff000000;
@@ -302,11 +361,12 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         if(!s->present(w))s->done=true;
         return 0;
     }
-    int before=s->hot,held=s->pressed;
+    int before=s->hot,held=s->pressed,prior=s->contact;
     if(m==WM_MOUSEMOVE||m==WM_LBUTTONDOWN||m==WM_RBUTTONDOWN||m==WM_LBUTTONUP||m==WM_RBUTTONUP){
         POINT pt={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
         if(m==WM_MOUSEMOVE&&pt.x==s->lastMouse.x&&pt.y==s->lastMouse.y)return 0;
         s->lastMouse=pt;s->hot=s->hit(pt);
+        if(s->glassy&&s->hot>=0&&abs(pt.x-s->contact)>=s->px(10))s->contact=pt.x;
         if(m==WM_LBUTTONDOWN||m==WM_RBUTTONDOWN){
             s->pressed=s->hot;
             if(pt.x<s->pad||pt.x>=s->width-s->pad||pt.y<s->pad||pt.y>=s->height-s->pad)s->done=true;
@@ -315,13 +375,51 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM wp,LPARAM lp){
             else if(s->hot<0&&s->pressed>=0)s->done=true;
             s->pressed=-1;
         }
-    }else if(m==WM_KEYDOWN||m==WM_SYSKEYDOWN)s->key(UINT(wp));
+    }else if(m==WM_KEYDOWN||m==WM_SYSKEYDOWN){s->contact=-1;s->key(UINT(wp));}
     else if(m==WM_MOUSEWHEEL)s->step(GET_WHEEL_DELTA_WPARAM(wp)>0?-1:1);
     else return DefWindowProcW(w,m,wp,lp);
     if(!s->done&&s->hot!=before)s->retarget(w,before);
-    if(!s->done&&(s->hot!=before||held!=s->pressed)&&!s->present(w))s->done=true;
+    if(!s->done&&(s->hot!=before||held!=s->pressed||(prior!=s->contact&&s->hot>=0))&&!s->present(w))s->done=true;
     return 0;
 }
+// System-only diffusion for menus without a frozen image. A clipped,
+// non-activating background lives exactly as long as the command sheet.
+// No screen capture, copied window pixels, polling or permanent worker.
+struct SystemBackdrop {
+    HWND window=nullptr;
+    ~SystemBackdrop(){if(window&&IsWindow(window))DestroyWindow(window);}
+    bool prepare(const Sheet& s,HWND owner){
+        if(!s.standalone||!s.glassy||!allowed())return false;
+        BOOL active=FALSE;
+        if(FAILED(DwmIsCompositionEnabled(&active))||!active)return false;
+        DWORD enabled=1,size=sizeof enabled;
+        if(RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                        L"EnableTransparency",RRF_RT_REG_DWORD,nullptr,&enabled,&size)==ERROR_SUCCESS&&!enabled)return false;
+        int p=s.pad,w=s.width-2*p,h=s.height-2*p,d=s.px(2*MenuStyle::radius);
+        WNDCLASSW cls{};cls.lpfnWndProc=DefWindowProcW;cls.hInstance=instance;
+        cls.lpszClassName=L"fdSnap.Diffusion";
+        if(!RegisterClassW(&cls)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return false;
+        window=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TRANSPARENT,
+                 cls.lpszClassName,L"",WS_POPUP,s.pos.x+p,s.pos.y+p,w,h,owner,nullptr,instance,nullptr);
+        if(!window)return false;
+        HRGN clip=CreateRoundRectRgn(0,0,w+1,h+1,d,d);
+        if(!clip)return false;
+        if(!SetWindowRgn(window,clip,FALSE)){DeleteObject(clip);return false;}
+        // DWMWA_SYSTEMBACKDROP_TYPE / DWMSBT_TRANSIENTWINDOW. The old SDK
+        // doesn't declare them. No required imports from newer OS versions.
+        int transient=3;
+        MARGINS margins{-1,-1,-1,-1};
+        if(SUCCEEDED(DwmSetWindowAttribute(window,38,&transient,sizeof transient))&&
+           SUCCEEDED(DwmExtendFrameIntoClientArea(window,&margins)))return true;
+        // Optional compositor blur on earlier systems. The static, slightly
+        // translucent surface is usable even if this capability disappears.
+        struct Accent {int state,flags;DWORD tint;int animation;} blur{3,0,0,0};
+        struct Attribute {int id;void* data;SIZE_T bytes;} attr{19,&blur,sizeof blur};
+        auto apply=(BOOL(WINAPI*)(HWND,Attribute*))GetProcAddress(GetModuleHandleW(L"user32.dll"),
+                                                                  "SetWindowCompositionAttribute");
+        return apply&&apply(window,&attr);
+    }
+};
 bool running=false;
 int show(HMENU menu,UINT flags,int x,int y,HWND owner,const Surface* pin){
     if(running||!menu||!IsWindow(owner))return 0;
@@ -333,7 +431,7 @@ int show(HMENU menu,UINT flags,int x,int y,HWND owner,const Surface* pin){
     if(!GetMonitorInfoW(MonitorFromPoint(anchor,MONITOR_DEFAULTTONEAREST),&mi)||
        !s.layout(menu,dpiAt(anchor,owner))||!s.place(anchor,mi.rcWork))return fallback();
     GetWindowRect(owner,&area);
-    if(!s.prepare(owner==screen?&frame:pin,area))return fallback();
+    if(!s.prepare(pin,area))return fallback();
     WNDCLASSW cls{};cls.lpfnWndProc=proc;cls.hInstance=instance;
     cls.lpszClassName=L"fdSnap.Menu";cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);
     if(!RegisterClassW(&cls)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return fallback();
@@ -341,7 +439,10 @@ int show(HMENU menu,UINT flags,int x,int y,HWND owner,const Surface* pin){
     HWND w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,cls.lpszClassName,
         L"fdSnap 菜单",WS_POPUP,s.pos.x,s.pos.y,s.width,s.height,owner,nullptr,instance,&s);
     if(!w)return fallback();
+    SystemBackdrop backdrop;
+    s.diffused=backdrop.prepare(s,owner);
     if(!s.present(w)){DestroyWindow(w);return fallback();}
+    if(s.diffused)ShowWindow(backdrop.window,SW_SHOWNOACTIVATE);
     running=true;
     ShowWindow(w,SW_SHOW);SetForegroundWindow(w);SetFocus(w);SetCapture(w);
     bool ready=GetCapture()==w;

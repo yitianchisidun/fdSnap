@@ -23,21 +23,35 @@ float relax(float t){
     return 1-u*u*u*(1-1.7f*t);
 }
 struct Gesture {
+    Liquid::SegmentTravel travel;
+    float dragVelocity=0;
+    ULONGLONG lastMove=0;
     int id=-1;
     float contact=0,priorForce=0,anchor=0,at=0,to=0,initial=0,lean=0,press=0,displacement=0;
     bool down=false,dragged=false;
     ULONGLONG start=0;
     float age(ULONGLONG now)const{return now>=start?float(now-start):0;}
     float value(ULONGLONG now)const{
+        if(segStart(id)>=0){
+            float v=down&&dragged?at:travel.sample(now);
+            return Liquid::greater(0,Liquid::lesser(segStart(id)==40?3.f:segStart(id)==44?2.f:5.f,v));
+        }
         if(!down)return at+(to-at)*relax(age(now)/212.f);
-        if(segStart(id)>=0&&!dragged)return initial+(at-initial)*relax(age(now)/147.f);
         return at;
+    }
+    float flow(ULONGLONG now)const{
+        if(down&&dragged)return lean;
+        return tanhf(travel.sample(now,true)*58);
     }
     float force(ULONGLONG now)const{
         float dt=age(now);
         if(down){
             float u=1-Liquid::unit(dt/117.f);
             return 1-(1-priorForce)*u*u*u;
+        }
+        if(segStart(id)>=0){
+            float lift=press+(.83f-press)*Liquid::smooth(dt/78.f);
+            return lift*(1-Liquid::smooth((dt-45)/220.f));
         }
         float u=1-Liquid::smooth(dt/190.f);
         return u*(press+(.95f-press)*Liquid::smooth(dt/42.f));
@@ -51,12 +65,13 @@ struct PageSlide {
     float phase(ULONGLONG now)const{return active?Liquid::unit(float(now-start)/265.f):1;}
     float position(ULONGLONG now)const{return from+(page-from)*relax(phase(now));}
 } slide;
-Surface canvas,departing,arriving;
+Surface canvas,arriving;
+int paintedShift=0;
 bool partial=false;
 RECT motionArea(){
     int id=gesture.id;
     if(slide.active)return {0,0,px(W),px(H)};
-    if(segStart(id)==200)return {0,0,px(W),px(H)};
+    if(segStart(id)==200)return {px(204),px(65),px(782),px(122)};
     if(tabId(id))return {0,px(65),px(198),px(391)};
     for(int i=0;i<count;i++)if(hits[i].id==id){
         auto a=hits[i].box;
@@ -86,13 +101,16 @@ void schedule(){
 }
 void endMotion(){
     if(prefs&&ticking)KillTimer(prefs,motionTimer);
-    ticking=partial=false;gesture={};slide={};departing.clear();arriving.clear();pressed=-1;
+    paintedShift=0;
+    ticking=partial=false;gesture={};slide={};arriving.clear();pressed=-1;
 }
 void tick(ULONGLONG now){
-    if(slide.active&&slide.phase(now)>=1){slide.active=false;departing.clear();arriving.clear();}
+    if(slide.active&&slide.phase(now)>=1){slide.active=false;arriving.clear();}
     bool moving=slide.active;
     if(gesture.id>=0){
-        bool alive=gesture.age(now)<(gesture.down?155:220);
+        bool segment=segStart(gesture.id)>=0;
+        bool alive=gesture.age(now)<(gesture.down?155:segment?265:220)||
+                   (segment&&gesture.travel.moving(now));
         if(!gesture.down&&!alive)gesture={};
         moving|=alive;
     }
@@ -113,6 +131,7 @@ void startGesture(int id,POINT p){
     ULONGLONG now=clockMs();
     float start=current(id);
     bool resume=!gesture.down&&((gesture.id==id&&id>=0)||(segStart(id)>=0&&segStart(gesture.id)==segStart(id)));
+    float velocity=resume?gesture.travel.sample(now,true):0;
     float pressure=resume?gesture.force(now):0.f;
     if(resume)start=gesture.value(now);
     gesture={};gesture.id=id;gesture.start=now;gesture.down=true;
@@ -120,7 +139,11 @@ void startGesture(int id,POINT p){
     gesture.contact=p.x*96.f/dpi;
     gesture.anchor=(tabId(id)?p.y:p.x)*96.f/dpi;
     gesture.initial=gesture.at=start;
-    if(segStart(id)>=0)gesture.at=id-segStart(id);
+    if(segStart(id)>=0){
+        gesture.at=id-segStart(id);gesture.lastMove=now;
+        gesture.travel.aim(start,velocity,gesture.at,now);
+        if(!animated())gesture.travel.duration=0;
+    }
     if(brushTrack(id))gesture.at=Liquid::unit((gesture.contact-408)/143);
     schedule();
 }
@@ -129,6 +152,7 @@ void track(POINT p){
     if(id<0||!g.down)return;
     float x=p.x*96.f/dpi,y=p.y*96.f/dpi;
     float delta=(tabId(id)?y:x)-g.anchor;
+    bool wasDragging=g.dragged;
     if(fabsf(delta)>3)g.dragged=true;
     float old=g.at;
     if(brushTrack(id))g.at=Liquid::unit((x-408)/143);
@@ -143,51 +167,57 @@ void track(POINT p){
         int n=segStart(id)==40?4:3,width=n==4?62:83;
         g.at=(n-1)*Liquid::unit(((x-741+n*width)/width-.5f)/(n-1));
     }else g.displacement=2.8f*tanhf(delta*.08f);
+    if(segStart(id)>=0&&g.dragged&&fabsf(g.at-old)>.0001f){
+        auto now=clockMs();
+        float dt=float(now-g.lastMove);
+        if(wasDragging&&dt>0&&dt<65)
+            g.dragVelocity=.45f*g.dragVelocity+.55f*(g.at-old)/dt;
+        else if(dt>=65)g.dragVelocity=0;
+        g.lastMove=now;
+    }
     g.contact=x;
     if(fabsf(g.at-old)>.0001f||!g.dragged)
         g.lean=.32f*g.lean+.68f*tanhf((g.at-old)*5+delta*.008f);
 }
 void releaseGesture(){
     ULONGLONG now=clockMs();
-    auto& g=gesture;g.at=g.value(now);g.press=g.force(now);g.start=now;g.down=false;
+    auto& g=gesture;
+    g.at=g.value(now);g.press=g.force(now);g.start=now;g.down=false;
     g.to=current(g.id);
+    if(segStart(g.id)>=0&&(g.dragged||g.travel.target!=g.to)){
+        float speed=g.dragged?(now-g.lastMove<65?g.dragVelocity:0):g.travel.sample(now,true);
+        g.travel.aim(g.at,Liquid::greater(-.006f,Liquid::lesser(.006f,speed)),g.to,now);
+    }
     if(!animated())g={};else schedule();
 }
 void changePage(int next){
     partial=false;arriving.clear();
     auto now=clockMs();float position=navPosition(now);
     if(animated()&&(next!=page||fabsf(position-next)>.01f)){
-        if(next==page)departing.clear();
-        if(next!=page&&canvas.dc){
-            departing.take(canvas,{px(205),px(14),px(782),px(492)});
-        }
         slide={position,page,true,now};schedule();
-    }else{slide={};departing.clear();}
+    }else slide={};
     page=next;focus=page;over=-1;
 }
-void transition(HDC dc,ULONGLONG now){
-    if(!slide.active||!departing.dc)return;
-    float t=slide.phase(now);
-    int x=px(205),y=px(14),w=departing.w,h=departing.h;
-    if(t>=.91f){if(arriving.dc)BitBlt(dc,x,y,w,h,arriving.dc,0,0,SRCCOPY);return;}
-    if(!arriving.dc||dc!=canvas.dc||x+w>canvas.w||y+h>canvas.h||w>arriving.w||h>arriving.h)return;
-    // A traveling dissolve keeps the rest of the document visible. Each
-    // scanline has just one baseline. Keep the window buttons stationary.
-    GdiFlush();
-    bool forward=slide.previous<page;
-    for(int j=0;j<h;j++){
-        float phase=(forward?j:h-1-j)/float(h);
-        float u=Liquid::unit((t-.52f*phase)/.38f);
-        bool old=u<.39f;
-        float fade=old?Liquid::smooth(u/.39f):1-Liquid::smooth((u-.39f)/.61f);
-        Surface& source=old?departing:arriving;
-        int shift=int(roundf((forward?1:-1)*(old?-1:1)*fade*px(4)));
-        int line=limit(j-shift,0,h-1);
-        U* dst=canvas.pixels+(y+j)*canvas.w+x;
-        U* src=source.pixels+source.w*line;
-        int span=j+y<px(75)?px(679)-x:w;
-        int a=int(fade*256);
-        if(!a)CopyMemory(dst,src,span*4);
-        else for(int i=0;i<span;i++)dst[i]=blend(src[i],paperColor,a);
-    }
+// Translate a single, fully typeset page on integer pixels. Never fade text
+// through white or mix two pages. Title and window buttons stay stationary.
+// Include room for the full travel above the shortcut tabs and below the last row.
+RECT pageBody(){return {px(205),px(63),px(782),px(504)};}
+int bodyShift(ULONGLONG now){
+    if(!slide.active||page==slide.previous)return 0;
+    float left=1-Liquid::unit(slide.phase(now)/.78f);
+    return (page>slide.previous?1:-1)*int(roundf(px(8)*left*left*(.5f+.5f*left)));
+}
+void transition(HDC dc,ULONGLONG now,bool railOnly=false){
+    if(dc!=canvas.dc)return;
+    // A rail repaint never touches pageBody(). After rounding, many consecutive
+    // frames share the exact same text offset. Keep those pixels in place.
+    if(railOnly&&slide.active&&arriving.dc&&paintedShift==bodyShift(now))return;
+    paintedShift=0;
+    if(!slide.active||!arriving.dc)return;
+    RECT a=pageBody();int dy=bodyShift(now);
+    if(arriving.w!=wid(a)||arriving.h!=hgt(a)||a.right>canvas.w||a.bottom>canvas.h)return;
+    if(!BitBlt(dc,a.left,a.top+hi(0,dy),wid(a),hgt(a)-abs(dy),arriving.dc,0,hi(0,-dy),SRCCOPY))return;
+    paintedShift=dy;
+    if(dy>0)fillSolid(dc,{a.left,a.top,a.right,a.top+dy},paperColor);
+    if(dy<0)fillSolid(dc,{a.left,a.bottom+dy,a.right,a.bottom},paperColor);
 }

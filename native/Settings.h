@@ -96,7 +96,15 @@ void resources(bool load){
 
 
 RECT box(int x,int y,int w,int h){return {px(x),px(y),px(x+w),px(y+h)};}
-int hit(POINT p){for(int i=0;i<count;i++)if(PtInRect(&hits[i].box,p))return hits[i].id;return -1;}
+int hit(POINT p){
+    // Match the frame on screen, even if another timer tick is pending.
+    if(paintedShift){
+        RECT body=pageBody();
+        if(PtInRect(&body,p))p.y-=paintedShift;
+    }
+    for(int i=0;i<count;i++)if(PtInRect(&hits[i].box,p))return hits[i].id;
+    return -1;
+}
 void roundBox(HDC dc,int x,int y,int w,int h,int radius,U bg,U border=0,int alpha=255){
     Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
     int l=px(x),t=px(y),r=px(x+w)-1,b=px(y+h)-1,d=px(radius*2)-1;
@@ -203,7 +211,8 @@ void drawPrefs(HDC dc){
     settled=stable;
     bool rail=animatedFrame&&(tabId(gesture.id)||slide.active)&&(!slide.active||arriving.dc);
     bool segmentOnly=animatedFrame&&segStart(gesture.id)>=0&&!slide.active&&page==3;
-    bool compact=rail||segmentOnly;
+    bool tabsOnly=animatedFrame&&!slide.active&&page==5&&segStart(gesture.id)==200;
+    bool compact=rail||segmentOnly||tabsOnly;
     if(animatedFrame&&toggleId(gesture.id)&&!slide.active){
         for(int i=0;i<count;i++)if(hits[i].id==gesture.id){
             RECT a=motionArea();
@@ -242,6 +251,37 @@ void drawPrefs(HDC dc){
         }
         label(dc,title,x+dx,y,w,h,(main||w<40)?15:14,main?0xffffff:0x27292e,main,DT_CENTER);
     };
+    auto hoverLens=[&](int id,int x,int y,int w,int h,int radius){
+        if(over!=id&&pressed!=id)return;
+        float p=pressed==id?1.f:0.f;
+        MenuStyle::highlight(dc,(x+w*.5f)*k,(y+h*.5f)*k,(w-2*p)*k,(h-2*p)*k,
+                             radius*k,k,frosted,false,p,gesture.id==id?gesture.lean:0.f);
+    };
+    auto shortcutTabs=[&](){
+        roundBox(dc,220,75,546,36,18,0xeeeeF1);
+        bool slidingTabs=segStart(gesture.id)==200;
+        float index=slidingTabs?gesture.value(now):float(Keys::tab);
+        float lift=slidingTabs?gesture.force(now):0;
+        float left=223+90*index;
+        if(frosted){
+            float flow=slidingTabs?gesture.flow(now):0;
+            float cx=(left+45)*k,cy=93*k,w=(90+(9+9*fabsf(flow))*lift)*k,h=(30+8*lift)*k;
+            Liquid::lens(dc,cx,cy,w,h,h*.5f,k,Liquid::Segment,lift,flow);
+            refraction.follow(cx,cy,w,h,k,lift,flow);
+        }else roundBox(dc,int(left+.5f),78,90,30,15,0xffffff);
+        for(int i=0;i<6;i++){
+            int x=223+90*i;
+            bool active=Keys::tab==i;
+            target(200+i,x,75,90,36);
+            if(!active&&!slidingTabs)hoverLens(200+i,x,78,90,30,15);
+            label(dc,Keys::groups[i],x,74,90,36,14,active?Theme::ink(0x19191e):0x54545c,active,DT_CENTER);
+        }
+    };
+    if(tabsOnly){
+        RECT a=motionArea();
+        fillSolid(dc,a,paperColor);
+        shortcutTabs();textCache.draw(dc,a);refraction.apply(dc,true);return;
+    }
     auto segment=[&](int id,int y,LPCWSTR name,int n,const WCHAR** options,int chosen,int width){
         if(!segmentOnly&&*name)label(dc,name,237,y,145,68);
         int x=741-n*width;
@@ -250,15 +290,16 @@ void drawPrefs(HDC dc){
         float v=live?gesture.value(now):float(chosen);
         float pressure=live?gesture.force(now):0;
         if(frosted){
-            float span=(width+pressure*(width*.26f+4*fabsf(gesture.lean)))*k,height=(27+pressure*12)*k;
-            refraction.follow((x+width*(v+.5f))*k,(y+34)*k,span,height,k,pressure,gesture.lean);
+            float flow=live?gesture.flow(now):0;
+            float span=(width+pressure*(width*.16f+10*fabsf(flow)))*k,height=(27+pressure*10)*k;
+            refraction.follow((x+width*(v+.5f))*k,(y+34)*k,span,height,k,pressure,flow);
             lensCache.draw(id==40?10:11,dc,(x+width*(v+.5f))*k,(y+34)*k,span,height,height*.5f,k,
-                         Liquid::Segment,pressure,gesture.lean);
+                         Liquid::Segment,pressure,flow);
         }else roundBox(dc,x+int(roundf(v*width)),y+21,width,26,13,0xffffff);
         for(int i=0;i<n;i++){
             int l=x+i*width;
             target(id+i,l,y+15,width,38);
-            bool on=i==int(roundf(v));
+            bool on=i==chosen;
             // Keep label origins stationary. The moving surface handles the optical displacement.
             label(dc,options[i],l,y,width,68,14,on?Theme::ink(0x1e1e22):0x414146,on,DT_CENTER);
         }
@@ -300,10 +341,10 @@ void drawPrefs(HDC dc){
         pill.AddArc(right-d,bottom-d,d,d,0.f,90.f);pill.AddArc(left,bottom-d,d,d,90.f,90.f);pill.CloseFigure();
         SolidBrush shade(Color(7,31,36,46));
         g.TranslateTransform(0.f,1.45f*k);g.FillPath(&shade,&pill);g.ResetTransform();
-        SolidBrush body(Theme::paint(Theme::tint(0xffffff,42),int(194-76*lensForce)));g.FillPath(&body,&pill);
-        if(lensForce>.015f){
+        SolidBrush body(Theme::paint(Theme::tint(0x444447,105),int(23+6*lensForce)));g.FillPath(&body,&pill);
+        {
             LinearGradientBrush rim(PointF(left,top),PointF(left+w,top+d),
-                Color(int(203*lensForce),255,255,255),Color(int(96*lensForce),255,255,255));
+                Color(int(118+96*lensForce),255,255,255),Color(int(46+56*lensForce),255,255,255));
             Pen edge(&rim,k*.95f);g.DrawPath(&edge,&pill);
         }
     }else roundBox(dc,18,int(cy-18),162,36,10,MenuStyle::selection());
@@ -322,12 +363,13 @@ void drawPrefs(HDC dc){
             g.DrawLine(&ink,px(41),px(y+19),px(41),px(y+23));
             g.DrawLine(&ink,px(41),px(y+16),px(41)+1,px(y+16));
         }
-        label(dc,names[i],62,y-1,114,39,15,fabsf(nav-i)<.49f?Theme::ink(0x202126):0x202126,fabsf(nav-i)<.49f);
+        label(dc,names[i],62,y-1,114,39,15,page==i?Theme::ink(0x202126):0x202126,page==i);
     }
-    if(rail){textCache.draw(dc,navArea);navLens.apply(dc,true);transition(dc,now);return;}
+    if(rail){textCache.draw(dc,navArea);navLens.apply(dc,true);transition(dc,now,true);return;}
     button(100,L"开始截图",24,405,150,34,true);
     target(101,23,451,152,37);
-    label(dc,L"退出程序",23,449,152,37,13,over==101?0x222731:mutedInk,false,DT_CENTER);
+    hoverLens(101,23,451,152,33,13);
+    label(dc,L"退出程序",23,449,152,37,13,over==101?Theme::ink(MenuStyle::ink):mutedInk,false,DT_CENTER);
     label(dc,names[page],222,19,306,38,20,0x1b1b1f,true);
     Keys::Label key(Keys::Start);
     auto title=[&](LPCWSTR name,int y){label(dc,name,223,y-2,500,22,14,0x29292d,true);};
@@ -365,24 +407,27 @@ void drawPrefs(HDC dc){
         for(int i=0;i<=Theme::count;i++){
             int id=swatchFirst+i,x=swatchX+i*swatchStep;
             target(id,x-18,swatchY-19,swatchStep,38);
-            bool on=i==choice+1;
             U color=i?preview.colors[i-1]:Theme::graphite;
             float press=swatch(gesture.id)&&(gesture.down?over==id:gesture.id==id)?gesture.force(now):0;
             float radius=(11.5f+(over==id?1.f:0.f)+press*1.5f)*k;
             float cx=float(px(x)),cy=float(px(swatchY));
-            if(frosted&&press>0)Liquid::lens(dc,cx,cy,35*k,35*k,17.5f*k,k,Liquid::Key,press,gesture.lean);
             Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
             SolidBrush fill(Theme::paint(color));
             g.FillEllipse(&fill,cx-radius,cy-radius,2*radius,2*radius);
             Pen edge(Color(40,23,24,31),k);
             g.DrawEllipse(&edge,cx-radius,cy-radius,2*radius,2*radius);
-            if(on){
-                U fg=Theme::light(color)>.179f?0:0xffffff;
-                Pen check(Theme::paint(fg),2*k);
-                check.SetLineCap(LineCapRound,LineCapRound,DashCapRound);check.SetLineJoin(LineJoinRound);
-                PointF path[]={{cx-4.5f*k,cy},{cx-k,cy+3.1f*k},{cx+5*k,cy-3.3f*k}};
-                g.DrawLines(&check,path,3);
-            }
+        }
+        if(frosted&&swatch(gesture.id)){
+            float press=gesture.force(now);
+            float x=Liquid::greater(swatchX,Liquid::lesser(swatchX+Theme::count*swatchStep,gesture.contact));
+            float target=swatchX+(Theme::slot+1)*swatchStep;
+            if(!gesture.down)x=target+(x-target)*press;
+            if(press>.01f)Liquid::lens(dc,x*k,swatchY*k,(32+9*press)*k,33*k,16.5f*k,k,Liquid::Clear,press,gesture.lean);
+        }
+        {
+            Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
+            U color=Theme::slot<0?Theme::graphite:preview.colors[Theme::slot];
+            Theme::check(g,color,float(px(swatchX+(Theme::slot+1)*swatchStep)),float(px(swatchY)),k);
         }
         button(54,L"自定…",660,273,84,32);
         title(L"常用设置",342);
@@ -451,7 +496,9 @@ void drawPrefs(HDC dc){
     }else if(page==4){
         title(L"图片和视频",88);group(119,2);
         row(119,L"每次保存时询问位置",L"关闭后将自动保存到默认位置");toggle(26,119);
-        row(187,L"默认保存位置",folder);button(22,L"更改…",645,204,97,34);
+        label(dc,L"默认保存位置",237,197,280,24,15,0x1e1e21);
+        label(dc,folder,237,220,286,22,13,mutedInk);
+        button(55,L"打开目录",538,204,97,34);button(22,L"更改…",645,204,97,34);
         note(L"支持 PNG、MP4 和 GIF。自动保存不会覆盖同名文件。",273);
     }else if(page==6){
         title(L"软件更新",88);group(119,2);
@@ -463,23 +510,7 @@ void drawPrefs(HDC dc){
         label(dc,testing?L"D:\\Apps\\fdSnap":root,237,317,505,56,14,0x303033);
         note(L"也可以运行新版安装程序，保留安装位置和偏好设置。",384);
     }else{
-        roundBox(dc,220,75,546,36,18,0xeeeeF1);
-        bool slidingTabs=segStart(gesture.id)==200;
-        float index=slidingTabs?gesture.value(now):float(Keys::tab);
-        float lift=slidingTabs?gesture.force(now):0;
-        float left=223+90*index;
-        if(frosted){
-            float cx=(left+45)*k,cy=93*k,w=(90+10*lift)*k,h=(30+9*lift)*k;
-            Liquid::lens(dc,cx,cy,w,h,h*.5f,k,Liquid::Segment,lift,gesture.lean);
-            refraction.follow(cx,cy,w,h,k,lift,gesture.lean);
-        }else roundBox(dc,int(left+.5f),78,90,30,15,0xffffff);
-        for(int i=0;i<6;i++){
-            int x=223+90*i;
-            bool active=int(roundf(index))==i;
-            target(200+i,x,75,90,36);
-            if(!active&&!slidingTabs&&over==200+i)roundBox(dc,x,78,90,30,15,0xe3e4ea);
-            label(dc,Keys::groups[i],x,74,90,36,14,active?Theme::ink(0x19191e):0x54545c,active,DT_CENTER);
-        }
+        shortcutTabs();
         int n=keyCount(),firstRow=keyRows*Keys::offset,rows=lo(n-firstRow,keyRows);
         int lastPage=(n-1)/keyRows;
         roundBox(dc,220,124,546,rows*40,14,groupColor);
@@ -494,6 +525,7 @@ void drawPrefs(HDC dc){
             if(blocked)label(dc,L"冲突",430,y,57,40,13,0xb53027,true,DT_RIGHT);
             if(b.initial!=b.value){
                 target(400+i,493,y+2,62,36);
+                hoverLens(400+i,495,y+5,58,30,10);
                 label(dc,L"还原",493,y,62,40,13,over==400+i?0x16161a:mutedInk,false,DT_CENTER);
             }
             Keys::Label key(i);
@@ -518,7 +550,7 @@ void drawPrefs(HDC dc){
     for(int i=0;i<2;i++){
         int id=110+i,x=696+i*42;
         target(id,x,20,36,36);
-        if(over==id||pressed==id)roundBox(dc,x,20,36,36,12,pressed==id?0xd5dbe4:0xe8ebf1);
+        hoverLens(id,x,20,36,36,12);
         Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
         Pen line(Color(49,55,66),1.45f*dpi/96.f);
         line.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
@@ -533,9 +565,24 @@ void drawPrefs(HDC dc){
     textCache.draw(dc,box(0,0,W,H));
     navLens.apply(dc,true);
     if(movingSelection)refraction.apply(dc,true);
-    if(slide.active&&departing.dc)arriving.take(canvas,{px(205),px(14),px(782),px(492)});
+    if(slide.active&&dc==canvas.dc&&page!=slide.previous){
+        RECT body=pageBody();
+        if((arriving.dc&&arriving.w==wid(body)&&arriving.h==hgt(body))||arriving.create(wid(body),hgt(body))){
+            if(!BitBlt(arriving.dc,0,0,arriving.w,arriving.h,dc,body.left,body.top,SRCCOPY))arriving.clear();
+        }
+    }
     transition(dc,now);
-    if(keyboard&&focus>=0&&focus<count){auto r=hits[focus].box;InflateRect(&r,2,2);DrawFocusRect(dc,&r);}
+    if(keyboard&&focus>=0&&focus<count){
+        auto rect=hits[focus].box;
+        Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
+        float x=rect.left+k,y=rect.top+k,w=wid(rect)-2*k,h=hgt(rect)-2*k;
+        float d=Liquid::lesser(18*k,Liquid::lesser(w,h));
+        GraphicsPath path;
+        path.AddArc(x,y,d,d,180,90);path.AddArc(x+w-d,y,d,d,270,90);
+        path.AddArc(x+w-d,y+h-d,d,d,0,90);path.AddArc(x,y+h-d,d,d,90,90);path.CloseFigure();
+        Pen edge(Theme::paint(Theme::ink(0x57575c),202),1.55f*k);
+        g.DrawPath(&edge,&path);
+    }
 }
 
 void useSetting(int action){
@@ -565,6 +612,7 @@ void useSetting(int action){
         Ink::show(prefs,at,false,false,true);return;
     }
     if(action==52||action==53){POINT at{px(action==52?490:670),px(428)};ClientToScreen(prefs,&at);Ink::show(prefs,at,false,action==53);return;}
+    if(action==55){openSaveFolder(prefs);return;}
     if(action==110){ShowWindow(prefs,SW_MINIMIZE);return;}
     if(action==111){ShowWindow(prefs,SW_HIDE);return;}
     if(action==102){Update::launch();return;}
@@ -712,6 +760,17 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         }
         if(wp==VK_ESCAPE){ShowWindow(w,SW_HIDE);return 0;}
         if(page==5&&(wp==VK_PRIOR||wp==VK_NEXT)){scrollKeys(wp==VK_PRIOR?-1:1);return 0;}
+        if(keyboard&&focus>=0&&focus<count&&segStart(hits[focus].id)>=0&&
+           (wp==VK_LEFT||wp==VK_RIGHT||wp==VK_HOME||wp==VK_END)){
+            int first=segStart(hits[focus].id),n=first==40?4:first==44?3:6;
+            int old=hits[focus].id-first;
+            int next=wp==VK_HOME?0:wp==VK_END?n-1:limit(old+(wp==VK_RIGHT?1:-1),0,n-1);
+            if(old==next)return 0;
+            focus+=next-old;
+            startGesture(first+next,{hits[focus].box.left,hits[focus].box.top});
+            useSetting(first+next);keyboard=true;releaseGesture();
+            return 0;
+        }
         if(keyboard&&focus>=0&&focus<count&&swatch(hits[focus].id)&&(wp==VK_LEFT||wp==VK_RIGHT)){
             int next=focus+(wp==VK_LEFT?-1:1);
             if(next>=0&&next<count&&swatch(hits[next].id)){focus=next;useSetting(hits[focus].id);}
@@ -756,6 +815,7 @@ int settingsSample(){
         if(!row.pixels.create(px(W),px(H)))return 63;
         drawPrefs(row.pixels.dc);GdiFlush();
         StringCchPrintfW(row.path,kMax,L"fdSnap-page-%d.png",i);
+        if(i==4&&(hit({px(586),px(221)})!=55||hit({px(694),px(221)})!=22))return 634;
         if(!writePng(&row))return 68;
         row.pixels.clear();
     }

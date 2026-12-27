@@ -29,8 +29,38 @@ int surfaceChecks(bool movie){
     typeLayer.flush(frame.dc,frame.bounds());
     if(!source.take(frame,frame.bounds()))return 181;
     GdiFlush();
-    words=(Words*)HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(Words));
-    if(!words)return 182;
+    for(int y=0;y<h;y+=7)for(int x=0;x<w;x+=5)
+        if(sampleCell(x,y)!=average(x-2,y-2,x+2,y+2,frame))return 568;
+    constexpr U papers[]={0u,0x676768u,0xf7f7f7u,0xffffffu};
+    for(U paper:papers){
+        TextSnap::Probe probe{frame.bounds(),96,paper};
+        for(int x=0;x<w-3;x+=11){
+            TextSnap::Probe::Counts found{};
+            probe.columns(found,x,0,h);
+            for(int i=0;i<4;i++){
+                int marks=0,runs=0;bool last=false;
+                for(int y=0;y<h;y++){
+                    bool hit=probe.ink(x+i,y);marks+=hit;runs+=hit&&!last;last=hit;
+                }
+                if(marks!=found.marks[i]||runs!=found.runs[i])return 569;
+            }
+        }
+    }
+    GdiFlush();
+    // Cross a page boundary and the old 4096-token cap, then invalidate
+    // the result without depending on an installed OCR language.
+    Words* large=makeWords();
+    if(!large||large->items.reserve(-1)||large->items.reserve(WordPages::limit))return 562;
+    for(int i=0;i<WordPages::limit;i++){
+        if(!large->items.reserve(i))return 563;
+        Word& token=large->items[i];token.text[0]=L'x';token.n=1;token.line=0;
+        token.r={i,0,i+1,10};large->count++;
+    }
+    if(large->items[15].r.left!=15||large->items[16].r.left!=16||
+       TextRange::tail(*large)!=4095*TextRange::stride||TextRange::extract(large,15*TextRange::stride,16*TextRange::stride)<2)return 564;
+    discardWords(large);if(large)return 565;
+    words=makeWords();
+    if(!words||!words->items.reserve(0))return 182;
     auto add=[](LPCWSTR s,RECT r,int line){
         Word& v=words->items[words->count++];v.r=r;v.line=line;
         StringCchCopyW(v.text,257,s);v.n=lstrlenW(s);
@@ -149,6 +179,21 @@ int surfaceChecks(bool movie){
     replayClock=0;
     if(memcmp(frame.pixels,source.pixels,w*h*4))return 201;
     source.clear();hidePanel();freeText();
+    // A short click, mid-flight reversal and cancellation in the live panel.
+    replayClock=9000;int priorTool=tool,priorRate=rate;bool priorGif=gifMode;
+    tool=Record;gifMode=false;rate=0;lens();
+    if(!showPanel())return 635;
+    opening=1;
+    auto pressRate=[&](int column,UINT msg){mouse(msg,pane.left+toolPx(106+65*column),pane.top+toolPx(25));};
+    pressRate(3,WM_LBUTTONDOWN);replayClock+=32;animateStep();pressRate(3,WM_LBUTTONUP);
+    replayClock+=40;animateStep();
+    float midway=panelMotion.index(replayClock);
+    if(rate!=3||midway<.5f||midway>1.85f||panelMotion.track!=70)return 636;
+    pressRate(0,WM_LBUTTONDOWN);
+    if(fabsf(panelMotion.index(replayClock)-midway)>.001f)return 637;
+    mouse(WM_LBUTTONUP,pane.left-20,pane.top-20);replayClock+=500;animateStep();
+    if(rate!=3||panelMotion.track||panelMotion.choice)return 638;
+    rate=priorRate;gifMode=priorGif;tool=priorTool;replayClock=0;hidePanel();
     // Same light, opposite travel. No chromatic cast on uniform gray.
     // Ink should split at the lens edges, nearby colors should reflect.
     Surface atlas;
@@ -180,6 +225,36 @@ int surfaceChecks(bool movie){
     }
     if(!shot(atlas,L"fdSnap-light.png"))return 274;
     atlas.clear();barMoving=false;panLift=0;
+    // High-chroma backgrounds should not dye a sheet, even if it extends
+    // far past the only blue edge of a small image.
+    auto spread=[](U px){
+        int r=px>>16&255,g=px>>8&255,b=px&255;
+        return hi(r,hi(g,b))-lo(r,lo(g,b));
+    };
+    const U colors[]={0x007aff,0x165dff,0x00c8ff,0xff2255,0x12eb58,0xc454fe};
+    for(U color:colors){
+        canvas(color,color);material(lighting,track,shade,false);
+        if(!lighting.dc)return 639;
+        for(int y=5;y<45;y++)for(int x=30;x<610;x++)
+            if(spread(lighting.pixels[(fringe+y)*lighting.w+fringe+x])>13)return 640;
+        if(!atlas.create(212,295))return 641;
+        bool dim=false;
+        if(!Popup::backdrop(atlas,true,dim,&frame,{0,0,212,105},{0,0},96))return 642;
+        if(spread(atlas.pixels[60*atlas.w+50])>13||spread(atlas.pixels[220*atlas.w+50])>4)return 643;
+        atlas.clear();
+    }
+    if(!atlas.create(680,3*84))return 644;
+    for(int j=0;j<3;j++){
+        canvas(0xf5f5f5,0xf5f5f5);
+        int right=128+j*240;
+        for(int y=20;y<135;y++)for(int x=20;x<right;x++)frame.pixels[y*w+x]=0x007aff;
+        material(lighting,track,shade,false);
+        BitBlt(atlas.dc,0,j*84,680,84,frame.dc,48,33,SRCCOPY);
+        {Graphics g(atlas.dc);drawGlass(g,lighting,16,84*j+17);}
+        GdiFlush();
+    }
+    if(!shot(atlas,L"fdSnap-local-color.png"))return 645;
+    atlas.clear();
     canvas(0xdddddd,0xdddddd);
     material(rest,track,shade,false);
     barMoving=true;panVelocity=.78f;material(lighting,track,shade,false);
@@ -270,6 +345,34 @@ int surfaceChecks(bool movie){
         if(!optical&&(s.night||s.plate.pixels[s.inset*s.width+s.inset]!=MenuStyle::solid))return fail(554);
         s.draw();
         if(s.face.pixels[0]||s.face.pixels[s.height*s.width-1])return fail(541);
+        if(tray&&!recording){
+            bool found=false;
+            for(int i=0;i<s.count;i++)found|=s.rows[i].id==kOpenFolder;
+            if(!found)return fail(619);
+            int sample=(s.inset+s.px(8))*s.width+s.inset+s.px(10);
+            U base=s.plate.pixels[sample];
+            if(abs(int(base&255)-int((base>>16)&255))>3)return fail(620);
+            auto alpha=s.face.pixels[sample]>>24;
+            if(optical?(alpha>=250||alpha<=195):alpha!=255)return fail(621);
+            if(optical){
+                s.diffused=true;s.rendered=false;s.draw();
+                if((s.face.pixels[sample]>>24)>=alpha)return fail(622);
+                s.diffused=false;s.rendered=false;s.draw();
+            }
+        }
+        if(scale==96&&optical&&(tray||s.count>=10)){
+            // Compare the local redraw to a full redraw, including both
+            // rounded ends, dividers and a reversal during a jump.
+            Surface check;if(!check.create(s.width,s.height))return fail(566);
+            int sequence[]={s.count-1,0,focus,-1,focus};
+            for(int next:sequence){
+                s.hot=next;s.from=s.center(focus);s.began=100;replayClock=152;
+                s.draw();CopyMemory(check.pixels,s.face.pixels,size_t(s.width)*s.height*4);
+                s.rendered=false;s.draw();
+                if(memcmp(check.pixels,s.face.pixels,size_t(s.width)*s.height*4))return fail(567);
+            }
+            check.clear();s.began=replayClock=0;s.draw();
+        }
         // A normal selection must never inherit the filled primary button.
         // Sample the clear space inside the row between the check and label.
         int probe=int(s.center(focus))*s.width+s.pad+s.px(24);
@@ -307,7 +410,7 @@ int surfaceChecks(bool movie){
         if(!menuTest(toolCommands(),nullptr,mode,1))return menuFailure;
         col=2;
         if(!menuTest(trayMenu(),nullptr,mode,1,96,true))return menuFailure;
-        recording=true;offset=208;
+        recording=true;offset=238;
         bool captured=menuTest(trayMenu(),nullptr,mode,1,96,true);
         recording=false;
         if(!captured)return menuFailure;
@@ -342,6 +445,46 @@ int surfaceChecks(bool movie){
         if(!menuTest(trayMenu(),nullptr,true,1,scale,true)||
            !menuTest(Pins::contextMenu(&samplePin),nullptr,true,1,scale))return 450;
     }
+    // Compare actual premultiplied command pixels against the body before
+    // compositing. In particular no partially covered corner may turn white.
+    tool=Mask;
+    for(int scale:scalesForMenus)for(int clear=0;clear<2;clear++){
+        Popup::Sheet probe;
+        HMENU commands=toolCommands();
+        bool ok=probe.layout(commands,scale);DestroyMenu(commands);
+        if(!ok)return 646;
+        probe.glassy=clear!=0;canvas(0x181818,0x181818);
+        // Fit the complete test surface at 200% too. Sampling beyond the
+        // owner is a separate test with an intentionally different backdrop.
+        if(!probe.prepare(&frame,{0,0,probe.width,probe.height}))return 647;
+        probe.draw();
+        int r=probe.px(MenuStyle::radius),pad=probe.pad;
+        U flat=probe.plate.pixels[probe.width/2+(pad+probe.px(8))*probe.width];
+        for(int corner=0;corner<4;corner++){
+            int partial=0;
+            for(int y=0;y<r;y++)for(int x=0;x<r;x++){
+                int ix=corner&1?probe.width-1-pad-x:pad+x;
+                int iy=corner&2?probe.height-1-pad-y:pad+y;
+                U c=probe.face.pixels[iy*probe.width+ix],alpha=c>>24;
+                if((c&255)>alpha||(c>>8&255)>alpha||(c>>16&255)>alpha)return 648;
+                if(alpha>48&&alpha<255){
+                    partial++;
+                    if(luminance(c)*255>(luminance(flat)+3)*int(alpha))return 649;
+                }
+            }
+            if(!partial)return 650;
+        }
+        if(scale==144&&clear){
+            if(!atlas.create(probe.width,probe.height))return 651;
+            for(int i=0;i<atlas.w*atlas.h;i++){
+                U c=probe.face.pixels[i],a=c>>24;
+                atlas.pixels[i]=(c&0xffffff)+blend(0x181818,0,a+(a==255));
+            }
+            if(!shot(atlas,L"fdSnap-menu-corners.png"))return 652;
+            atlas.clear();
+        }
+    }
+    canvas(0x121725,0xa8ddee);
     recording=true;
     bool recordMenuOK=menuTest(trayMenu(),L"fdSnap-record-menu.png",true,1,96,true);
     recording=false;
@@ -353,7 +496,7 @@ int surfaceChecks(bool movie){
     tool=Mask;
     // Real controls and WM_DRAWITEM in a hidden modeless instance. No installer or user interaction.
     for(int k=0;k<2;k++){
-        Notice::State dialog{k?L"更新到 fdSnap 0.3.6？":L"fdSnap",
+        Notice::State dialog{k?L"更新到 fdSnap 0.3.7？":L"fdSnap",
             k?L"安装前会请你退出应用。现有设置将保留。":L"剪贴板正忙，请重试。",k?L"开始更新":nullptr,k==1};
         alignas(4) Notice::Template layout{};layout.dlg.style=WS_POPUP|WS_CLIPCHILDREN|DS_NOIDLEMSG;
         HWND win=CreateDialogIndirectParamW(instance,&layout.dlg,nullptr,Notice::handle,(LPARAM)&dialog);

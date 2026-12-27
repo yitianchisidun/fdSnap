@@ -92,9 +92,9 @@ int locate(Words* text,POINT p,bool nearest){
     int id=-1;double best=1e30;
     for(int i=0;i<text->count;i++){
         auto a=text->items[i].r;
-        if(PtInRect(&a,p)){id=i;break;}
+        if(!nearest&&(p.y<a.top-2||p.y>=a.bottom+2||p.x<a.left-2||p.x>=a.right+2))continue;
+        if(p.y>=a.top&&p.y<a.bottom&&p.x>=a.left&&p.x<a.right){id=i;break;}
         int dx=p.x-limit(p.x,a.left,a.right-1),dy=p.y-limit(p.y,a.top,a.bottom-1);
-        if(!nearest&&(abs(dx)>2||abs(dy)>2))continue;
         // Prefer continuing along the current line to jumping to a longer adjacent one.
         double d=nearest?double(abs(dy))*8192+abs(dx):double(dx)*dx+double(dy)*dy*16;
         if(d<best){best=d;id=i;}

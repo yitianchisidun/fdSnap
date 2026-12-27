@@ -39,6 +39,15 @@ U tint(U base,int weight,bool dark=false){
 }
 COLORREF brush(U c){return RGB(c>>16,(c>>8)&255,c&255);}
 Color paint(U c,int alpha=255){return Color((U(alpha)<<24)|c);}
+Color textSelection(){return paint(primary(0x7285a4),90);}
+// Keep the selection on the committed swatch. The moving lens is drawn
+// before this glyph and never carries a duplicate swatch or dark ring.
+void check(Graphics& g,U color,float x,float y,float scale){
+    Pen pen(paint(light(color)>.179f?0x13151a:0xffffff),2*scale);
+    pen.SetLineCap(LineCapRound,LineCapRound,DashCapRound);pen.SetLineJoin(LineJoinRound);
+    PointF path[]={{x-4.5f*scale,y},{x-scale,y+3.1f*scale},{x+5*scale,y-3.3f*scale}};
+    g.DrawLines(&pen,path,3);
+}
 void read(LPCWSTR file){
     for(int i=0;i<count;i++){
         WCHAR key[]={L'a',WCHAR('0'+i),0};

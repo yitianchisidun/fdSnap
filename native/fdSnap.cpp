@@ -25,7 +25,7 @@ void* operator new(size_t n){void* p=HeapAlloc(GetProcessHeap(),HEAP_GENERATE_EX
 void operator delete(void* p) noexcept {if(p)HeapFree(GetProcessHeap(),0,p);}
 void operator delete(void* p,size_t) noexcept {if(p)HeapFree(GetProcessHeap(),0,p);}
 constexpr UINT Tray=WM_APP+2, Result=WM_APP+3, Saved=WM_APP+4;
-constexpr int kStart=501,kSetup=502,kExit=503,kChoose=504,kAuto=505,kAsk=506,kSnap=507,kGlass=508,kOk=509;
+constexpr int kStart=501,kSetup=502,kExit=503,kChoose=504,kAuto=505,kAsk=506,kSnap=507,kGlass=508,kOk=509,kOpenFolder=515;
 constexpr int kMax=1024;
 HINSTANCE instance;HWND host,screen,prefs,editor;
 HFONT font;NOTIFYICONDATAW tray{};UINT taskbar;bool hot=false,testing=false;
@@ -140,26 +140,34 @@ bool loadIcons(bool load){
 }
 struct Surface{
     HDC dc{};HBITMAP bmp{};HGDIOBJ prev{};U* pixels{};int w{},h{};
+    bool solidPlate=false;
     bool create(int width,int height){
         clear();
         if(width<1||height<1||int64_t(width)*height>64000000)return false;
         w=width;h=height;
         BITMAPINFO bi{};bi.bmiHeader={sizeof(BITMAPINFOHEADER),w,-h,1,32,BI_RGB};
-        dc=CreateCompatibleDC(nullptr);bmp=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,(void**)&pixels,nullptr,0);
-        if(!dc||!bmp){clear();return false;}
-        prev=SelectObject(dc,bmp);return true;
+        dc=CreateCompatibleDC(nullptr);
+        if(!dc)return false;
+        bmp=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,(void**)&pixels,nullptr,0);
+        if(!bmp||!pixels){clear();return false;}
+        prev=SelectObject(dc,bmp);
+        if(!prev||prev==HGDI_ERROR){prev=nullptr;clear();return false;}
+        return true;
     }
     void clear(){
         if(dc&&prev)SelectObject(dc,prev);
         if(bmp)DeleteObject(bmp);if(dc)DeleteDC(dc);
-        bmp=nullptr;dc=nullptr;prev=nullptr;pixels=nullptr;
+        bmp=nullptr;dc=nullptr;prev=nullptr;pixels=nullptr;solidPlate=false;
     }
     bool take(Surface& src,RECT a){
-        return create(wid(a),hgt(a))&&BitBlt(dc,0,0,w,h,src.dc,a.left,a.top,SRCCOPY);
+        if(!create(wid(a),hgt(a)))return false;
+        if(!src.dc||!BitBlt(dc,0,0,w,h,src.dc,a.left,a.top,SRCCOPY)){clear();return false;}
+        return true;
     }
     RECT bounds()const{return {0,0,w,h};}
 };
-Surface frame,base,edit,history,strip,draftImage;
+Surface frame,base,history,strip,draftImage;
+#include "BrushMask.h"
 RECT draftRect{};
 bool manualBar=false;
 POINT heldPoint{};
@@ -170,7 +178,31 @@ inline U displayedPixel(int x,int y){
 }
 struct Word{RECT r;int line,n;WCHAR text[257];};
 struct GlyphMap {int token,count;bool rtl;int cuts[257],starts[257];};
-struct Words{int id,count;bool formula;Word items[4096];GlyphMap maps[2];unsigned turn;};
+// Keep recognition results in small, stable pages. A pin with a few words
+// must not retain storage for the maximum 4096 items.
+struct WordPages {
+    static constexpr int chunk=16,limit=4096;
+    Word* pages[limit/chunk];
+    Word& operator[](int i){return pages[i/chunk][i%chunk];}
+    const Word& operator[](int i)const{return pages[i/chunk][i%chunk];}
+    bool reserve(int i){
+        if(i<0||i>=limit)return false;
+        Word*& p=pages[i/chunk];
+        if(!p)p=(Word*)HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,chunk*sizeof(Word));
+        return p!=nullptr;
+    }
+};
+struct Words{int id,count;bool formula;WordPages items;GlyphMap maps[2];unsigned turn;};
+Words* makeWords(){
+    return (Words*)HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(Words));
+}
+void discardWords(Words*& text){
+    if(!text)return;
+    for(Word* p:text->items.pages)if(p){
+        SecureZeroMemory(p,WordPages::chunk*sizeof(Word));HeapFree(GetProcessHeap(),0,p);
+    }
+    SecureZeroMemory(text,sizeof(Words));HeapFree(GetProcessHeap(),0,text);text=nullptr;
+}
 #include "TextRange.h"
 Words* words=nullptr;
 int generation=0,first=-1,last=-1,originX,originY,dragKind=0,hotEdge=0;
@@ -187,7 +219,7 @@ void hidePanel();
 #include "Displays.h"
 void freeText(){
     KillTimer(screen,1);pendingFormula=false;generation++;first=last=-1;
-    if(words){SecureZeroMemory(words,sizeof(Words));HeapFree(GetProcessHeap(),0,words);words=nullptr;}
+    discardWords(words);
 }
 void queueText(){freeText();if(selected&&!changed&&!imageEdit.any()&&automaticText)SetTimer(screen,1,285,nullptr);}
 VOID CALLBACK expireWorker(PVOID handle,BOOLEAN){TerminateProcess((HANDLE)handle,124);}
@@ -197,7 +229,7 @@ bool exact(HANDLE h,void* p,DWORD bytes){
 }
 DWORD WINAPI recognize(LPVOID param){
     auto j=(Job*)param;
-    auto found=(Words*)HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(Words));
+    auto found=makeWords();
     if(found){found->id=j->id;found->formula=j->formula;}
     SECURITY_ATTRIBUTES sa={sizeof(sa),nullptr,TRUE};
     HANDLE inR=nullptr,inW=nullptr,outR=nullptr,outW=nullptr;
@@ -226,10 +258,12 @@ DWORD WINAPI recognize(LPVOID param){
             DWORD n=0,bytes=8+j->w*j->h*4;
             bool sent=WriteFile(inW,&j->w,bytes,&n,nullptr)&&n==bytes;
             CloseHandle(inW);inW=nullptr;
-            while(sent&&found->count<4096){
+            while(sent&&found->count<WordPages::limit){
                 int v[6];if(!exact(outR,v,sizeof v)||v[5]<1||v[5]>256)break;
+                if(!found->items.reserve(found->count)){found->count=0;break;}
                 Word& w=found->items[found->count];
                 if(!exact(outR,w.text,v[5]*2))break;
+                w.text[v[5]]=0;
                 if(!j->formula&&(v[0]<0||v[1]<0||v[0]>=j->w||v[1]>=j->h||v[2]<1||v[3]<1||v[2]>4096||v[3]>4096))continue;
                 w.r={v[0],v[1],lo(j->w,v[0]+v[2]),lo(j->h,v[1]+v[3])};w.n=v[5];w.line=v[4];found->count++;
             }
@@ -242,20 +276,22 @@ DWORD WINAPI recognize(LPVOID param){
         }
     }
     HANDLE handles[]={inR,inW,outR,outW};for(HANDLE h:handles)if(h)CloseHandle(h);
+    int jobId=j->id;
     SecureZeroMemory(j->data,j->w*j->h*4);HeapFree(GetProcessHeap(),0,j);
-    if(!PostMessageW(host,Result,0,(LPARAM)found)&&found)HeapFree(GetProcessHeap(),0,found);
+    if(!PostMessageW(host,Result,(WPARAM)jobId,(LPARAM)found))discardWords(found);
     return 0;
 }
 void recognizeLater(){
     if(workerBusy||dragKind)return;
     KillTimer(screen,1);
+    if(!frame.pixels||(!automaticText&&!pendingFormula))return;
     int w=wid(region),h=hgt(region);
     if(changed||imageEdit.any()||!selected||w<8||h<8||w>4096||h>4096||int64_t(w)*h>9000000)return;
     auto j=(Job*)HeapAlloc(GetProcessHeap(),0,sizeof(Job)+w*h*4);if(!j)return;
     j->formula=pendingFormula;pendingFormula=false;j->w=w;j->h=h;j->id=generation;GdiFlush();
     for(int y=0;y<h;y++)CopyMemory(j->data+w*y,frame.pixels+frame.w*(region.top+y)+region.left,w*4);
     bool math=j->formula;HANDLE thread=CreateThread(nullptr,0,recognize,j,0,nullptr);
-    if(thread){CloseHandle(thread);workerBusy=math?2:1;}else HeapFree(GetProcessHeap(),0,j);
+    if(thread){CloseHandle(thread);workerBusy=math?2:1;}else{SecureZeroMemory(j->data,w*h*4);HeapFree(GetProcessHeap(),0,j);}
 }
 int wordAt(POINT p,bool closest=false){
     if(changed||(!closest&&!PtInRect(&region,p)))return -1;
@@ -383,7 +419,7 @@ void save(){
 }
 // Both editors cover the entire distance between mouse events. Work in short
 // strips for long diagonals and use wide products on stitched images.
-RECT stroke(Surface& dst,RECT clip,POINT from,POINT to,bool penTool,const Surface* fill=nullptr,const Surface* original=nullptr){
+RECT stroke(Surface& dst,RECT clip,POINT from,POINT to,bool penTool,BrushMask* fill=nullptr,const Surface* original=nullptr){
     int rad=penTool?(thickness+1)/2+1:diam/2+1;
     RECT bounds=between(from,to);InflateRect(&bounds,rad+2,rad+2);
     RECT area{};if(!IntersectRect(&area,&bounds,&clip))return {};
@@ -399,18 +435,33 @@ RECT stroke(Surface& dst,RECT clip,POINT from,POINT to,bool penTool,const Surfac
         const U solid=Ink::solid();
         int vx=to.x-from.x,vy=to.y-from.y;
         double len=fmax(1.,double(vx)*vx+double(vy)*vy);
-        for(int y=area.top;y<area.bottom;y++){
-            int a=area.left,b=area.right;
-            if(vy){
-                double mid=from.x+double(y-from.y)*vx/vy,span=rad*(1+fabs(double(vx)/vy))+1;
-                a=hi(a,int(fmin(double(b),fmax(double(a),mid-span))));
-                b=lo(b,int(fmax(double(a),fmin(double(b),mid+span+1))));
-            }
-            for(int x=a;x<b;x++){
-                double dx=x-from.x,dy=y-from.y;
-                double t=fmin(1.,fmax(0.,(dx*vx+dy*vy)/len));
-                if((dx-t*vx)*(dx-t*vx)+(dy-t*vy)*(dy-t*vy)>rad*rad)continue;
-                dst.pixels[y*dst.w+x]=fill&&fill->dc?fill->pixels[(y-clip.top)*fill->w+x-clip.left]:solid;
+        bool tiled=fill&&fill->cache&&history.pixels&&history.w==wid(clip)&&history.h==hgt(clip);
+        // Bound the active column span to avoid evicting tiles before the
+        // following scanline on a long horizontal stroke.
+        int step=tiled?BrushMask::side:wid(clip);
+        for(int col=(area.left-clip.left)/step*step;col<area.right-clip.left;col+=step){
+            int start=hi(area.left,clip.left+col),end=lo(area.right,clip.left+col+step);
+            const BrushMask::Tile* tile=nullptr;
+            for(int y=area.top;y<area.bottom;y++){
+                int a=start,b=end;
+                if(vy){
+                    double mid=from.x+double(y-from.y)*vx/vy,span=rad*(1+fabs(double(vx)/vy))+1;
+                    if(mid+span+1<a||mid-span>b)continue;
+                    a=hi(a,int(fmin(double(b),fmax(double(a),mid-span))));
+                    b=lo(b,int(fmax(double(a),fmin(double(b),mid+span+1))));
+                }
+                for(int x=a;x<b;x++){
+                    double dx=x-from.x,dy=y-from.y;
+                    double t=fmin(1.,fmax(0.,(dx*vx+dy*vy)/len));
+                    if((dx-t*vx)*(dx-t*vx)+(dy-t*vy)*(dy-t*vy)>rad*rad)continue;
+                    U color=solid;
+                    if(tiled){
+                        int v=y-clip.top;
+                        if(!tile||v>=tile->top+step)tile=&fill->tile(history,col,v/step*step);
+                        color=tile->data[(v-tile->top)*step+(x-clip.left-col)];
+                    }
+                    dst.pixels[y*dst.w+x]=color;
+                }
             }
         }
     }
@@ -595,6 +646,19 @@ int choiceGroup(int cmd){
     if(cmd>=100&&cmd<=105)return 100;
     return 0;
 }
+// The mask command IDs follow the persistent format, not the on-screen order.
+int panelIndex(int cmd){
+    if(cmd>=10&&cmd<=13){constexpr int index[]={0,2,3,1};return index[cmd-10];}
+    return cmd-choiceGroup(cmd);
+}
+int currentIndex(int group){
+    if(group==10)return style==4?0:panelIndex(style+10);
+    if(group==70)return gifMode?lo(rate,2):rate;
+    if(group==74)return quality;
+    return int(gifMode);
+}
+int panelStep(int group){return group==10?82:group==78?76:group==74||gifMode?87:65;}
+int panelMax(int group){return group==10?3:group==78?1:group==74||gifMode?2:3;}
 void insetTrack(HDC dc,int x,int y,int w,int h,bool dark,int alpha=28,int localDpi=0){
     Graphics g(dc);
     if(localDpi)g.ScaleTransform(localDpi/96.f,localDpi/96.f);
@@ -637,8 +701,11 @@ int panelControl(POINT pt,HDC dc=nullptr){
     if(dc){state=SaveDC(dc);SelectObject(dc,font);SetBkMode(dc,TRANSPARENT);}
     auto text=[&](RECT a,LPCWSTR title,bool chosen,int cmd=0){
         if(!dc)return;
-        bool live=cmd&&panelMotion.choice==cmd;
-        bool pressed=cmd&&hotChoice==cmd;
+        int group=choiceGroup(cmd);
+        bool tracked=group&&panelMotion.track==group;
+        if(tracked)chosen=panelIndex(cmd)==currentIndex(group);
+        bool live=tracked?chosen:cmd&&panelMotion.choice==cmd;
+        bool pressed=tracked?chosen&&panelMotion.down:cmd&&hotChoice==cmd;
         if(cmd==85){
             // Reset is momentary, so it has no selected plate.
             float strength=live?panelMotion.force:0;
@@ -652,18 +719,23 @@ int panelControl(POINT pt,HDC dc=nullptr){
         if(chosen||pressed||live){
             int l=a.left,t=a.top,w=wid(a),h=hgt(a);
             float p=live?panelMotion.force:0;
-            int group=choiceGroup(cmd);
-            if(pressed&&group){
+            float flow=panelMotion.velocity;
+            if(tracked){
+                auto now=opticsNow();
+                float v=Liquid::greater(0,Liquid::lesser(float(panelMax(group)),panelMotion.index(now)));
+                l+=int(roundf((v-panelIndex(cmd))*panelStep(group)));
+                if(!panelMotion.dragging)flow=tanhf(panelMotion.travel.sample(now,true)*58);
+            }else if(pressed&&group){
                 int left=group==70?75:group==74?75:group==78?185:9;
                 int right=(group==70||group==74)?334:group==78?333:337;
                 l=limit(toolDip(pointX-pane.left)-w/2,x+left,x+right-w);
                 if(group==90)t=limit(toolDip(panelMotion.contactY-pane.top)-h/2,y+9,y+45);
             }
             float cx=l+w*.5f,cy=t+h*.5f;
-            float height=h+6*p,width=w+9*p;
+            float height=h+6*p,width=w+(9+6*fabsf(flow))*p;
             if(transparent){
-                Liquid::lens(dc,absX(cx),absY(cy),width*scale,height*scale,height*.5f*scale,scale,dark?Liquid::Dark:Liquid::Segment,p,panelMotion.velocity);
-                refraction.follow(absX(cx),absY(cy),width*scale,height*scale,scale,p,panelMotion.velocity);
+                Liquid::lens(dc,absX(cx),absY(cy),width*scale,height*scale,height*.5f*scale,scale,dark?Liquid::Dark:Liquid::Segment,p,flow);
+                refraction.follow(absX(cx),absY(cy),width*scale,height*scale,scale,p,flow);
             }else{
                 Graphics flat(dc);menuSpace(flat);flat.SetSmoothingMode(SmoothingModeAntiAlias);
                 GraphicsPath shape;float size=float(h-1);
@@ -682,7 +754,7 @@ int panelControl(POINT pt,HDC dc=nullptr){
         const bool hint=!cmd&&tool==Mask&&a.top>=y+116;
         const bool detail=!cmd&&(hint||a.left>=x+275||wid(a)>150);
         U color=detail?MenuStyle::muted(dark):MenuStyle::text(dark);
-        menuLabel(a,title,MenuStyle::font,chosen?Theme::ink(color,dark):color,chosen&&!hotChoice,DT_CENTER);
+        menuLabel(a,title,MenuStyle::font,chosen?Theme::ink(color,dark):color,chosen&&(tracked||!hotChoice),DT_CENTER);
     };
     int id=-1;
     auto cell=[&](int row,int col,int cmd,LPCWSTR title,bool active,bool wide){
@@ -731,25 +803,27 @@ int panelControl(POINT pt,HDC dc=nullptr){
                 Pen edge(dark?Color(119,255,255,255):Color(65,42,44,48));g.DrawEllipse(&edge,cx-9,cy-9,18,18);
             }
         }
-        bool dragColor=hotChoice>=100&&hotChoice<=105;
-        int chosen=dragColor?hotChoice-100:Ink::active(tool==Mask);
-        if(dc&&chosen>=0){
+        if(dc){
             bool live=panelMotion.choice>=100&&panelMotion.choice<=105;
-            float force=live?panelMotion.force:0;
-            float target=28+48*chosen,contact=limit(toolDip(pointX-pane.left),28,268);
-            float cx=target+(contact-target)*(dragColor?1.f:force);
-            float w=(28+12*force)*scale,h=(27+7*force)*scale;
-            if(transparent&&force>0){
-                Liquid::lens(dc,absX(cx),absY(row),w,h,h*.5f,scale,dark?Liquid::Dark:Liquid::Key,force,panelMotion.velocity);
-                refraction.follow(absX(cx),absY(row),w,h,scale,force,panelMotion.velocity);
+            int checked=Ink::checkedWell(tool==Mask);
+            if(live){
+                float force=panelMotion.force;
+                float target=28+48*(hotChoice?panelMotion.choice-100:hi(0,checked));
+                float contact=limit(toolDip(pointX-pane.left),28,268);
+                float cx=target+(contact-target)*(hotChoice?1.f:force);
+                if(transparent&&force>0){
+                    float w=(28+12*force)*scale,h=(27+7*force)*scale;
+                    Liquid::lens(dc,absX(cx),absY(row),w,h,h*.5f,scale,Liquid::Clear,force,panelMotion.velocity);
+                }else if(!transparent&&hotChoice){
+                    Graphics g(dc);menuSpace(g);g.SetSmoothingMode(SmoothingModeAntiAlias);
+                    Pen edge(Color(205,255,255,255),2.f);
+                    g.DrawEllipse(&edge,cx-12.f,float(row-12),24.f,24.f);
+                }
             }
-            Graphics g(dc);menuSpace(g);g.SetSmoothingMode(SmoothingModeAntiAlias);
-            if(dragColor||force>.01f){
-                SolidBrush color(Color(0xff000000u|Ink::atWell(chosen,tool==Mask)));
-                g.FillEllipse(&color,cx-9.f,float(row-9),18.f,18.f);
+            if(checked>=0){
+                Graphics g(dc);menuSpace(g);g.SetSmoothingMode(SmoothingModeAntiAlias);
+                Theme::check(g,Ink::atWell(checked,tool==Mask),28.f+48*checked,float(row),.85f);
             }
-            Pen rim(dark?Color(245,245,245):Color(45,48,55),1.5f);
-            g.DrawEllipse(&rim,cx-13.f,float(row-13),26.f,26.f);
         }
         RECT wheel{296,row-19,338,row+19};
         if(hit(wheel))id=106;
@@ -942,7 +1016,7 @@ void present(HDC front,RECT dirty){
             selectionOutline(g);
         }
         if(words&&!words->formula&&first>=0&&last>=0){
-            SolidBrush selection(Theme::paint(Theme::primary(0x5287fa),105));
+            SolidBrush selection(Theme::textSelection());
             for(int i=TextRange::index(lo(first,last));i<=TextRange::index(hi(first,last));i++){
                 RECT a=TextRange::bounds(*words,i,first,last);g.FillRectangle(&selection,(int)(a.left+region.left),(int)(a.top+region.top),wid(a),hgt(a));
             }
@@ -995,7 +1069,12 @@ void closeCapture(){
     barMoving=false;panVelocity=panLift=0;
     manualBar=false;
     if(editor)Draft::discard();
-    resetPreview();typeLayer.release();KillTimer(screen,7);held=bounce=-1;barOptics.reset();menuOptics.reset();hidePanel();freeText();ShowWindow(screen,SW_HIDE);ReleaseCapture();dragKind=0;
+    resetPreview();typeLayer.release();KillTimer(screen,7);held=bounce=-1;
+    barOptics.reset();menuOptics.reset();hidePanel();freeText();
+    // WM_CAPTURECHANGED is synchronous and must not re-enter this teardown.
+    dragKind=0;
+    if(GetCapture()==screen)ReleaseCapture();
+    ShowWindow(screen,SW_HIDE);
     frame.clear();base.clear();edit.clear();Marks::reset();strip.clear();loadIcons(false);
     selected=changed=false;region={};lastSizeBox={};hover=-1;tool=Move;
 }
@@ -1038,40 +1117,7 @@ void brush(POINT p){
     auto area=stroke(frame,region,previous,p,tool==PenTool,&edit);
     previous=p;if(!IsRectEmpty(&area))InvalidateRect(screen,&area,FALSE);
 }
-void prepareMask(){
-    edit.clear();if(style==0||style==4)return; // Opaque colors write directly, no full-size temporary.
-    int w=history.w,h=history.h;
-    if(!edit.create(w,h))return; // safe fallback
-    if(style==1){
-        for(int y=0;y<h;y+=grain)for(int x=0;x<w;x+=grain){
-            U v=average(x,y,x+grain,y+grain,history);
-            for(int j=y;j<lo(h,y+grain);j++)for(int i=x;i<lo(w,x+grain);i++)edit.pixels[j*w+i]=v;
-        }
-    }else if(style==2){
-        // Three sliding box filters approximate Gaussian blur in linear time.
-        Surface work;if(!work.create(w,h)){edit.clear();return;}
-        int r=hi(2,grain/2);
-        for(int pass=0;pass<6;pass++){
-            bool vert=pass%2;int rows=vert?w:h,cols=vert?h:w,stride=vert?w:1;
-            U* src=pass==0?history.pixels:vert?work.pixels:edit.pixels;
-            U* dst=vert?edit.pixels:work.pixels;
-            for(int row=0;row<rows;row++){
-                int idx=vert?row:row*w;int red=0,green=0,blue=0,n=2*r+1;
-                auto add=[&](int pos,int scale){
-                    U c=src[idx+limit(pos,0,cols-1)*stride];
-                    red+=int((c>>16)&255)*scale;green+=int((c>>8)&255)*scale;blue+=int(c&255)*scale;
-                };
-                for(int i=-r;i<=r;i++)add(i,1);
-                for(int x=0;x<cols;x++){dst[idx+x*stride]=((red/n)<<16)|((green/n)<<8)|(blue/n);add(x-r,-1);add(x+r+1,1);}
-            }
-        }
-        work.clear();
-    }else{
-        // Fill uses the explicitly chosen background tone, never the brushed pixels.
-        U v=0xf7f7f5;
-        for(int i=0;i<w*h;i++)edit.pixels[i]=v;
-    }
-}
+void prepareMask(){edit.begin(style,grain);}
 HMENU toolCommands(){
     HMENU m=CreatePopupMenu();
     auto item=[&](int id,LPCWSTR label,bool check){AppendMenuW(m,MF_STRING|(check?MF_CHECKED:0),id,label);};
@@ -1096,7 +1142,7 @@ HMENU toolCommands(){
 void toolMenu(POINT pt,int v=0){
     if(!v){
         HMENU m=toolCommands();if(!m)return;
-        ClientToScreen(screen,&pt);v=Popup::show(m,TPM_RETURNCMD|TPM_RIGHTBUTTON,pt.x,pt.y,screen);DestroyMenu(m);
+        ClientToScreen(screen,&pt);v=Popup::show(m,TPM_RETURNCMD|TPM_RIGHTBUTTON,pt.x,pt.y,screen,&frame);DestroyMenu(m);
     }
     else ClientToScreen(screen,&pt);
     if(v==106){Ink::show(screen,pt,false,tool==Mask);return;}
@@ -1339,6 +1385,10 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
         if(option){
             if(option<0)return 0;
             opening=1;
+            int group=choiceGroup(option);
+            if(motion()&&(group==10||group==70||group==74||group==78))
+                panelMotion.aim(group,p.x,currentIndex(group),panelIndex(option));
+            else panelMotion.track=0;
             SetCapture(w);hotChoice=option;pointX=p.x;panelMotion.begin(option);panelMotion.contactY=p.y;
             if(option>=61&&option<=65){sliding=option;slideTo(p.x);}
             redrawPart(pane);return 0;
@@ -1414,11 +1464,21 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
             panelMotion.velocity=tanhf((p.x-pointX)*.14f);pointX=p.x;int next=panelControl(p);
             if(sliding)slideTo(p.x);
             panelMotion.contactY=p.y;
+            if(int group=panelMotion.track){
+                if(abs(p.x-panelMotion.origin)>toolPx(3))panelMotion.dragging=true;
+                if(panelMotion.dragging){
+                    float center=group==10?49.f:group==78?221.f:group==70&&!gifMode?106.f:117.f;
+                    panelMotion.dragAt=Liquid::greater(0,Liquid::lesser(float(panelMax(group)),
+                                        (toolDip(p.x-pane.left)-center)/panelStep(group)));
+                }
+            }
             if(choiceGroup(hotChoice)&&choiceGroup(next)==choiceGroup(hotChoice)){
                 hotChoice=next;panelMotion.choice=next;
             }
             if(m==WM_LBUTTONUP){
                 int cmd=hotChoice;bool wasSliding=sliding!=0;
+                if(int group=panelMotion.track)
+                    panelMotion.settle(cmd==next?panelIndex(cmd):currentIndex(group));
                 panelMotion.choice=wasSliding?0:cmd;panelMotion.finish();
                 sliding=hotChoice=0;ReleaseCapture();
                 if(wasSliding){if(cmd!=65&&!remember())say(screen,L"参数未能保存。");}
@@ -1462,7 +1522,11 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
             if(hotEdge&8)region.bottom=hi(p.y,region.top+4);
         }else if(dragKind==3)brush(p);
         else if(dragKind==6)Marks::update(p,m==WM_LBUTTONUP);
-        else if(dragKind==4){int idx=wordAt(p,true);if(idx>=0)last=idx;}
+        else if(dragKind==4){
+            int idx=wordAt(p,true);
+            if(m==WM_MOUSEMOVE&&(idx<0||idx==last))return 0;
+            if(idx>=0)last=idx;
+        }
         else{
             region=oldRegion;
             OffsetRect(&region,limit(p.x-down.x,-region.left,frame.w-region.right),limit(p.y-down.y,-region.top,frame.h-region.bottom));
@@ -1491,6 +1555,20 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
 }
 
 #include "Update.h"
+bool resolveSaveFolder(LPCWSTR path,WCHAR (&dest)[kMax]){
+    if(!path||!*path)return false;
+    DWORD n=GetFullPathNameW(path,kMax,dest,nullptr);
+    return n&&n<kMax&&isDir(dest);
+}
+void openSaveFolder(HWND owner){
+    WCHAR path[kMax]{};
+    if(!resolveSaveFolder(folder,path)){
+        say(owner,L"保存目录不存在或无法访问。请在「保存」中更改位置，或先保存一张截图。");
+        return;
+    }
+    if(!testing&&INT_PTR(ShellExecuteW(owner,L"explore",path,nullptr,nullptr,SW_SHOWNORMAL))<=32)
+        say(owner,L"无法打开保存目录，请检查是否有访问权限。");
+}
 #include "Settings.h"
 HMENU trayMenu(){
     HMENU menu=CreatePopupMenu();
@@ -1500,6 +1578,7 @@ HMENU trayMenu(){
     }else{Keys::menu(menu,MF_STRING,kStart,L"截图",Keys::Start);Keys::menu(menu,MF_STRING,511,L"贴出剪贴板内容",Keys::Paste);
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
         if(Pins::count){Keys::menu(menu,MF_STRING,512,L"显示或隐藏贴图",Keys::ShowPins);AppendMenuW(menu,MF_STRING,514,L"找回贴图并取消穿透");AppendMenuW(menu,MF_STRING,513,L"关闭所有贴图");AppendMenuW(menu,MF_SEPARATOR,0,nullptr);}
+        AppendMenuW(menu,MF_STRING,kOpenFolder,L"打开保存目录");
         AppendMenuW(menu,MF_STRING,kSetup,L"设置");AppendMenuW(menu,MF_STRING,510,L"版本与更新");}
     AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
     AppendMenuW(menu,MF_STRING,kExit,L"退出");
@@ -1515,6 +1594,7 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     if(m==taskbar&&taskbar){Shell_NotifyIconW(NIM_ADD,&tray);return 0;}
     if(m==Result){
         workerBusy=0;auto found=(Words*)lp;
+        if(!found&&int(wp)<0)Pins::readFailed(int(wp));
         if(Pins::receive(found))return 0;
         if(found&&found->id==generation&&selected&&!changed){
             words=found;
@@ -1524,7 +1604,7 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
             }
             InvalidateRect(screen,nullptr,FALSE);
         }
-        else if(found){SecureZeroMemory(found,sizeof(Words));HeapFree(GetProcessHeap(),0,found);}
+        else discardWords(found);
         return 0;
     }
     if(m==exported){if(pendingExports)pendingExports--;if(Stitch::control&&Stitch::dialog){if(wp)Stitch::stop();else Stitch::dialog=false;}if(!wp)say(host,L"保存图片失败，请检查目录或剩余空间。");return 0;}
@@ -1552,7 +1632,7 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         return 0;
     }
     if(m==WM_COMMAND){
-        if(wp==kStart)capture();if(wp==kSetup)showSettings();
+        if(wp==kStart)capture();if(wp==kSetup)showSettings();if(wp==kOpenFolder)openSaveFolder(w);
         if(wp==511)Pins::paste();if(wp==512)Pins::toggle();if(wp==513)Pins::clear();if(wp==514)Pins::recall();
         if(wp==510){Pref::page=6;showSettings();}if(wp==kExit)PostMessageW(w,WM_CLOSE,0,0);return 0;
     }
@@ -1655,7 +1735,7 @@ int testReader(bool math){
                     break;
                 }
             }
-            HeapFree(GetProcessHeap(),0,output);
+            discardWords(output);
         }
     }
     DestroyWindow(host);frame.clear();return result;
@@ -1731,9 +1811,9 @@ int selfCheck(){
     hidePanel();DestroyWindow(screen);screen=nullptr;
     for(style=0;style<4;style++){
         if(!history.take(frame,region))return 6;
-        GdiFlush();prepareMask();if(style!=0&&!edit.dc)return 7;
+        GdiFlush();prepareMask();if(bool(edit.cache)!=(style==1||style==2))return 7;
         tool=Mask;previous={80,40};brush({330,130});
-        if(!style&&frame.pixels[40*640+80]!=0x24262a)return 8;
+        if((style==0||style==3)&&frame.pixels[40*640+80]!=Ink::solid())return 8;
     }
     SaveTask test{};if(!test.pixels.take(frame,region))return 9;GdiFlush();
     GetTempPathW(kMax,test.path);WCHAR name[96];StringCchPrintfW(name,96,L"fdSnap-check-%lu.png",GetCurrentProcessId());StringCchCatW(test.path,kMax,name);

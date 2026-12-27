@@ -88,7 +88,7 @@ struct Pin {
     void forget(){
         readId=0;start=end=-1;selecting=false;
         KillTimer(window,6);
-        if(text){SecureZeroMemory(text,sizeof(Words));HeapFree(GetProcessHeap(),0,text);text=nullptr;}
+        discardWords(text);
     }
     void transform(int turns,bool horizontal,bool vertical){
         Surface result;int w=turns?image.h:image.w,h=turns?image.w:image.h;
@@ -115,10 +115,35 @@ struct Pin {
     int find(POINT pt,bool closest){
         return TextRange::locate(text,{LONG(floor(pt.x/zoom)),LONG(floor(pt.y/zoom))},closest);
     }
+    void resetView(POINT anchor){
+        // Restoring a thumbnail near an edge may otherwise move the top or
+        // left part of the full-size image off this monitor.
+        HMONITOR monitor=MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST);
+        savedZoom=0;delta=0;resize(anchor,1,true);
+        MONITORINFO m{sizeof m};RECT b{};
+        if(GetMonitorInfoW(monitor,&m)&&GetWindowRect(window,&b)){
+            RECT area=m.rcWork;
+            int x=limit(b.left,area.left,area.right-lo(wid(b),wid(area)));
+            int y=limit(b.top,area.top,area.bottom-lo(hgt(b),hgt(area)));
+            if(x!=b.left||y!=b.top)SetWindowPos(window,nullptr,x,y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+        }
+        opacity=255;SetLayeredWindowAttributes(window,0,255,LWA_ALPHA);
+    }
+    void zoomKey(int id){
+        RECT box;
+        if(moving||selecting||drawing||!GetWindowRect(window,&box))return;
+        POINT center{box.left+wid(box)/2,box.top+hgt(box)/2};
+        if(id==Keys::PinReset){resetView(center);return;}
+        // Use a fixed center for a run of key repeats, including odd sizes.
+        if(anchored&&abs(wheelAnchor.x-center.x)<=1&&abs(wheelAnchor.y-center.y)<=1)
+            center=wheelAnchor;
+        savedZoom=0;resize(center,id==Keys::PinZoomIn?1.12:1./1.12);
+    }
     void resize(POINT anchor,double ratio,bool absolute=false){
         RECT r;GetWindowRect(window,&r);
         double next=absolute?ratio:zoom*ratio;
         next=fmax(fmin(1.,48./hi(image.w,image.h)),fmin(next,fmin(16.,16000./hi(image.w,image.h))));
+        if(!absolute&&next==zoom)return;
         int w=hi(4,int(image.w*next+.5)),h=hi(4,int(image.h*next+.5));
         // Keep the same image sample under the pointer, including when
         // zoom steps reverse. Integer rounding must not accumulate.
@@ -158,7 +183,7 @@ struct Pin {
         }
         Graphics g(dc);
         if(text&&start>=0&&end>=0){
-            SolidBrush wash(Theme::paint(Theme::primary(0x5a91ec),88));
+            SolidBrush wash(Theme::textSelection());
             for(int i=TextRange::index(lo(start,end));i<=TextRange::index(hi(start,end));i++){
                 auto r=TextRange::bounds(*text,i,start,end);
                 g.FillRectangle(&wash,REAL(r.left*zoom),REAL(r.top*zoom),REAL(wid(r)*zoom),REAL(hgt(r)*zoom));
@@ -194,12 +219,18 @@ void readImage(Pin* pin){
     if(thread){CloseHandle(thread);workerBusy=1;}
     else{pin->readId=0;SecureZeroMemory(j->data,w*h*4);HeapFree(GetProcessHeap(),0,j);}
 }
+void readFailed(int id){
+    for(int i=0;i<count;i++){
+        auto p=(Pin*)GetWindowLongPtrW(windows[i],GWLP_USERDATA);
+        if(p&&p->readId==id){p->readId=0;return;}
+    }
+}
 bool receive(Words* result){
     if(!result||result->id>=0)return false;
     for(int i=0;i<count;i++){
         auto p=(Pin*)GetWindowLongPtrW(windows[i],GWLP_USERDATA);
         if(p&&p->readId==result->id&&!p->text&&automaticText){
-            p->text=result;return true;
+            p->readId=0;p->text=result;return true;
         }
     }
     return false;
@@ -248,7 +279,7 @@ HMENU contextMenu(const Pin* pin){
     Keys::menu(menu,MF_STRING|(pin->mode==2?MF_CHECKED:0),11,L"实色遮盖",Keys::PinMask);
     if(pin->undo.dc)Keys::menu(menu,MF_STRING,12,pin->reverted?L"重做":L"撤销",pin->reverted?Keys::PinRedo:Keys::PinUndo);
     AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
-    AppendMenuW(menu,MF_STRING,3,L"重置大小和透明度\t中键");
+    Keys::menu(menu,MF_STRING,3,L"重置大小和透明度",Keys::PinReset);
     Keys::menu(menu,MF_STRING,5,pin->savedZoom?L"展开贴图":L"缩为小图",Keys::PinShrink);
     Keys::menu(menu,MF_STRING,6,L"顺时针旋转 90°",Keys::CW);
     Keys::menu(menu,MF_STRING,14,L"逆时针旋转 90°",Keys::CCW);
@@ -297,7 +328,10 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
         }
         if(pin->drawing)pin->extend(p);
         else if(pin->moving){ClientToScreen(w,&p);pin->moveTo(p);}
-        else if(pin->selecting){pin->end=pin->find(p,true);InvalidateRect(w,nullptr,FALSE);}
+        else if(pin->selecting){
+            int next=pin->find(p,true);
+            if(next!=pin->end){pin->end=next;InvalidateRect(w,nullptr,FALSE);}
+        }
         else SetCursor(LoadCursorW(nullptr,pin->mode?IDC_CROSS:pin->find(p,false)>=0?IDC_IBEAM:IDC_SIZEALL));
         return 0;
     case WM_LBUTTONUP:
@@ -317,15 +351,21 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
             pin->opacity=limit(pin->opacity+steps*14,46,255);
             SetLayeredWindowAttributes(w,0,BYTE(pin->opacity),LWA_ALPHA);
         }else{
-            pin->delta=0;
+            pin->delta=0;pin->savedZoom=0;
             pin->resize(p,pow(Keys::down(Keys::FineZoom,k)?1.02:1.12,double(ticks)/WHEEL_DELTA));
         }
         return 0;
     }
-    case WM_MBUTTONUP:pin->savedZoom=0;ClientToScreen(w,&p);pin->resize(p,1,true);pin->opacity=255;SetLayeredWindowAttributes(w,0,255,LWA_ALPHA);return 0;
+    case WM_MBUTTONUP:
+        if(!pin->drawing&&!pin->moving&&!pin->selecting){ClientToScreen(w,&p);pin->resetView(p);}
+        return 0;
     case WM_KEYDOWN:case WM_SYSKEYDOWN:{
         if(pin->drawing)return 0;
         int id=Keys::event(Keys::Pinned,k);
+        if(id==Keys::PinZoomIn||id==Keys::PinZoomOut||id==Keys::PinReset){
+            if(id!=Keys::PinReset||!(l&(1LL<<30)))pin->zoomKey(id);
+            return 0;
+        }
         if((l&(1LL<<30))&&id!=Keys::PinLeft&&id!=Keys::PinRight)return 0;
         switch(id){
         case Keys::PinPalette:{POINT at;GetCursorPos(&at);Ink::show(w,at,false,pin->mode==2);return 0;}
@@ -369,7 +409,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
         if(!IsWindow(w))return 0;
         if(action==1)pin->copy();
         if(action==2)saveStill(w,pin->image);
-        if(action==3)SendMessageW(w,WM_MBUTTONUP,0,l);
+        if(action==3)pin->zoomKey(Keys::PinReset);
         if(action==4)DestroyWindow(w);
         if(action==5)pin->thumbnail();
         if(action>=6&&action<=8)pin->transform(action==6,action==7,action==8);

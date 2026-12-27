@@ -2,7 +2,7 @@
 // Local, read-before-write refraction on the existing top-down DIB.
 // All inputs are physical pixels. The optical surface never samples the desktop.
 namespace Liquid {
-enum Kind {Thumb, Selection, Key, Primary, Segment, Dark};
+enum Kind {Thumb, Selection, Key, Primary, Segment, Dark, Clear, Hover};
 float unit(float x){return x<0?0:x>1?1:x;}
 float smooth(float x){x=unit(x);return x*x*(3-2*x);}
 float lesser(float a,float b){return a<b?a:b;}
@@ -28,6 +28,29 @@ float contrast(U a,U b){
                                                 abs(int((a>>16)&255)-int((b>>16)&255))));
     return smooth((delta-14.f)/65.f);
 }
+// Critically damped travel in segment units. Preserve both position and
+// velocity across interruptions. Press/release has its own independent clock.
+struct SegmentTravel {
+    float source=0,target=0,velocity=0,duration=0;
+    ULONGLONG start=0;
+    float elapsed(ULONGLONG now)const{return now>=start?float(now-start):0;}
+    bool moving(ULONGLONG now)const{return elapsed(now)<duration;}
+    void aim(float x,float v,float dest,ULONGLONG now){
+        source=x;velocity=v;target=dest;start=now;
+        float distance=fabsf(x-dest);
+        duration=distance<.001f&&fabsf(v)<.0001f?0:300+42*Liquid::lesser(distance,4);
+    }
+    float sample(ULONGLONG now,bool speed=false)const{
+        float t=elapsed(now);
+        if(t>=duration)return speed?0:target;
+        float k=7.4f/duration,a=source-target,b=velocity+k*a;
+        float decay=expf(-k*t),offset=(a+b*t)*decay;
+        // Smoothly truncate the subpixel tail without a final position jump.
+        float u=Liquid::unit((t/duration-.75f)*4),tail=1-Liquid::smooth(u);
+        if(speed)return (b*decay-k*offset)*tail-offset*24*u*(1-u)/duration;
+        return target+offset*tail;
+    }
+};
 static U snapshot[100000]; // UI thread scratch, cleared after each pass
 // Render the moving surface over the track and background, before its own
 // labels. Pixels never feed back into the next frame or the export.
@@ -132,7 +155,8 @@ bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float s
     float invX=1.f/hx,invY=1.f/hy;
     float press=hold*(.85f+.15f*hold);
     const U action=Theme::primary(0x15181f);
-    const U glaze=Theme::tint(0xffffff,kind==Selection?70:42);
+    const U glaze=Theme::tint(0xffffff,kind==Selection?33:17);
+    const U hover=Theme::tint(0x39393d,120);
     float fall=1.f/(scale*scale*(thumb?6.f+10*hold:9.f));
     for(int j=t;j<b;j++)for(int i=l;i<r;i++){
         float x=i+.5f-cx,y=j+.5f-cy;
@@ -144,7 +168,7 @@ bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float s
         if(d>-.5f){
             float tail=positive(d-(thumb?1.15f:1.6f)*scale*y*invY);
             float z=tail*tail*fall+1;
-            float opacity=(thumb?.082f:kind==Key?.012f:kind==Selection?.013f:kind==Segment?.05f:.043f);
+            float opacity=(kind==Clear?.018f:thumb?.082f:kind==Key?.012f:kind==Selection?.013f:kind==Segment?.05f:.043f);
             opacity*=.7f+.3f*y*invY+.3f*press;
             opacity/=z*z;
             base=mix(base,0x0f1726,opacity);
@@ -192,8 +216,17 @@ bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float s
             color=mix(color,0xffffff,.985f-.818f*press);
             color=mix(color,0xffffff,(.33f*shelf+.075f*unit(y*invY))*press);
             if(rim>.01f)color=mix(color,sample(cx+x*.66f,cy+y*.53f),rim*press*unit(-ny+.12f)*.56f);
+        }else if(kind==Clear){
+            color=mix(color,0xffffff,.025f*edge);
         }else if(kind==Primary){
             color=mix(color,action,.91f-.1f*press);
+        }else if(kind==Hover){
+            // A shallow depression remains visible on a white page. Its
+            // reflection follows the pointer instead of flooding the row.
+            float u=x*invX-lean;
+            float shine=positive(1-u*u*1.7f);
+            color=mix(color,hover,.095f+.048f*press);
+            color=mix(color,0xffffff,shine*shine*(.14f+.24f*rim)*unit(.56f-y*invY));
         }else if(kind==Dark){
             color=mix(color,Theme::ink(0xffffff,true),.15f-.134f*hold);
         }else{
@@ -204,14 +237,16 @@ bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float s
             // Moving contact light. The body stays neutral once the user lets go.
             float tx=x*invX-lean*(1-press*.38f),ty=y*invY;
             float wave=unit(1-(tx*tx+ty*ty*.25f)/(.14f+press*1.2f));
-            color=mix(color,0xffffff,wave*wave*press*(kind==Primary?.14f:kind==Dark?.052f:.17f));
+            color=mix(color,0xffffff,wave*wave*press*(kind==Primary?.14f:(kind==Dark||kind==Clear||kind==Hover)?.052f:.17f));
         }
         if(edge>0){
-        float material=thumb?.28f+.72f*press:.11f+.89f*press;
-        float reflection=(.16f+.84f*light)*rim*(.13f+.87f*material);
-        color=mix(color,0x172335,edge*(1-rim)*(.004f+.062f*press));
-        color=mix(color,0x172335,rim*(.012f+.15f*press)*(1-light));
-        color=mix(color,0xffffff,reflection*(kind==Primary?.34f:1.f));
+            float material=thumb?.28f+.72f*press:kind==Hover?.53f+.47f*press:.11f+.89f*press;
+            float reflection=(.16f+.84f*light)*rim*(.13f+.87f*material);
+            if(kind!=Clear){
+                color=mix(color,0x172335,edge*(1-rim)*(.004f+.062f*press));
+                color=mix(color,0x172335,rim*(.012f+.15f*press)*(1-light));
+            }
+            color=mix(color,0xffffff,reflection*(kind==Primary?.34f:1.f));
         }
         color=mix(color,0xffffff,glint*glint*(.011f+(kind==Dark?.04f:.12f)*press)*unit(.35f-.65f*y*invY));
         if(edge>.04f&&press>.01f)

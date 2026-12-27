@@ -3,6 +3,9 @@
 int featureChecks(){
     testing=true;glass=true;snap=false;
     GetModuleFileNameW(nullptr,root,kMax);wcsrchr(root,L'\\')[1]=0;loadIcons(true);
+    WCHAR dest[kMax]{},exePath[kMax]{};
+    GetModuleFileNameW(nullptr,exePath,kMax);
+    if(!resolveSaveFolder(root,dest)||resolveSaveFolder(exePath,dest)||resolveSaveFolder(L"",dest))return 610;
     auto dump=[](Surface& img,LPCWSTR name){
         SaveTask t{};borrowCrop(t,img,img.bounds());StringCchCopyW(t.path,kMax,name);
         GdiFlush();return writePng(&t);
@@ -141,6 +144,20 @@ int featureChecks(){
     for(int cycle=0;cycle<12;cycle++){spin(120);spin(-120);}
     RECT after{};GetWindowRect(w,&after);
     if(!EqualRect(&initial,&after)||fabs(pin->zoom-beforeZoom)>.0001||pin->image.pixels[k]!=0xff24262a)return 455;
+    // Exercise actual key routing without depending on physical modifier state.
+    using namespace Keys;
+    UINT oldKeys[]={items[PinZoomIn].value,items[PinZoomOut].value,items[PinReset].value};
+    items[PinZoomIn].value=VK_F6;items[PinZoomOut].value=VK_F7;items[PinReset].value=VK_F8;
+    auto keyZoom=[&](UINT vk){SendMessageW(w,WM_KEYDOWN,vk,0);};
+    for(int cycle=0;cycle<12;cycle++){
+        keyZoom(VK_F6);if(pin->zoom<=beforeZoom)return 611;
+        SendMessageW(w,WM_KEYDOWN,VK_F6,1LL<<30);
+        keyZoom(VK_F7);keyZoom(VK_F7);
+    }
+    GetWindowRect(w,&after);
+    if(!EqualRect(&initial,&after)||fabs(pin->zoom-beforeZoom)>.0001)return 612;
+    pin->selecting=true;keyZoom(VK_F6);pin->selecting=false;
+    if(fabs(pin->zoom-beforeZoom)>.0001)return 613;
     double oldZoom=pin->zoom;
     SendMessageW(w,WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),MAKELPARAM(170,175));
     if(pin->zoom<=oldZoom)return 146;
@@ -151,6 +168,15 @@ int featureChecks(){
     if(pin->zoom>=current||!pin->savedZoom)return 153;
     SendMessageW(w,WM_KEYDOWN,'R',0);
     if(pin->zoom!=current)return 154;
+    keyZoom('R');
+    MONITORINFO work{sizeof work};
+    if(!GetMonitorInfoW(MonitorFromWindow(w,MONITOR_DEFAULTTONEAREST),&work))return 632;
+    SetWindowPos(w,nullptr,work.rcWork.left,work.rcWork.top,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+    keyZoom(VK_F8);
+    GetWindowRect(w,&after);
+    if(after.left<work.rcWork.left||after.top<work.rcWork.top)return 633;
+    if(pin->opacity!=255||pin->zoom!=1||pin->savedZoom||pin->image.pixels[k]!=0xff24262a)return 614;
+    items[PinZoomIn].value=oldKeys[0];items[PinZoomOut].value=oldKeys[1];items[PinReset].value=oldKeys[2];
     Pins::passthrough(w,true);
     if(!(GetWindowLongPtrW(w,GWL_EXSTYLE)&WS_EX_TRANSPARENT))return 157;
     Pins::recall();
@@ -169,6 +195,15 @@ int featureChecks(){
     if(pin->image.pixels[44*pin->image.w+44]!=0xff24262a)return 171;
     SendMessageW(w,WM_KEYDOWN,VK_ESCAPE,0);
     if(pin->mode||!IsWindow(w))return 172;
+    bool priorText=automaticText;automaticText=true;
+    auto result=makeWords();if(!result||!result->items.reserve(0))return 502;
+    pin->readId=-72;Pins::readFailed(-71);if(pin->readId!=-72)return 503;
+    Pins::readFailed(-72);if(pin->readId)return 504;
+    result->id=pin->readId=-73;pin->forget();
+    if(Pins::receive(result)||pin->text)return 505;
+    result->id=pin->readId=-74;
+    if(!Pins::receive(result)||pin->text!=result||pin->readId)return 506;
+    automaticText=priorText;
     SendMessageW(w,WM_KEYDOWN,VK_ESCAPE,0);
     Surface sample;
     if(!Pins::swatch(sample,L"#3AF",4))return 178;

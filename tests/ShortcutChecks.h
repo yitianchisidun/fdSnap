@@ -55,7 +55,13 @@ int shortcutChecks(){
     if(Keys::match(Keys::Video,VK_RETURN)!=Keys::Begin||Keys::match(Keys::Edit,VK_RETURN)!=Keys::Confirm)return 317;
     if(!Keys::assign(Keys::Shapes,'J')||!Keys::assign(Keys::PinPen,'J'))return 318;
     if(Keys::match(Keys::Edit,'J')!=Keys::Shapes||Keys::match(Keys::Pinned,'J')!=Keys::PinPen)return 319;
-    click(538,93);scrollKeys(2);click(633,384);
+    if(Keys::match(Keys::Pinned,Keys::chord(VK_OEM_PLUS,MOD_CONTROL))!=Keys::PinZoomIn||
+       Keys::match(Keys::Pinned,Keys::chord(VK_OEM_MINUS,MOD_CONTROL))!=Keys::PinZoomOut||
+       Keys::match(Keys::Pinned,Keys::chord('0',MOD_CONTROL))!=Keys::PinReset||
+       Keys::assign(Keys::PinReset,Keys::items[Keys::PinZoomIn].value))return 615;
+    int fineRow=0;
+    for(int i=0;i<Keys::FineZoom;i++)if(Keys::items[i].tab==3)fineRow++;
+    click(538,93);scrollKeys(fineRow/keyRows);click(633,144+40*(fineRow%keyRows));
     if(!listening||Keys::target!=Keys::FineZoom)return 331;
     click(255,428);
     if(!Keys::error||!listening||Keys::items[Keys::FineZoom].value!=VK_MENU)return 332;
@@ -83,6 +89,11 @@ int shortcutChecks(){
            !WritePrivateProfileStringW(L"ui",L"mods",L"6",cfg))return 337;
         Keys::read(cfg);
         if(Keys::items[Keys::Start].value!=Keys::chord('J',6)||Keys::items[Keys::Bypass].value!=VK_MENU)return 338;
+        if(!WritePrivateProfileStringW(L"shortcuts",L"PinCopy",L"560",cfg))return 616;
+        Keys::read(cfg);
+        if(Keys::items[Keys::PinReset].value||Keys::match(Keys::Pinned,Keys::chord('0',MOD_CONTROL))!=Keys::PinCopy)return 617;
+        if(!WritePrivateProfileStringW(L"shortcuts",L"PinCopy",nullptr,cfg))return 618;
+        Keys::read(cfg);
         UINT busy=Keys::chord(VK_F23,7),first=Keys::chord(VK_F22,7),second=Keys::chord(VK_F21,7);
         if(!Keys::bind(1041,busy))return 324;
         if(Keys::assign(Keys::Start,busy)||!Keys::error)return 325;

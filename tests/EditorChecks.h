@@ -20,8 +20,8 @@ int editorChecks(bool interactive=false,bool demo=false){
     typeLayer.add({84,186,790,222},L"Review  2026    ·    December",22,0x41597b);
     typeLayer.add({84,270,786,310},L"拖动工具栏穿过这行文字，再修改标注。",24,0x20314b);
     typeLayer.flush(frame.dc,frame.bounds());GdiFlush();
-    words=(Words*)HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(Words));
-    if(!words)return 343;
+    words=makeWords();
+    if(!words||!words->items.reserve(0))return 343;
     words->count=1;auto& word=words->items[0];
     StringCchCopyW(word.text,257,L"在这里添加文字，检查底下的内容是否可见。");
     word.n=lstrlenW(word.text);word.r={42,82,42+26*word.n,134};
@@ -133,8 +133,24 @@ int editorChecks(bool interactive=false,bool demo=false){
     if(!writePng(&paletteFile))return 386;
     picker(WM_LBUTTONUP,218,77);
     picker(WM_LBUTTONDOWN,82,24);picker(WM_MOUSEMOVE,138,24);
-    if(Ink::index!=2)return 411;
-    picker(WM_LBUTTONUP,178,24);if(Ink::index!=3)return 412;
+    if(Ink::index!=2||Ink::checkedIndex()!=0||Ink::checkedWell(false)!=0||!Ink::render())return 411;
+    picker(WM_MOUSEMOVE,178,24);
+    // Release in the same well as the last move: there is no color change
+    // on mouse-up to invalidate the owner's checkmark automatically.
+    tool=PenTool;lens();if(!showPanel())return 507;
+    // The test owner is hidden, so the window manager can skip WM_PAINT.
+    // Compare the actual rendered row before and after the commit.
+    Surface before;
+    present(out.dc,frame.bounds());
+    if(!before.take(out,pane))return 508;
+    picker(WM_LBUTTONUP,178,24);
+    if(Ink::index!=3||Ink::checkedIndex()!=3||Ink::checkedWell(false)!=3)return 412;
+    present(out.dc,frame.bounds());GdiFlush();
+    int pixelsChanged=0;
+    for(int y=0;y<before.h;y++)for(int x=0;x<before.w;x++)
+        pixelsChanged+=before.pixels[y*before.w+x]!=out.pixels[(y+pane.top)*w+x+pane.left];
+    before.clear();if(pixelsChanged<12)return 509;
+    hidePanel();tool=Move;lens();
     picker(WM_LBUTTONDOWN,178,24);picker(WM_MOUSEMOVE,242,24);picker(WM_LBUTTONUP,242,48);
     if(Ink::index!=3)return 413;
     Ink::select(0);

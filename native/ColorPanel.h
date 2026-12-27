@@ -50,6 +50,10 @@ struct Contact {
     }
     float drift()const{return animated?1-Liquid::smooth(float(opticsNow()-travel)/120.f):0;}
 } contact;
+int checkedIndex(){return contact.wells()&&contact.down?contact.prior:index;}
+int checkedWell(bool mask){
+    return owner&&!appearance&&mask==covering?checkedIndex():active(mask);
+}
 POINT location{};
 int px(int dip){return MulDiv(dip,dpi,96);}
 RECT rect(int x,int y,int w,int h){return {px(x),px(y),px(x+w),px(y+h)};}
@@ -201,16 +205,6 @@ bool render(){
     if(!plate.dc||(!face.dc&&!face.create(plate.w,plate.h)))return false;
     GdiFlush();CopyMemory(face.pixels,plate.pixels,plate.w*plate.h*4);
     auto dc=face.dc;float k=dpi/96.f;
-    if(optical){
-        U pigment=rgb(hsv.h,.44f,.94f);
-        for(int y=0;y<face.h;y++){
-            int strength=12+int(19*(1-Liquid::smooth(y/float(face.h))));
-            for(int x=0;x<face.w;x++){
-                U& c=face.pixels[y*face.w+x];
-                c=blend(c,pigment,strength*x/face.w);
-            }
-        }
-    }
     U ink=MenuStyle::text(dim),secondary=MenuStyle::muted(dim);
     auto label=[&](RECT a,LPCWSTR text,int size=13,U color=0xf6f7fa,bool bold=false){
         typeLayer.add(a,text,px(size),color,bold,DT_CENTER);
@@ -223,55 +217,71 @@ bool render(){
         path.AddArc(r-d,b-d,d,d,0,90);path.AddArc(x,b-d,d,d,90,90);path.CloseFigure();
         SolidBrush fill(Color((U(alpha)<<24)|color));g.FillPath(&fill,&path);
     };
-    auto circle=[&](float cx,float cy,float radius,U color,bool cursor){
+    auto circle=[&](float cx,float cy,float radius,U color){
         Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
         float r=radius*k,x=cx*k-r,y=cy*k-r;
         SolidBrush paint(Color(0xff000000|color));
         g.FillEllipse(&paint,x,y,2*r,2*r);
-        Pen border(cursor?Color(156,28,29,33):dim?Color(67,255,255,255):Color(54,29,32,38),cursor?3*k:k);
+        Pen border(dim?Color(67,255,255,255):Color(48,29,32,38),k);
         g.DrawEllipse(&border,x,y,2*r,2*r);
-        if(cursor){
-            Pen edge(Color(255,255,255),2*k);
-            g.DrawEllipse(&edge,x,y,2*r,2*r);
-        }
     };
     label(rect(12,7,48,35),appearance?L"界面":covering?L"遮盖":L"标注",14,ink,true);
     bool scrub=contact.wells();
     for(int i=0;i<6;i++){
-        bool chosen=i==index&&!scrub;
-        circle(82.f+i*32,24,chosen?11:over==10+i?10:9,draft[i],chosen);
+        bool chosen=i==checkedIndex();
+        circle(82.f+i*32,24,chosen?11:over==10+i?10:9,draft[i]);
     }
     if(scrub){
         float settled=(82+index*32)*k,lift=contact.lift;
         float cx=contact.down?contact.stripX:settled+(contact.stripX-settled)*lift;
         float width=(26+10*lift)*k,height=(25+6*lift)*k;
-        if(optical&&lift>.01f){
-            Liquid::Flow flow;flow.follow(cx,24*k,width,height,k,lift,contact.dx);
-            flow.apply(dc);Liquid::lens(dc,cx,24*k,width,height,height*.5f,k,Liquid::Dark,lift,contact.dx);
+        if(optical&&lift>.01f)
+            Liquid::lens(dc,cx,24*k,width,height,height*.5f,k,Liquid::Clear,lift,contact.dx*contact.drift());
+        else if(!optical&&contact.down){
+            Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
+            Pen edge(Color(215,255,255,255),2*k);
+            g.DrawEllipse(&edge,cx-12*k,12*k,24*k,24*k);
         }
-        circle(cx/k,24,11+lift,draft[index],true);
     }
-    label(rect(258,6,58,36),L"还原",13,over==9?ink:secondary);
+    {
+        int slot=checkedIndex();
+        Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
+        Theme::check(g,draft[slot],(82+32*slot)*k,24*k,k);
+    }
+    if(over==9||held==9)
+        MenuStyle::highlight(dc,287*k,24*k,54*k,28*k,12*k,k,optical,dim,held==9?.9f:0);
+    label(rect(258,6,58,36),L"还原",13,over==9?Theme::ink(ink,dim):secondary);
     RECT area=rect(16,padTop,292,padBottom-padTop);
     int width=wid(area),height=hgt(area);
-    if(!field.dc&&!field.create(width,height)){typeLayer.used=0;return false;}
+    if(!field.dc&&!field.create(width,height+1)){typeLayer.used=0;return false;}
     if(hsv.h!=fieldHue){
+        if(fieldHue<0){
+            for(int x=0;x<width;x++)field.pixels[width*height+x]=rgb(x/float(width-1),.87f,.98f);
+        }
         fieldHue=hsv.h;
         U hue=rgb(hsv.h,1,1);
-        for(int x=0;x<width;x++){
-            U top=blend(0xffffff,hue,MulDiv(x,256,width-1));
-            for(int y=0;y<height;y++)field.pixels[y*width+x]=blend(top,0,MulDiv(y,256,height-1));
+        for(int x=0;x<width;x++)field.pixels[x]=blend(0xffffff,hue,MulDiv(x,256,width-1));
+        for(int y=1;y<height;y++){
+            int weight=MulDiv(y,256,height-1);
+            for(int x=0;x<width;x++)field.pixels[y*width+x]=blend(field.pixels[x],0,weight);
         }
     }
+    // One full-resolution row shared by the entire hue strip. The field owns
+    // a spare scanline, so a drag needs no scratch allocation per frame.
+    U* spectrum=field.pixels+width*height;
     auto surface=[&](RECT a,int rad,bool hue){
         GdiFlush();
         int r=px(rad);
-        for(int y=0;y<hgt(a);y++)for(int x=0;x<wid(a);x++){
-            int u=hi(0,r-lo(x,wid(a)-1-x)),v=hi(0,r-lo(y,hgt(a)-1-y));
-            U color=hue?rgb(x/float(wid(a)-1),.87f,.98f):field.pixels[y*width+x];
-            auto& dst=face.pixels[(a.top+y)*face.w+a.left+x];
-            if(optical&&!hue)color=blend(color,dst,dim?28:10);
-            dst=u&&v?Liquid::mix(dst,color,r+.5f-sqrtf(float(u*u+v*v))):color;
+        for(int y=0;y<hgt(a);y++){
+            int v=hi(0,r-lo(y,hgt(a)-1-y));
+            U* line=face.pixels+(a.top+y)*face.w+a.left;
+            const U* source=hue?spectrum:field.pixels+y*width;
+            if(!v){CopyMemory(line,source,width*sizeof(U));continue;}
+            for(int x=0;x<wid(a);x++){
+                int u=hi(0,r-lo(x,wid(a)-1-x));
+                U color=source[x];
+                line[x]=u&&v?Liquid::mix(line[x],color,r+.5f-sqrtf(float(u*u+v*v))):color;
+            }
         }
     };
     surface(area,17,false);surface(rect(16,274,292,13),6,true);
@@ -280,8 +290,7 @@ bool render(){
     float amount=contact.part==1?contact.lift:0,hueLift=contact.part==2?contact.lift:0;
     float vx=contact.dx*contact.drift(),vy=contact.dy*contact.drift();
     {
-        Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
-        SolidBrush dot(Color(255,255,255));
+        // Direct coverage avoids 345 separate brush changes and ellipse draws.
         for(int j=0;j<15;j++)for(int i=0;i<23;i++){
             float x=24+12.5f*i,y=57.5f+j*12.5f,dx=u-x,dy=v-y;
             float axis=1-Liquid::smooth(fminf(fabsf(dx),fabsf(dy))/10.5f);
@@ -293,32 +302,38 @@ bool render(){
             float l=((c>>16)*54+(c>>8&255)*183+(c&255)*19)/65280.f;
             float strength=Liquid::unit(.35f+axis*.63f+pull*.19f);
             U tone=Liquid::mix(0xffffff,0x121820,Liquid::smooth((l-.6f)/.22f));
-            dot.SetColor(Color((U(strength*255)<<24)|tone));
-            g.FillEllipse(&dot,x-radius,y-radius,2*radius,2*radius);
+            int left=hi(0,int(x-radius-1)),right=lo(face.w,int(x+radius+1));
+            int top=hi(0,int(y-radius-1)),bottom=lo(face.h,int(y+radius+1));
+            for(int py=top;py<bottom;py++)for(int px=left;px<right;px++){
+                float a=px+.5f-x,b=py+.5f-y;
+                float coverage=Liquid::unit(radius+.5f-sqrtf(a*a+b*b));
+                U& pixel=face.pixels[py*face.w+px];
+                pixel=Liquid::mix(pixel,tone,coverage*strength);
+            }
         }
     }
-    auto cursor=[&](float x,float y,float intensity,U color,bool pad){
+    auto cursor=[&](float x,float y,float intensity,bool pad){
         float r=(pad?5.1f:7.4f)+intensity*(pad?1.3f:2.3f);
         if(intensity>.01f&&optical){
             // A raised lens refracts the dots and hue track, without tinting the value under the pointer.
             float w=(2*r+intensity*(25+fabsf(vx)*9))*k;
             float h=(2*r+intensity*((pad?25:9)+fabsf(vy)*9))*k;
             float cx=x*k,cy=y*k;
-            Liquid::Flow distortion;
-            distortion.follow(cx,cy,w,h,k,intensity,vx,vy);
-            distortion.apply(dc,true);
-            Liquid::lens(dc,cx,cy,w,h,fminf(w,h)*.5f,k,Liquid::Dark,intensity,vx);
+            Liquid::lens(dc,cx,cy,w,h,fminf(w,h)*.5f,k,Liquid::Clear,intensity,vx);
         }
-        if(pad){
-            Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
-            SolidBrush halo(Color(45,16,18,22)),white(Color(255,255,255));
-            float a=(r+1.3f)*k;
-            g.FillEllipse(&halo,x*k-a,y*k-a,2*a,2*a);
-            g.FillEllipse(&white,(x-r)*k,(y-r)*k,2*r*k,2*r*k);
-        }else circle(x,y,r,color,true);
+        Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
+        // The open center exposes the exact sample even close to white.
+        Pen edge(Color(255,255,255),2.1f*k);
+        float radius=r*k;
+        g.DrawEllipse(&edge,x*k-radius,y*k-radius,2*radius,2*radius);
+        if(pad&&hsv.v>.77f&&Theme::light(hsv.color())>.64f){
+            Pen inner(Color(140,96,107,125),k);
+            radius-=1.5f*k;
+            g.DrawEllipse(&inner,x*k-radius,y*k-radius,2*radius,2*radius);
+        }
     };
-    cursor(u,v,amount,hsv.color(),true);
-    cursor(16+291*hsv.h,hueY-.5f,hueLift,rgb(hsv.h,1,1),false);
+    cursor(u,v,amount,true);
+    cursor(16+291*hsv.h,hueY-.5f,hueLift,false);
     int values[]={int(hsv.h*360+.5f),int(hsv.s*100+.5f),int(hsv.v*100+.5f)};
     const WCHAR* channels[]={L"色相",L"饱和度",L"明度"};
     for(int i=0;i<3;i++){
@@ -358,15 +373,19 @@ bool render(){
     return true;
 }
 void roundFrame(bool premultiply){
-    int r=px(MenuStyle::radius);
-    for(int j=0;j<face.h;j++)for(int i=0;i<face.w;i++){
-        U& c=face.pixels[j*face.w+i];
-        int x=hi(0,r-lo(i,face.w-i-1)),y=hi(0,r-lo(j,face.h-j-1));
-        if(x&&y){
+    float r=MenuStyle::radius*dpi/96.f;
+    for(int j=0;j<face.h;j++){
+        U* line=face.pixels+j*face.w;
+        float y=Liquid::positive(r-lo(j,face.h-j-1)-.5f);
+        int start=y>0?int(ceilf(r)):0;
+        for(int i=start;i<face.w-start;i++)line[i]|=0xff000000;
+        for(int i=0;i<start;i++)for(int side=0;side<2;side++){
+            U& c=line[side?face.w-1-i:i];
+            float x=Liquid::positive(r-i-.5f);
             float dist=r+.5f-sqrtf(float(x*x+y*y));
             int a=int(255*Liquid::unit(dist)+.5f);
             c=(U(a)<<24)|(premultiply?blend(0,c,a+(a==255)):(c&0xffffff));
-        }else c|=0xff000000;
+        }
     }
 }
 void paint(){
@@ -462,6 +481,7 @@ LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM key,LPARAM lp){
         if(GetCapture()==w)ReleaseCapture();
         if(id>=10&&id<=15){
             if(at(p)<10||at(p)>15)select(contact.prior);
+            else if(index!=contact.prior)live(); // Repaint the owner after the preview becomes the checked slot.
         }else if(at(p)==id)activate(id);
         if(dialog)InvalidateRect(w,nullptr,FALSE);
         return 0;

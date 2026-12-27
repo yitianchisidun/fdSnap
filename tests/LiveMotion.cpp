@@ -42,6 +42,26 @@ int main(){
     bool passed=idle&&(enabled?(events>2&&between>0&&redirected&&page==3):(!events&&page==1));
     printf("enabled=%d glass=%d ticks=%d intermediate=%d redirected=%d elapsed=%llu ms page=%d idle=%d\n",
            enabled,frosted,events,between,redirected,last,page,idle);
+    if(enabled&&passed){
+        rate=0;begin=clockMs();int samples=0,inside=0;
+        // A hidden HWND cannot keep foreground mouse capture. Exercise the
+        // same animation entry points without changing focus or saving prefs.
+        POINT point{px(708),px(153)};
+        if(hit(point)!=43)return 7;
+        startGesture(43,point);rate=3;partial=false;releaseGesture();
+        while(ticking&&clockMs()-begin<1500){
+            MsgWaitForMultipleObjects(0,nullptr,FALSE,45,QS_TIMER);
+            while(PeekMessageW(&msg,prefs,WM_TIMER,WM_TIMER,PM_REMOVE)){
+                DispatchMessageW(&msg);drawPrefs(canvas.dc);GdiFlush();partial=true;
+                float v=gesture.id<0?float(rate):gesture.value(clockMs());
+                if(v>.1f&&v<2.97f)inside++;
+                samples++;
+            }
+        }
+        printf("segment ticks=%d intermediate=%d elapsed=%llu ms rate=%d idle=%d\n",
+               samples,inside,clockMs()-begin,rate,!ticking);
+        passed=rate==3&&inside>=2&&!ticking&&gesture.id==-1;
+    }
     resources(false);DestroyWindow(prefs);UnregisterClassW(c.lpszClassName,instance);
     typeLayer.release();GdiplusShutdown(token);return passed?0:6;
 }

@@ -1,13 +1,14 @@
 #pragma once
 // The system dialog manager keeps keyboard routing and modal ownership.
 // Native child controls expose the message and action names to assistive tools.
+namespace Pref {extern Surface canvas;}
 namespace Notice {
 struct Template {DLGTEMPLATE dlg{};WORD menu=0,cls=0,caption=0;};
 struct State {
     const WCHAR* title;
     const WCHAR* body;
     const WCHAR* action;
-    bool clear;
+    bool clear,night=false;
     int dpi=96;
     Surface face;
     HFONT regular=nullptr;
@@ -45,9 +46,20 @@ struct State {
                      width,height,SWP_NOZORDER|SWP_NOACTIVATE);
         HRGN corners=CreateRoundRectRgn(0,0,width+1,height+1,px(2*MenuStyle::radius),px(2*MenuStyle::radius));
         if(corners&&!SetWindowRgn(w,corners,FALSE))DeleteObject(corners);
-        Popup::background(face,0,height,clear);
-        if(clear)Popup::rim(face,0,dpi);
-        typeLayer.add({pad,px(15),width-pad,px(46)},title,px(19),MenuStyle::ink,true);
+        RECT rect{},parent{};
+        const Surface* source=nullptr;
+        if(clear&&owner&&IsWindowVisible(owner)&&GetWindowRect(owner,&parent)&&GetWindowRect(w,&rect)){
+            if(owner==prefs)source=&Pref::canvas;
+            if(owner==screen)source=&frame;
+            for(int i=0;i<Pins::count;i++)if(owner==Pins::windows[i]){
+                auto pin=(Pins::Pin*)GetWindowLongPtrW(owner,GWLP_USERDATA);
+                if(pin)source=&pin->image;
+            }
+        }
+        if(!Popup::backdrop(face,clear,night,source,parent,{rect.left,rect.top},dpi)){
+            night=false;Popup::background(face,0,height,clear);
+        }
+        typeLayer.add({pad,px(15),width-pad,px(46)},title,px(19),MenuStyle::text(night),true);
         typeLayer.flush(face.dc,face.bounds());
         description=CreateWindowW(L"STATIC",body,WS_CHILD|WS_VISIBLE|SS_OWNERDRAW,pad,top,inner,lines+px(6),
                                   w,(HMENU)100,instance,nullptr);
@@ -73,11 +85,11 @@ struct State {
             float k=dpi/96.f;
             int d=px(down?5:3);
             if(!primary&&down){
-                MenuStyle::highlight(tile.dc,tile.w*.5f,tile.h*.5f,tile.w-2*d,tile.h-2*d,16*k,k,clear,false,.9f);
+                MenuStyle::highlight(tile.dc,tile.w*.5f,tile.h*.5f,tile.w-2*d,tile.h-2*d,16*k,k,clear,night,.9f);
             }else if(!clear||!Liquid::lens(tile.dc,tile.w*.5f,tile.h*.5f,tile.w-2*d,tile.h-2*d,16*k,k,
-                                    primary?Liquid::Primary:Liquid::Key,down?1.f:0.f)){
+                                    primary?Liquid::Primary:night?Liquid::Dark:Liquid::Key,down?1.f:0.f)){
                 Graphics g(tile.dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
-                SolidBrush b(primary?Theme::paint(Theme::primary(0x272d37)):Color(221,227,235));
+                SolidBrush b(primary?Theme::paint(Theme::primary(0x272d37)):Theme::paint(MenuStyle::selection()));
                 GraphicsPath p;int h=tile.h-2*d;
                 p.AddArc(d,d,h,h,90,180);p.AddArc(tile.w-d-h,d,h,h,-90,180);p.CloseFigure();
                 g.FillPath(&b,&p);
@@ -87,16 +99,17 @@ struct State {
             Liquid::Flow flow;flow.follow(tile.w*.5f,tile.h*.5f,tile.w-px(10),tile.h-px(10),dpi/96.f,.64f);
             flow.apply(tile.dc);
         }
+        U ink=MenuStyle::text(night);
         if(label&&lstrlenW(body)*px(16)>tile.w){
-            if(!typeLayer.paragraph(tile,box,body,px(15),0x35353a)){
+            if(!typeLayer.paragraph(tile,box,body,px(15),ink)){
                 auto old=SelectObject(tile.dc,regular);SetBkMode(tile.dc,TRANSPARENT);
-                SetTextColor(tile.dc,RGB(53,53,58));
+                SetTextColor(tile.dc,Theme::brush(ink));
                 DrawTextW(tile.dc,body,-1,&box,DT_NOPREFIX|DT_WORDBREAK);
                 SelectObject(tile.dc,old);
             }
         }else{
             typeLayer.add(box,label?body:primary?(action?action:L"知道了"):L"取消",px(15),
-                          primary?0xffffff:0x35353a,false,label?DT_LEFT:DT_CENTER);
+                          primary?0xffffff:ink,false,label?DT_LEFT:DT_CENTER);
             typeLayer.flush(tile.dc,box);
         }
         if(!label&&(item.itemState&ODS_FOCUS)&&!(item.itemState&ODS_NOFOCUSRECT)){

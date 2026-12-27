@@ -1,6 +1,9 @@
 #pragma once
 // Local projections on the frozen, unshaded DIB. No OCR, window messages or
 // allocations in the pointer path. Reject textured backgrounds and filled shapes.
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 namespace TextSnap {
 struct Probe {
     RECT clip;
@@ -36,6 +39,34 @@ struct Probe {
         for(int x=left;x<right;x++)if(ink(x,y)&&++hits>=2)return true;
         return false;
     }
+    // Scan four adjacent columns in the same cache line. Compare unsigned
+    // R/G/B differences independently, ignoring the DIB's reserved byte.
+    struct Counts {int marks[4],runs[4];};
+    void columns(Counts& result,int x,int top,int bottom)const{
+#if defined(__SSE2__) || defined(_M_X64)
+        auto zero=_mm_setzero_si128(),paper=_mm_set1_epi32(int(bg));
+        auto threshold=_mm_set1_epi32(int(0xff1e1e1eu));
+        auto marks=zero,runs=zero,lastBlank=_mm_set1_epi32(-1);
+        for(int j=top;j<bottom;j++){
+            auto v=_mm_loadu_si128((const __m128i*)(frame.pixels+j*frame.w+x));
+            auto diff=_mm_or_si128(_mm_subs_epu8(v,paper),_mm_subs_epu8(paper,v));
+            auto blank=_mm_cmpeq_epi32(_mm_subs_epu8(diff,threshold),zero);
+            marks=_mm_sub_epi32(marks,blank);
+            runs=_mm_sub_epi32(runs,_mm_andnot_si128(blank,lastBlank));
+            lastBlank=blank;
+        }
+        _mm_storeu_si128((__m128i*)result.marks,_mm_sub_epi32(_mm_set1_epi32(bottom-top),marks));
+        _mm_storeu_si128((__m128i*)result.runs,runs);
+#else
+        for(int i=0;i<4;i++){
+            result.marks[i]=result.runs[i]=0;bool previous=false;
+            for(int j=top;j<bottom;j++){
+                bool dot=ink(x+i,j);
+                result.marks[i]+=dot;result.runs[i]+=dot&&!previous;previous=dot;
+            }
+        }
+#endif
+    }
     // Start on a nonempty scanline. Project down columns, allowing word spaces,
     // stopping before rules, panel edges and the gutter into the next column.
     bool line(int x,int y,int l,int r,RECT& out){
@@ -51,15 +82,25 @@ struct Probe {
         for(int i=l;i<r;i++)if(ink(i,y)&&abs(i-x)<distance){distance=abs(i-x);start=i;}
         if(start<0)return false;
         for(int dir=-1;dir<=1;dir+=2){
-            int blanks=0;
+            int blanks=0,baseX=-4;Counts counts{};
             for(int i=dir<0?start:start+1;i>=clip.left&&i<clip.right;i+=dir){
                 if((budget-=h)<=0)return false;
-                int marks=0,changes=0;bool prior=false;
-                for(int j=top;j<bottom;j++){
-                    bool dot=ink(i,j);
-                    marks+=dot;changes+=dot&&!prior;prior=dot;
+                if(i<baseX||i>=baseX+4){
+                    baseX=limit(dir<0?i-3:i,clip.left,clip.right-4);
+                    columns(counts,baseX,top,bottom);
                 }
-                if(marks==h&&top>clip.top&&bottom<clip.bottom&&ink(i,top-1)&&ink(i,bottom))break;
+                int marks=counts.marks[i-baseX],changes=counts.runs[i-baseX];
+                // Latin stems and CJK strokes can continue a pixel or two
+                // above and below a shorter seed. A column divider extends
+                // well past the local glyphs on both sides.
+                if(marks==h){
+                    int reach=hi(3,h/3);
+                    if(top-reach>=clip.top&&bottom+reach<=clip.bottom){
+                        int j=1;
+                        while(j<=reach&&ink(i,top-j)&&ink(i,bottom+j-1))++j;
+                        if(j>reach)break;
+                    }
+                }
                 if(!marks){if(++blanks>gap)break;continue;}
                 blanks=0;total+=marks;edges+=changes;occupied++;
                 if(dir<0)left=i;

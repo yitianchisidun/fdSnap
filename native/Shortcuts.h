@@ -86,6 +86,9 @@ constexpr UINT chord(UINT key,UINT mods=0){return key|(mods<<8);}
     X(PickRight,L"取色时向右微调",1,Sampling,VK_RIGHT,0) \
     X(PickUp,L"取色时向上微调",1,Sampling,VK_UP,0) \
     X(PickDown,L"取色时向下微调",1,Sampling,VK_DOWN,0) \
+    X(PinZoomIn,L"放大贴图",3,Pinned,VK_OEM_PLUS,2) \
+    X(PinZoomOut,L"缩小贴图",3,Pinned,VK_OEM_MINUS,2) \
+    X(PinReset,L"重置大小和透明度",3,Pinned,'0',2) \
     X(Bypass,L"按住临时关闭吸附",1,Before,VK_MENU,0) \
     X(Carry,L"按住拖动选区，跳过文字",1,After,VK_SPACE,0) \
     X(SelectMore,L"按住单击扩展文字选择",1,After,VK_SHIFT,0) \
@@ -220,6 +223,13 @@ void read(LPCWSTR filename){
         }
         UINT v=GetPrivateProfileIntW(L"shortcuts",b.name,old,filename);
         b.value=valid(i,v)?v:b.initial;
+    }
+    // An older profile can already use one of the new chords. Keep the
+    // existing binding, even if it belongs to a global command.
+    for(int i=PinZoomIn;i<=PinReset;i++){
+        auto& b=items[i];
+        if(b.value==b.initial&&duplicate(i,b.value)!=None&&
+           GetPrivateProfileIntW(L"shortcuts",b.name,-1,filename)==UINT(-1))b.value=0;
     }
 }
 bool write(WCHAR* dst,size_t n){

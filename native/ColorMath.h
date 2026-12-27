@@ -70,6 +70,7 @@ int active(bool mask=false){
     if(style==0||style==3)for(int i=0;i<6;i++)if(covers[i]==solid())return i;
     return -1;
 }
+int checkedWell(bool mask);
 U atWell(int i,bool mask=false){return owner&&!appearance&&mask==covering?draft[i]:mask?covers[i]:wells[i];}
 U current(bool mask=false){
     int i=active(mask);
