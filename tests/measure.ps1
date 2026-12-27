@@ -10,7 +10,7 @@ Push-Location "$root\native"
 try{
     & $zigPath rc /fo $res fdSnap.rc
     if($LASTEXITCODE){throw 'Resource compilation failed'}
-    & $zigPath cc -std=c++20 -O2 -s -fno-exceptions -fno-rtti ../tests/PerfChecks.cpp $res -o $exe -lgdiplus -ld2d1 -ldwrite -lshell32 -lole32 -luuid -ldwmapi -luser32 -lgdi32 -lcomdlg32 -ladvapi32 -lbcrypt -lversion -lwinhttp -lwtsapi32 -lpsapi
+    & $zigPath cc -mcpu=baseline -std=c++20 -O2 -s -fno-exceptions -fno-rtti ../tests/PerfChecks.cpp $res -o $exe -lgdiplus -ld2d1 -ldwrite -lshell32 -lole32 -luuid -ldwmapi -luser32 -lgdi32 -lcomdlg32 -ladvapi32 -lbcrypt -lversion -lwinhttp -lwtsapi32 -lpsapi
     if($LASTEXITCODE){throw 'Benchmark compilation failed'}
     foreach($mode in $Cases){
         & $exe $mode
