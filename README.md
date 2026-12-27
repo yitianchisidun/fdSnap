@@ -1,23 +1,26 @@
-# fdSnap · 本地交互试验
+# fdSnap 0.3.8 · Windows 预览版
 
-本分支为 0.3.8 本地预览版。新增设置搜索、GitHub 更新提醒、延时截图和选中文字复制为单行，包含选区复用、启动动效与自动吸附改进。详见[使用和验证记录](docs/交互试验.md)。下方公开下载仍为 0.3.7，需先手动升级一次才能收到后续通知。
+fdSnap 是一款面向 Windows 10 和 11 的本地截屏与区域录屏工具。按 `Alt+A` 即可框选或吸附窗口、控件和段落，直接选字复制、书写标注、遮盖敏感内容，也可以把截图钉在屏幕上，滚动拼成长图，或将选区录成 MP4 和 GIF。
+
+[单文件版](https://github.com/yitianchisidun/fdSnap/releases/download/v0.3.8/fdSnap-0.3.8-standalone-x64.exe) · [安装包](https://github.com/yitianchisidun/fdSnap/releases/download/v0.3.8/fdSnap-0.3.8-setup-x64.exe) · [离线更新包与校验值](https://github.com/yitianchisidun/fdSnap/releases/tag/v0.3.8)
+
+**从旧版升级**　0.3.7 及更早版本需先手动更新一次。新版本会在发布后提醒，由你决定是否下载和安装。
+
+当前为预览版。EXE 暂无 Windows Authenticode 签名，离线更新包由客户端验证发布签名。早期 Windows 10 和多屏混合 DPI 尚未完成实机验证。
+
+## 0.3.8 新功能
 
 - 在设置中按 `Ctrl+F` 搜索功能、常用词或快捷键。方向键选结果，回车定位。按 Esc 先清空，再退出。[搜索动效演示](design/fdSnap/v0.3.8/fdSnap-search.mp4) · [按组合键查找](design/fdSnap/v0.3.8/fdSnap-search-keys.png)
 - 在「版本与更新」中关闭或开启自动检查，或手动检查。运行时默认启动约 12 秒后首次检查，此后每小时一次，包含使用三段数字标签的公开预览版。点击系统通知或从托盘进入，可查看发布记录、跳过该版或下载。只有确认后才会启动安装程序。
 - 在「截图」中选择 1–60 秒，默认 3 秒。按 `Alt+Shift+D` 开始，再按取消。也能从托盘操作。截图时按 `Ctrl+R` 预选上次导出的区域，单击确认。
 - 在截图或贴图中选中文字，按 `Ctrl+Shift+C` 或右键选「复制为单行」。普通复制保留换行。这些快捷键均可在设置里更改。
-
-fdSnap 是一款面向 Windows 10 和 11 的本地截屏与区域录屏工具。按 `Alt+A` 即可框选或吸附窗口、控件和段落，直接选字复制、书写标注、遮盖敏感内容，也可以把截图钉在屏幕上，滚动拼成长图，或将选区录成 MP4 和 GIF。
-
-[单文件版](https://github.com/yitianchisidun/fdSnap/releases/download/v0.3.7/fdSnap-0.3.7-standalone-x64.exe) · [安装包](https://github.com/yitianchisidun/fdSnap/releases/download/v0.3.7/fdSnap-0.3.7-setup-x64.exe) · [离线更新包与校验值](https://github.com/yitianchisidun/fdSnap/releases/tag/v0.3.7)
-
-当前为预览版。EXE 暂无 Windows Authenticode 签名，离线更新包由客户端验证发布签名。早期 Windows 10 和多屏混合 DPI 尚未完成实机验证。
+- 改进控件和文字吸附，滚轮选定层级后允许指针小幅移动。首次打开设置时加入启动动效。[使用和验证记录](docs/交互试验.md)
 
 ![原生工具栏在三种合成背景上的效果](design/fdSnap/v0.3.2/fdSnap-glass.png)
 
-[查看原生交互演示](design/fdSnap/v0.3.7/fdSnap-motion.mp4) · [拖过文字](design/fdSnap/v0.3.7/fdSnap-surfaces.mp4) · [二级菜单慢放](design/fdSnap/v0.3.2/fdSnap-submenu.gif) · [六组二级工具](design/fdSnap/v0.3.7/fdSnap-menus.png)
+[查看原生交互演示](design/fdSnap/v0.3.8/fdSnap-motion.mp4) · [拖过文字](design/fdSnap/v0.3.7/fdSnap-surfaces.mp4) · [二级菜单慢放](design/fdSnap/v0.3.2/fdSnap-submenu.gif) · [六组二级工具](design/fdSnap/v0.3.7/fdSnap-menus.png)
 
-## 本版变化
+## 常用操作与外观
 
 - [托盘菜单](design/fdSnap/v0.3.7/fdSnap-tray-window.jpg)在支持的系统上使用实时背景柔化。[局部反射](design/fdSnap/v0.3.7/fdSnap-local-color.png)限制高饱和背景的颜色扩散。菜单、调色盘、提示与设置采用中性底色，悬停时细微的亮度变化跟随指针。液态玻璃仍默认关闭。
 - [帧率和清晰度切换](design/fdSnap/v0.3.7/fdSnap-segments.mp4)与快捷键分类支持连续反向点击、拖选和键盘操作。Tab 聚焦后按左右键逐档切换，Home / End 直达两端。
@@ -30,22 +33,22 @@ fdSnap 是一款面向 Windows 10 和 11 的本地截屏与区域录屏工具。
 - 拖动工具栏或展开选项时，[尺寸标签会让开](design/fdSnap/v0.3.7/fdSnap-badge-cross.png)，移开后恢复。没有空间时临时隐藏。
 - 贴图、标注、托盘、录制的右键菜单共用一套排版。默认使用[实色](design/fdSnap/v0.3.7/fdSnap-menu-solid.png)。在「设置 → 通用」开启液态玻璃后，菜单跟随应用配色，深色截图和贴图上的菜单自动适应[深色背景](design/fdSnap/v0.3.7/fdSnap-menu-dark.png)。系统高对比度或读屏模式下优先使用原生菜单。
 
-![同一缩放和颜色风格下的贴图、遮盖、托盘和录制菜单](design/fdSnap/v0.3.7/fdSnap-menu-glass.png)
+![同一缩放和颜色风格下的贴图、遮盖、托盘和录制菜单](design/fdSnap/v0.3.8/fdSnap-menu-glass.png)
 
 ## 试用
 
-单独转发 `fdSnap-0.3.7-standalone-x64.exe` 即可使用截图和贴图。工具图标直接从程序读取。缺少配套文件时，字体、文字识别和录屏模块会在首次使用时写入当前用户本地缓存。公式扩展仍需另配。如果旧版正在托盘运行，先正常退出，避免重复启动时打开旧窗口。
+单独转发 `fdSnap-0.3.8-standalone-x64.exe` 即可使用截图和贴图。工具图标直接从程序读取。缺少配套文件时，字体、文字识别和录屏模块会在首次使用时写入当前用户本地缓存。公式扩展仍需另配。如果旧版正在托盘运行，先正常退出，避免重复启动时打开旧窗口。
 
-已安装 0.2.4、0.3.0、0.3.1、0.3.2、0.3.3、0.3.4、0.3.5 或 0.3.6 时，可在「设置 → 版本与更新」中选择 fdSnap-0.3.7-x64.fdsnap。也可以直接运行 fdSnap-0.3.7-setup-x64.exe。全新安装默认创建桌面快捷方式，登录启动默认关闭。升级会识别原目录和快捷方式。首次从 MSI 迁移时按提示确认，勿手动删除程序文件。请先保存截图、停止录制。设置窗口顶部空白区可拖动，关闭后驻留托盘，彻底退出使用“退出程序”。卸载请使用 Windows 的“已安装的应用”。
+已安装 0.2.4、0.3.0、0.3.1、0.3.2、0.3.3、0.3.4、0.3.5、0.3.6 或 0.3.7 时，可在「设置 → 版本与更新」中选择 fdSnap-0.3.8-x64.fdsnap。也可以直接运行 fdSnap-0.3.8-setup-x64.exe。全新安装默认创建桌面快捷方式，登录启动默认关闭。升级会识别原目录和快捷方式。首次从 MSI 迁移时按提示确认，勿手动删除程序文件。请先保存截图、停止录制。设置窗口顶部空白区可拖动，关闭后驻留托盘，彻底退出使用“退出程序”。卸载请使用 Windows 的“已安装的应用”。
 
 在「设置 → 通用 → 颜色风格」点选或横向拖动色点，松手确认。左侧第一颗恢复石墨色。点「自定…」可修改其余六个色位，支持 HEX 输入和实时预览。选「完成」保存，Esc 放弃修改。界面颜色与标注、遮盖分别保存。
 
 [海蓝与玻璃](design/fdSnap/v0.3.7/fdSnap-theme-blue.png) · [藤紫与实色](design/fdSnap/v0.3.7/fdSnap-theme-violet.png) · [工具栏与菜单](design/fdSnap/v0.3.7/fdSnap-theme-tools.png)
 
-![设置页](design/fdSnap/v0.3.7/fdSnap-settings-0.png)
+![设置页](design/fdSnap/v0.3.8/fdSnap-page-0.png)
 
-- [本次更新与实测](docs/预览版0.3.7.md) · [截图设置](design/fdSnap/v0.3.7/fdSnap-settings-1.png) · [标注](design/fdSnap/v0.3.7/fdSnap-settings-2.png) · [录屏](design/fdSnap/v0.3.7/fdSnap-settings-3.png) · [保存](design/fdSnap/v0.3.7/fdSnap-settings-4.png) · [快捷键](design/fdSnap/v0.3.7/fdSnap-settings-5.png)
-- [版本与更新](design/fdSnap/v0.3.7/fdSnap-settings-6.png) 支持选择发布方签名的 .fdsnap 包，仅接受更高版本。也可直接运行新版 EXE。0.3.7 及更早版本需手动选择更新包。
+- [本次更新与实测](docs/交互试验.md) · [截图设置](design/fdSnap/v0.3.8/fdSnap-page-1.png) · [标注](design/fdSnap/v0.3.8/fdSnap-page-2.png) · [录屏](design/fdSnap/v0.3.8/fdSnap-page-3.png) · [保存](design/fdSnap/v0.3.8/fdSnap-page-4.png) · [快捷键](design/fdSnap/v0.3.8/fdSnap-page-5.png)
+- [版本与更新](design/fdSnap/v0.3.8/fdSnap-page-6.png) 支持选择发布方签名的 .fdsnap 包，仅接受更高版本。也可直接运行新版 EXE。0.3.7 及更早版本需手动选择更新包。
 - 按住开关横向拖动，松手确认。左右拖动调整录屏帧率和清晰度。按住左栏沿分类上下拖动，松手切页。Esc 取消本次拖动。方向键 ↑ ↓ 可直接切页。
 - 设置即时生效。默认关闭玻璃，开启选区外围调暗和直接选字。通用页的液态玻璃开关同步控制设置、截图工具栏、二级菜单、调色盘、长截图控制条、应用右键菜单和[确认窗口](design/fdSnap/v0.3.7/fdSnap-confirm.png)。识别自动选择本机可用引擎，不再需要配置语言代码。
 
