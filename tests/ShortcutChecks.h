@@ -64,7 +64,28 @@ int shortcutChecks(){
     enter();
     if(page!=2||hits[focus].id!=63)return 805;
     if(!search(L"延时截屏")||Find::total<1||Find::ids[0]!=0)return 811;
+    if(!search(L"截图 延时")||Find::total<2)return 812;
+    int matches[Find::capacity],found=Find::total;
+    CopyMemory(matches,Find::ids,found*sizeof(int));
+    if(!search(L"截屏 延时")||Find::total!=found||memcmp(matches,Find::ids,found*sizeof(int)))return 813;
     if(!search(L"快捷键")||Find::total<Keys::Count)return 806;
+    auto wheel=[](HWND to,int delta){SendMessageW(to,WM_MOUSEWHEEL,MAKEWPARAM(0,delta),0);};
+    wheel(prefs,-30);wheel(Find::edit,-30);wheel(prefs,-30);
+    if(Find::cursor)return 814;
+    wheel(Find::edit,-30);if(Find::cursor!=1)return 815;
+    wheel(prefs,-360);if(Find::cursor!=4)return 816;
+    wheel(Find::edit,240);if(Find::cursor!=2)return 817;
+    wheel(Find::edit,-90);
+    if(!search(L"截图")||!search(L"快捷键"))return 818;
+    wheel(prefs,-30);if(Find::cursor)return 819;
+    auto tracked=[](int action,int control){
+        Find::used=0;Find::visited(action);
+        return Find::used==1&&Find::history[0]<Find::base&&Find::settings[Find::history[0]].control==control;
+    };
+    for(int i=30;i<40;i++)if(!tracked(i,60+(i-30)/2))return 820;
+    for(int i=40;i<=46;i++)if(!tracked(i,i<44?40:44))return 821;
+    if(!tracked(swatchLast,54)||!tracked(109,103)||!tracked(205,200))return 822;
+    Find::used=0;
     Find::move(Find::total);paint();
     if(Find::first!=Find::total-Find::visible)return 807;
     Find::close();endMotion();keyboard=false;Keys::tab=Keys::offset=0;
@@ -90,6 +111,12 @@ int shortcutChecks(){
         if(!Keys::valid(i,item.value)||Keys::duplicate(i,item.value)!=Keys::None)return 303;
         if(i>Keys::Pause&&!Keys::gesture(i)&&Keys::match(item.context,item.value)!=i)return 304;
     }
+    click(358,93);
+    wheel(prefs,-90);if(Keys::offset)return 823;
+    wheel(prefs,-30);if(Keys::offset!=1)return 824;
+    wheel(prefs,-60);wheel(prefs,120);if(Keys::offset)return 825;
+    wheel(prefs,-90);click(448,93);wheel(prefs,-30);
+    if(Keys::offset)return 826;
     for(int group=0;group<6;group++){
         click(268+90*group,93);
         if(Keys::tab!=group||Keys::offset)return 305;

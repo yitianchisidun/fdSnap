@@ -36,6 +36,7 @@ HWND edit=nullptr;
 WNDPROC nativeEdit=nullptr;
 HFONT face=nullptr;
 bool active=false,composing=false;
+Keys::WheelSteps scroll;
 WCHAR query[81]{};
 int ids[capacity]{},total=0,first=0,cursor=0,history[3]{},used=0,destination=-1;
 Liquid::SegmentTravel shell,selector;
@@ -64,6 +65,13 @@ void recent(int id){
     history[0]=id;
 }
 void visited(int action){
+    // Each search destination represents the entire setting, including
+    // its stepper, individual segments and any preset swatches.
+    if(action>=30&&action<=39)action=60+(action-30)/2;
+    else if(segStart(action)>=0)action=segStart(action);
+    else if(swatch(action))action=54;
+    else if(action>=107&&action<=109)action=103;
+    else if(action>=400&&action<400+Keys::Count)action-=100;
     if(action>=300&&action<300+Keys::Count){recent(base+action-300);return;}
     for(int i=0;i<base;i++)if(settings[i].control==action){recent(i);return;}
 }
@@ -78,10 +86,13 @@ void fold(WCHAR* s){
     }
     *out=0;
 }
+void normalize(WCHAR* text){
+    fold(text);
+    for(auto p=text;*p;p++)if(*p==L'截'&&p[1]==L'屏')p[1]=L'图';
+}
 void filter(){
-    total=first=cursor=0;selector={};
-    WCHAR needle[81];StringCchCopyW(needle,81,query);fold(needle);
-    for(auto p=needle;*p;p++)if(*p==L'截'&&p[1]==L'屏')p[1]=L'图';
+    total=first=cursor=0;scroll={};selector={};
+    WCHAR needle[81];StringCchCopyW(needle,81,query);normalize(needle);
     if(!*needle){
         for(int i=0;i<used;i++)ids[total++]=history[i];
         for(int i=0;i<base&&total<visible;i++){
@@ -112,7 +123,7 @@ void filter(){
             for(auto p=query;*p;){
                 while(*p&&(*p<=32||*p==0x3000))p++;
                 auto start=p;while(*p>32&&*p!=0x3000)p++;
-                WCHAR part[81];StringCchCopyNW(part,81,start,p-start);fold(part);
+                WCHAR part[81];StringCchCopyNW(part,81,start,p-start);normalize(part);
                 if(*part&&!wcsstr(line,part)){ok=false;break;}
             }
             if(!ok)continue;
@@ -122,6 +133,7 @@ void filter(){
         score[j]=rank;ids[j]=i;
     }
 }
+bool inRail(int id){return id<0||id==field||id==clear||id>=result;}
 void refresh(){
     partial=false;
     if(prefs){RECT a=box(8,40,180,357);InvalidateRect(prefs,&a,FALSE);}
@@ -133,6 +145,11 @@ void move(int delta){
     first=limit(first,hi(0,cursor-visible+1),cursor);
     if(before!=cursor-first)aim(selector,float(cursor-first),clockMs(),278);
     over=-1;refresh();
+}
+void wheel(int delta){
+    // The edit and its parent receive messages for the same results list.
+    int rows=scroll.consume(delta);
+    if(rows)move(rows);
 }
 void close(bool restore=true){
     if(!active)return;
@@ -171,7 +188,7 @@ LRESULT CALLBACK input(HWND w,UINT m,WPARAM wp,LPARAM lp){
     if(m==WM_GETDLGCODE)return DLGC_WANTALLKEYS|DLGC_WANTCHARS;
     if(m==WM_IME_STARTCOMPOSITION)composing=true;
     if(m==WM_IME_ENDCOMPOSITION)composing=false;
-    if(m==WM_MOUSEWHEEL){move(GET_WHEEL_DELTA_WPARAM(wp)>0?-1:1);return 0;}
+    if(m==WM_MOUSEWHEEL){wheel(GET_WHEEL_DELTA_WPARAM(wp));return 0;}
     if(!composing&&(m==WM_KEYDOWN||m==WM_SYSKEYDOWN)){
         if(wp==VK_ESCAPE){if(*query)reset();else close();return 0;}
         if(wp==VK_RETURN){if(total)choose(ids[cursor]);return 0;}
@@ -198,7 +215,7 @@ void position(){
 }
 void open(){
     if(!prefs)return;
-    endMotion();stopListening();keyboard=false;destination=-1;
+    endMotion();stopListening();keyWheel={};keyboard=false;destination=-1;
     if(!edit){
         edit=CreateWindowExW(0,L"EDIT",nullptr,WS_CHILD|ES_AUTOHSCROLL,0,0,0,0,prefs,(HMENU)902,instance,nullptr);
         if(!edit)return;

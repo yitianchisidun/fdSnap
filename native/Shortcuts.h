@@ -2,6 +2,18 @@
 bool remember();
 bool listening=false;
 namespace Keys {
+// Discrete UI navigation. Share fractions only within one list, and
+// discard the previous direction's fraction as soon as travel reverses.
+struct WheelSteps {
+    int remainder=0;
+    int consume(int delta){
+        if((delta<0&&remainder>0)||(delta>0&&remainder<0))remainder=0;
+        remainder+=delta;
+        int steps=remainder/WHEEL_DELTA;
+        remainder%=WHEEL_DELTA;
+        return -steps;
+    }
+};
 // Contexts are masks. A shared shortcut is legal only if the commands
 // cannot be active at the same time. Stable names are the on-disk keys.
 enum Context {Before=1,Edit=2,Video=4,After=Edit|Video,Capture=Before|After,

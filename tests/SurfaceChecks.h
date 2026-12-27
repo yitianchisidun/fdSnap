@@ -341,6 +341,11 @@ int surfaceChecks(bool movie){
             s.key(VK_DOWN);if(s.hot!=i)return fail(535);
         }
         s.key(VK_DOWN);if(s.hot!=0)return fail(536);
+        s.wheel(-30);s.wheel(-60);if(s.hot!=0)return fail(827);
+        s.wheel(120);if(s.hot!=s.count-1)return fail(828);
+        s.wheel(-360);int multi=s.hot;
+        s.hot=s.count-1;for(int j=0;j<3;j++)s.key(VK_DOWN);
+        if(s.hot!=multi)return fail(829);
         s.key(VK_END);if(s.hot!=s.count-1)return fail(537);
         s.key(VK_HOME);s.key(VK_RETURN);if(!s.done||s.result!=s.rows[0].id)return fail(538);
         s.done=false;s.result=0;s.key(VK_ESCAPE);if(!s.done||s.result)return fail(539);

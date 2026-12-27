@@ -138,6 +138,7 @@ struct Sheet {
     Row rows[32]{};
     int count=0,dpi=96,width=0,height=0,pad=0,inset=0;
     int hot=-1,pressed=-1,result=0;
+    Keys::WheelSteps scroll;
     bool glassy=false,night=false,done=false,standalone=false,diffused=false;
     int contact=-1;
     ULONGLONG began=0;
@@ -216,6 +217,10 @@ struct Sheet {
         if(p.x<pad||p.x>=width-pad)return -1;
         for(int i=0;i<count;i++)if(rows[i].id&&p.y>=rows[i].top&&p.y<rows[i].bottom)return i;
         return -1;
+    }
+    void wheel(int delta){
+        int steps=scroll.consume(delta);
+        for(int n=abs(steps);n>0;n--)step(steps<0?-1:1);
     }
     void step(int direction,bool jump=false){
         int i=hot;
@@ -380,7 +385,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM wp,LPARAM lp){
             s->pressed=-1;
         }
     }else if(m==WM_KEYDOWN||m==WM_SYSKEYDOWN){s->contact=-1;s->key(UINT(wp));}
-    else if(m==WM_MOUSEWHEEL)s->step(GET_WHEEL_DELTA_WPARAM(wp)>0?-1:1);
+    else if(m==WM_MOUSEWHEEL)s->wheel(GET_WHEEL_DELTA_WPARAM(wp));
     else return DefWindowProcW(w,m,wp,lp);
     if(!s->done&&s->hot!=before)s->retarget(w,before);
     if(!s->done&&(s->hot!=before||held!=s->pressed||(prior!=s->contact&&s->hot>=0))&&!s->present(w))s->done=true;

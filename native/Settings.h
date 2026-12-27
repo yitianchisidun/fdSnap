@@ -183,6 +183,7 @@ void acceptKey(UINT vk,UINT mods){
     }
     partial=false;InvalidateRect(prefs,nullptr,FALSE);
 }
+Keys::WheelSteps keyWheel;
 void scrollKeys(int step){
     int last=(keyCount()-1)/keyRows;
     Keys::offset=limit(Keys::offset+step,0,last);
@@ -582,9 +583,11 @@ void drawPrefs(HDC dc){
     }
     bool movingSelection=segStart(gesture.id)>=0;
     if(!movingSelection)refraction.apply(dc);
+    // Bend the moving search surface before compositing the small result
+    // labels. Keep glyphs on their native pixel grid on both paint paths.
+    if(Find::active)Find::movingLens.apply(dc);
     textCache.draw(dc,box(0,0,W,H));
     navLens.apply(dc,true);
-    if(Find::active)Find::movingLens.apply(dc,true);
     if(movingSelection)refraction.apply(dc,true);
     if(slide.active&&dc==canvas.dc&&page!=slide.previous){
         RECT body=pageBody();
@@ -627,7 +630,7 @@ void useSetting(int action){
     if(action==Find::field){Find::open();return;}
     if(action==Find::clear){Find::reset();return;}
     if(action>=Find::result){Find::choose(action-Find::result);return;}
-    Find::visited(action);
+    keyWheel={};Find::visited(action);
     if(action==51){Keys::tab=Keys::offset=0;action=15;}
     if(action>=200&&action<=205){Keys::tab=action-200;Keys::offset=0;keyboard=false;}
     else if(action==211||action==212){scrollKeys(action==211?-1:1);return;}
@@ -805,7 +808,7 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     }
     if(m==WM_SETFOCUS&&Find::active&&Find::edit){SetFocus(Find::edit);return 0;}
     if(m==WM_DESTROY&&w==prefs)Find::teardown();
-    if(m==WM_SHOWWINDOW&&!wp){Find::teardown();typeLayer.release();resources(false);listening=false;}
+    if(m==WM_SHOWWINDOW&&!wp){keyWheel={};Find::teardown();typeLayer.release();resources(false);listening=false;}
     if(m==WM_DPICHANGED){textCache.clear();lensCache.clear();endMotion();canvas.clear();auto r=(RECT*)lp;resizeSettings(w,HIWORD(wp),r->left,r->top);Find::position();return 0;}
     if(m==WM_TIMER&&wp==motionTimer){
         if(arrival.active){stepArrival(clockMs());return 0;}
@@ -822,8 +825,8 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
             if(searchOnly){
                 if(frosted)BitBlt(canvas.dc,rail.left,rail.top,wid(rail),hgt(rail),backdrop.dc,rail.left,rail.top,SRCCOPY);
                 else fillSolid(canvas.dc,rail,0xf2f2f5);
-                Find::draw(canvas.dc,clockMs());textCache.draw(canvas.dc,rail);
-                Find::movingLens.apply(canvas.dc,true);
+                Find::draw(canvas.dc,clockMs());Find::movingLens.apply(canvas.dc);
+                textCache.draw(canvas.dc,rail);
             }else if(!arrival.active){
                 drawPrefs(canvas.dc);partial=true;
                 if(arrival.pending)beginArrival();
@@ -839,8 +842,12 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         partial=false;InvalidateRect(w,nullptr,FALSE);
     }
     if(m==WM_CLOSE){ShowWindow(w,SW_HIDE);return 0;}
-    if(m==WM_MOUSEWHEEL&&Find::active){Find::move(GET_WHEEL_DELTA_WPARAM(wp)>0?-1:1);return 0;}
-    if(m==WM_MOUSEWHEEL&&page==5&&!listening&&pressed<0){scrollKeys(GET_WHEEL_DELTA_WPARAM(wp)>0?-1:1);return 0;}
+    if(m==WM_MOUSEWHEEL&&Find::active){Find::wheel(GET_WHEEL_DELTA_WPARAM(wp));return 0;}
+    if(m==WM_MOUSEWHEEL&&page==5&&!listening&&pressed<0){
+        int pages=keyWheel.consume(GET_WHEEL_DELTA_WPARAM(wp));
+        if(pages)scrollKeys(pages);
+        return 0;
+    }
     if(m==WM_MOUSEMOVE){
         if(pressed>=0){
             track(pt);
@@ -853,7 +860,13 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
             if(over!=id&&id>=0&&clockMs()-arrival.start>65)interruptArrival();
             else return 0;
         }
-        if(over!=id){over=id;partial=false;InvalidateRect(w,nullptr,FALSE);}return 0;
+        if(over!=id){
+            bool searchOnly=Find::active&&Find::inRail(over)&&Find::inRail(id);
+            over=id;
+            if(searchOnly)Find::refresh();
+            else{partial=false;InvalidateRect(w,nullptr,FALSE);}
+        }
+        return 0;
     }
     if(m==WM_MOUSELEAVE){partial=false;over=-1;InvalidateRect(w,nullptr,FALSE);return 0;}
     if(m==WM_LBUTTONDOWN){
@@ -907,7 +920,7 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         }
         if(Keys::event(Keys::Settings,wp)==Keys::Search){interruptArrival();Find::open();return 0;}
         if(wp==VK_ESCAPE){if(Find::active)Find::close();else ShowWindow(w,SW_HIDE);return 0;}
-        if(page==5&&(wp==VK_PRIOR||wp==VK_NEXT)){scrollKeys(wp==VK_PRIOR?-1:1);return 0;}
+        if(page==5&&(wp==VK_PRIOR||wp==VK_NEXT)){keyWheel={};scrollKeys(wp==VK_PRIOR?-1:1);return 0;}
         if(keyboard&&focus>=0&&focus<count&&segStart(hits[focus].id)>=0&&
            (wp==VK_LEFT||wp==VK_RIGHT||wp==VK_HOME||wp==VK_END)){
             int first=segStart(hits[focus].id),n=first==40?4:first==44?3:6;
