@@ -86,7 +86,9 @@ bool textSurface(Surface& img,LPCWSTR s,int n,int dpi,Words*& known){
         U paper=Theme::tint(0xfafaf9,5);
         for(int i=0;i<img.w*img.h;i++)img.pixels[i]=paper;
         ok=typeLayer.paragraph(img,{pad,pad,pad+width,pad+height},s,size,Theme::ink(0x262931),layout);
-        if(ok&&automaticText)known=mapText(layout,s,n,pad);
+        // This is also the source layout for crisp zoom. Toggling OCR must
+        // never replace an existing note's original characters with guesses.
+        if(ok)known=mapText(layout,s,n,pad);
         if(known){
             known->note=layout;layout->AddRef();known->pad=pad;
             known->paper=paper;known->ink=Theme::ink(0x262931);

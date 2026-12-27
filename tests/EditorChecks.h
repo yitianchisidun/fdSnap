@@ -160,7 +160,17 @@ int editorChecks(bool interactive=false,bool demo=false){
        parsed!=0xaf21e1||Ink::parse(L"12",parsed)||Ink::parse(L"#FFFFFX",parsed))return 381;
     for(U col=0;col<=0xffffff;col+=401){
         Ink::HSV hsv;hsv.set(col);if(hsv.color()!=col)return 382;
+        for(int mode=0;mode<2;mode++){
+            WCHAR formatted[48];Ink::format(col,mode!=0,formatted);
+            if(!Ink::parseClipboard(formatted,ARRAYSIZE(formatted),parsed)||parsed!=col)return 930;
+        }
     }
+    if(!Ink::parseClipboard(L" \t#3aF\r\n",9,parsed)||parsed!=0x33aaff||
+       !Ink::parseClipboard(L"RGB( 1, 2,255 )",16,parsed)||parsed!=0x0102ff)return 931;
+    LPCWSTR badValues[]={L"0x001122",L"rgb(1,2,3,4)",L"rgb(-1,2,3)",L"rgb(1,256,3)",L"rgb(,1,3)",L"rgb(1,2,3)X"};
+    for(auto bad:badValues)
+        if(Ink::parseClipboard(bad,lstrlenW(bad)+1,parsed)||parsed!=0x0102ff)return 932;
+    if(Ink::parseClipboard(L"#ffffff",7,parsed)||Ink::parseClipboard(nullptr,0,parsed))return 933;
     if(Ink::darkText(0x4e387b)||!Ink::darkText(0xfefef0))return 383;
     Ink::show(screen,{550,250});
     if(!Ink::dialog||!Ink::face.dc||Ink::dim)return 384;
@@ -220,8 +230,24 @@ int editorChecks(bool interactive=false,bool demo=false){
     picker(WM_LBUTTONDOWN,178,24);picker(WM_MOUSEMOVE,242,24);picker(WM_LBUTTONUP,242,48);
     if(Ink::index!=3)return 413;
     Ink::select(0);
+    Ink::tabFocus(false);Ink::keyDown(VK_RIGHT);
+    if(Ink::focusId!=10||Ink::index!=1)return 934;
+    Ink::tabFocus(true);if(Ink::focusId!=8)return 935;
+    Ink::tabFocus(true);Ink::tabFocus(true);if(Ink::focusId!=6)return 936;
+    Ink::tabFocus(true);Ink::tabFocus(true);Ink::tabFocus(true);Ink::tabFocus(true);
+    float hue=Ink::hsv.h;
+    Ink::keyDown(VK_RIGHT);
+    if(Ink::focusId!=2||Ink::hsv.h<=hue||!Ink::render())return 937;
+    Ink::select(0);
     Ink::keyDown('F');Ink::keyDown('3');Ink::dismiss(true);
     if(!Ink::dialog||!Ink::invalid)return 387;
+    if(!Ink::render())return 938;
+    Ink::roundFrame(false);
+    StringCchCopyW(paletteFile.path,kMax,L"fdSnap-color-incomplete.png");
+    if(!writePng(&paletteFile))return 939;
+    Ink::tabFocus(false);
+    if(Ink::focusId!=6)return 940;
+    Ink::tabFocus(true);Ink::keyDown('F');Ink::keyDown('3');
     Ink::keyDown('C');
     if(Ink::invalid||Ink::current()!=0xff33cc)return 388;
     Ink::dismiss(false);
@@ -249,8 +275,35 @@ int editorChecks(bool interactive=false,bool demo=false){
     if(Ink::sampleAt.x!=127||!shot(L"fdSnap-eyedropper.png"))return 391;
     WCHAR pos[48];Ink::coords(pos);if(wcscmp(pos,L"85, 108"))return 392;
     U pixel=frame.pixels[142*w+127]&0xffffff;
+    {
+        bool prior=Ink::optical;
+        POINT sample=Ink::sampleAt;
+        int count=displayCount;
+        Display saved[]={displays[0],displays[1]};
+        displays[0]={{0,0,400,h},96};
+        displays[1]={{400,40,w,h},192};displayCount=2;
+        for(int side=0;side<2;side++){
+            Ink::sampleAt={side?401:399,132};
+            int scale=0;RECT at=Ink::lensRect(&scale),area=displays[side].area;
+            if(scale!=displays[side].dpi||at.left<area.left||at.right>area.right||
+               at.top<area.top||at.bottom>area.bottom||PtInRect(&at,Ink::sampleAt))return 960;
+            for(int glassy=0;glassy<2;glassy++){
+                Ink::optical=glassy!=0;
+                present(out.dc,frame.bounds());GdiFlush();
+                int cell=(wid(at)-2*MulDiv(6,scale,96))/13;
+                int y=at.top+MulDiv(8,scale,96)+6*cell+cell/2;
+                int x=at.left+(wid(at)-13*cell)/2+6*cell+cell/2;
+                U sampleColor=frame.pixels[Ink::sampleAt.y*w+Ink::sampleAt.x];
+                if(((out.pixels[y*w+x]^sampleColor)&0xffffff)||
+                   ((out.pixels[at.top*w+at.left]^frame.pixels[at.top*w+at.left])&0xffffff))return 961;
+            }
+        }
+        if(!shot(L"fdSnap-eyedropper-200.png"))return 962;
+        Ink::sampleAt=sample;Ink::optical=prior;
+        displays[0]=saved[0];displays[1]=saved[1];displayCount=count;
+    }
     SendMessageW(screen,WM_KEYDOWN,VK_RETURN,0);Ink::dismiss(true);
-    if(Ink::dialog||Ink::current()!=pixel||!same())return 393;
+    if(Ink::dialog||Ink::loupe.dc||Ink::current()!=pixel||!same())return 393;
     Ink::wells[0]=Ink::defaults[0];
     click(button(Mask),bar.top+20);
     if(!panel.dc||tool!=Mask)return 399;

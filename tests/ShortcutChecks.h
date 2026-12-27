@@ -67,6 +67,18 @@ int shortcutChecks(){
     if(!lowMemoryVideo||!PreferenceIO::snapshot()||!wcsstr(PreferenceIO::buf,L"lowMemoryVideo=1")||
        !shot(L"fdSnap-compact-on.png"))return 918;
     click(708,289);if(lowMemoryVideo)return 919;
+    // A hidden keyboard focus must not toggle anything on Return or Space.
+    SendMessageW(prefs,WM_KEYDOWN,VK_RETURN,0);
+    if(lowMemoryVideo)return 949;
+    for(int i=0;i<2;i++){
+        click(651,399+68*i);
+        if(page!=5||!keyboard||listening||focus<0||hits[focus].id!=300+(i?Keys::Stop:Keys::Pause))return 950;
+        if(!i&&!shot(L"fdSnap-pause-key.png"))return 951;
+        if(!search(L"低内存"))return 952;
+        enter();
+    }
+    SendMessageW(prefs,WM_KEYDOWN,VK_SPACE,1LL<<30);
+    if(lowMemoryVideo)return 953;
     if(!search(L"马赛克 粒度")||!Find::total)return 804;
     enter();
     if(page!=2||hits[focus].id!=63)return 805;

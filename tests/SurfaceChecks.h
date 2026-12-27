@@ -131,6 +131,12 @@ int surfaceChecks(bool movie){
     RECT releasedBox=sizeBox();
     if(!EqualRect(&stableBox,&releasedBox)||!EqualRect(&stableRegion,&region)||!EqualRect(&stableBar,&bar))return 814;
     if(!equals(first,last,L"其中几个字"))return 187;
+    HMENU selectionActions=textCommands();
+    if(!selectionActions||GetMenuItemCount(selectionActions)!=4)return 947;
+    DestroyMenu(selectionActions);
+    changed=true;
+    if(textCommands())return 948;
+    changed=false;
     present(out.dc,frame.bounds());
     if(!shot(out,L"fdSnap-letters.png"))return 188;
     first=last=-1;
@@ -509,6 +515,25 @@ int surfaceChecks(bool movie){
         atlas.clear();return ok;
     };
     Pins::Pin samplePin{};samplePin.mode=1;samplePin.start=0;
+    {
+        auto text=makeWords();if(!text)return 957;
+        text->count=1;
+        Pins::Pin note{};note.text=text;note.start=note.end=0;
+        HMENU selectedMenu=Pins::contextMenu(&note);
+        Popup::Sheet compact;
+        RECT work{-1200,-350,0,400};
+        bool fits=compact.arrange(selectedMenu,192,{-5,395},work);
+        DestroyMenu(selectedMenu);
+        if(!fits||compact.height>750||compact.pos.y<work.top||compact.pos.x+compact.width>work.right||
+           compact.dpi>=192||compact.dpi<154)return 958;
+        for(int i=0;i<compact.count;i++){
+            auto& row=compact.rows[i];
+            if(row.id&&(row.bottom-row.top<compact.px(22)||
+               compact.hit({compact.width/2,(row.top+row.bottom)/2})!=i))return 959;
+        }
+        if(!menuTest(Pins::contextMenu(&note),L"fdSnap-selection-menu.png",true,2))return menuFailure;
+        discardWords(note.text);
+    }
     Theme::select(0);
     if(!menuTest(Pins::contextMenu(&samplePin),L"fdSnap-popup.png",true,4))return menuFailure;
     // Compare the same menus at the same scale and with the same accent.

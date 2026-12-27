@@ -72,6 +72,12 @@ bool checkVideoPixels(){
 int featureChecks(){
     if(!checkVideoPixels())return 911;
     {
+        WCHAR path[kMax+1];
+        for(auto& c:path)c=L'x';
+        path[kMax]=0;
+        if(fitsSaveFolder(path)||fitsSaveFolder(L"")||!fitsSaveFolder(L"C:\\Images"))return 956;
+    }
+    {
         Words* words=makeWords();
         if(!words||!words->items.reserve(0))return 920;
         words->count=1;
@@ -424,6 +430,7 @@ int featureChecks(){
     constexpr WCHAR noteText[]=L"fdSnap 2026  Windows 11\n\n中英文  https://example.com/?a=1\r\n"
         L"Automatic wrapping must preserve the original text,  multiple spaces and punctuation exactly.\r\n";
     int len=lstrlenW(noteText);
+    automaticText=false;
     if(!Pins::textSurface(note,noteText,len,144,originalText)||!originalText||!originalText->verbatim||
        originalText->count<4||!dump(note,L"fdSnap-note.png"))return 791;
     WCHAR exactText[512]{};int tail=TextRange::tail(*originalText);
@@ -436,6 +443,9 @@ int featureChecks(){
     if(!Pins::create(note,{96,96},0,false,originalText,false))return 794;
     auto notePin=(Pins::Pin*)GetWindowLongPtrW(Pins::windows[0],GWLP_USERDATA);
     if(!notePin||!notePin->text)return 795;
+    if(notePin->readable()||notePin->find({20,20},true)>=0)return 941;
+    automaticText=true;Pins::refreshText();
+    if(!notePin->readable()||notePin->text!=originalText||notePin->readId)return 942;
     RECT beforeDrag{},afterDrag{};
     HWND noteWindow=notePin->window;
     GetWindowRect(noteWindow,&beforeDrag);
@@ -447,12 +457,25 @@ int featureChecks(){
     SendMessageW(noteWindow,WM_LBUTTONUP,0,MAKELPARAM(startBox.left+110,startY));
     GetWindowRect(noteWindow,&afterDrag);
     if(!EqualRect(&beforeDrag,&afterDrag)||notePin->start!=0||notePin->end<=0)return 816;
+    HMENU textActions=Pins::contextMenu(notePin);
+    bool hasActions=GetMenuState(textActions,15,MF_BYCOMMAND)!=UINT(-1)&&
+                    GetMenuState(textActions,16,MF_BYCOMMAND)!=UINT(-1)&&
+                    GetMenuState(textActions,17,MF_BYCOMMAND)!=UINT(-1);
+    DestroyMenu(textActions);
+    if(!hasActions)return 943;
+    automaticText=false;Pins::refreshText();
+    if(notePin->start>=0||notePin->end>=0||notePin->canJoin()||notePin->readable())return 944;
+    automaticText=true;Pins::refreshText();
+    if(notePin->text!=originalText||TextRange::extract(notePin->text,0,tail,exactText)!=len||
+       lstrcmpW(exactText,noteText))return 945;
     Surface enlarged;
     if(!enlarged.create(notePin->image.w*2,notePin->image.h*2)||
        !Pins::renderNote(enlarged.dc,enlarged.bounds(),notePin->text,2)||
        !dump(enlarged,L"fdSnap-note-2x.png"))return 796;
     enlarged.clear();
     if(!notePin->beginLine({20,20})||notePin->text)return 797;
+    Pins::refreshText();
+    if(notePin->text||notePin->readable())return 946;
     DestroyWindow(notePin->window);
     automaticText=priorText;
     Surface sample;

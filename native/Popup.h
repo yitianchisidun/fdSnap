@@ -42,6 +42,7 @@ void background(Surface& s,int top,int height,bool clear){
 void rim(Surface& s,int pad,int dpi,const Surface* source=nullptr,RECT owner={},POINT pos={}){
     float k=dpi/96.f,r=MenuStyle::radius*k;
     bool sample=source&&source->pixels&&wid(owner)>0&&hgt(owner)>0;
+    const bool sameSize=sample&&source->w==wid(owner)&&source->h==hgt(owner);
     int margin=int(r+pad+6*k+1);
     for(int y=pad;y<s.h-pad;y++){
         int ey=lo(y,s.h-1-y)-pad;
@@ -61,6 +62,7 @@ void rim(Surface& s,int pad,int dpi,const Surface* source=nullptr,RECT owner={},
                 if(ax>=0&&ay>=0&&ax<wid(owner)&&ay<hgt(owner)){
                     auto tap=[&](float step){
                         int sx=limit(ax+int(nx*step*k),0,wid(owner)-1),sy=limit(ay+int(ny*step*k),0,hgt(owner)-1);
+                        if(sameSize)return source->pixels[sy*source->w+sx]&0xffffff;
                         return source->pixels[int(int64_t(sy)*source->h/hgt(owner))*source->w+int(int64_t(sx)*source->w/wid(owner))]&0xffffff;
                     };
                     float bend=1.f+7.5f*a*a;
@@ -80,7 +82,7 @@ void rim(Surface& s,int pad,int dpi,const Surface* source=nullptr,RECT owner={},
 }
 // Build a shared backdrop from a coarse grid. Clamp to the nearest app pixel
 // when part of a popover extends past its owner. No desktop reads.
-bool backdrop(Surface& plate,bool glassy,bool& night,const Surface* image,RECT window,POINT pos,int dpi,int pad=0){
+bool backdrop(Surface& plate,bool glassy,bool& night,const Surface* image,RECT window,POINT pos,int dpi,int pad=0,RECT opaque={}){
     int width=plate.w,height=plate.h;
     bool hasImage=glassy&&image&&image->pixels&&wid(window)>0&&hgt(window)>0;
     if(!hasImage)background(plate,0,height,glassy);
@@ -88,6 +90,7 @@ bool backdrop(Surface& plate,bool glassy,bool& night,const Surface* image,RECT w
     if(hasImage){
         GdiFlush();
         const int tile=hi(1,MulDiv(8,dpi,96));
+        const bool sameSize=image->w==wid(window)&&image->h==hgt(window);
         int sum=0;
         for(int j=0;j<5;j++)for(int i=0;i<5;i++){
             int x=limit(pos.x+width*(2*i+1)/10-window.left,0,wid(window)-1);
@@ -103,7 +106,8 @@ bool backdrop(Surface& plate,bool glassy,bool& night,const Surface* image,RECT w
             for(int j=-2;j<=2;j++)for(int i=-2;i<=2;i++){
                 int ax=u+i*tile/2,ay=v+j*tile/2;
                 ax=limit(ax,0,wid(window)-1);ay=limit(ay,0,hgt(window)-1);
-                int sx=int(int64_t(ax)*image->w/wid(window)),sy=int(int64_t(ay)*image->h/hgt(window));
+                int sx=sameSize?ax:int(int64_t(ax)*image->w/wid(window));
+                int sy=sameSize?ay:int(int64_t(ay)*image->h/hgt(window));
                 U c=image->pixels[sy*image->w+sx];
                 red+=(c>>16)&255;green+=(c>>8)&255;blue+=c&255;
             }
@@ -124,6 +128,16 @@ bool backdrop(Surface& plate,bool glassy,bool& night,const Surface* image,RECT w
                 U left=blend(upper[0],lower[0],j*256/tile);
                 for(int i=1;i<cols;i++){
                     U right=blend(upper[i],lower[i],j*256/tile);
+                    // The magnifier overwrites these tiles with source pixels.
+                    // Still advance the interpolation at both ends of the gap.
+                    if(y+j>=opaque.top&&y+j<opaque.bottom&&(i-1)*tile>=opaque.left&&i*tile<=opaque.right){
+                        left=right;continue;
+                    }
+                    if(left==right){
+                        U solid=MenuStyle::frost(left,night);
+                        for(int x=(i-1)*tile;x<lo(width,i*tile);x++)plate.pixels[(y+j)*width+x]=solid;
+                        continue;
+                    }
                     for(int k=0;k<tile;k++){
                         int x=(i-1)*tile+k;if(x>=width)break;
                         U& c=plate.pixels[(y+j)*width+x];
@@ -223,6 +237,19 @@ struct Sheet {
         if(y+height>work.bottom)y=anchor.y+pad-height;
         pos={limit(x,work.left,work.right-width),limit(y,work.top,work.bottom-height)};
         return true;
+    }
+    bool arrange(HMENU menu,int scale,POINT anchor,RECT work){
+        if(!layout(menu,scale))return false;
+        if(place(anchor,work))return true;
+        // A clipped second display may not fit even the compact rows.
+        // Re-measure glyphs at the actual output size, never stretch a DIB.
+        // Retain native menu scrolling for very small work areas.
+        int minHeight=2*(9+MenuStyle::padding);
+        for(int i=0;i<count;i++)minHeight+=rows[i].id?22:MenuStyle::gap;
+        int fit=lo((hgt(work)-count/2-3)*96/minHeight,(wid(work)-4)*scale/width);
+        int minimum=hi(96,scale*4/5);
+        if(fit<minimum)fit=minimum;
+        return fit<scale&&layout(menu,fit)&&place(anchor,work);
     }
     int hit(POINT p)const{
         if(p.x<pad||p.x>=width-pad)return -1;
@@ -467,7 +494,7 @@ int show(HMENU menu,UINT flags,int x,int y,HWND owner,const Surface* pin){
     MONITORINFO mi{sizeof mi};RECT area{};
     s.glassy=glass&&allowed();
     if(!GetMonitorInfoW(MonitorFromPoint(anchor,MONITOR_DEFAULTTONEAREST),&mi)||
-       !s.layout(menu,dpiAt(anchor,owner))||!s.place(anchor,mi.rcWork))return fallback();
+       !s.arrange(menu,dpiAt(anchor,owner),anchor,mi.rcWork))return fallback();
     GetWindowRect(owner,&area);
     if(!s.prepare(pin,area))return fallback();
     WNDCLASSW cls{};cls.lpfnWndProc=proc;cls.hInstance=instance;

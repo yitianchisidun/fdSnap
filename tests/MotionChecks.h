@@ -102,6 +102,8 @@ int motionChecks(bool movie,bool sliders=false,bool launchDemo=false){
         for(int i=0;i<2;i++){
             useSetting(52+i);
             if(!Ink::dialog||Ink::covering!=bool(i)||Ink::dim)return 415;
+            if(Ink::at({Ink::px(68),Ink::px(370)})>=0)return 954;
+            Ink::focusId=5;Ink::tabFocus(false);if(Ink::focusId!=7)return 955;
             Ink::keyDown('3');Ink::keyDown('B');Ink::keyDown('7');
             if(!matches(i?584:403,0x33bb77))return 416;
             Ink::dismiss(false);

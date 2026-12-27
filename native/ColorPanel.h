@@ -3,11 +3,11 @@ namespace Pref {extern Surface canvas;extern bool partial;}
 namespace Ink {
 constexpr int W=324,H=400;
 constexpr int padTop=50,padBottom=240,hueY=281;
-int dpi=96,held=-1,over=-1;
+int dpi=96,held=-1,over=-1,focusId=-1;
 bool optical=false,dim=false,typing=false,replace=true,invalid=false,shown=false;
 WCHAR hex[7]{},status[48]{};
 HSV hsv;
-Surface face,plate,field;
+Surface face,plate,field,loupe;
 float fieldHue=-1;
 // Only the contact and its neighbourhood spring back. The sampled HSV is never interpolated.
 struct Contact {
@@ -95,8 +95,7 @@ bool pasteColor(){
         size_t size=GlobalSize(data)/sizeof(WCHAR);
         const auto src=(const WCHAR*)GlobalLock(data);
         if(src){
-            size_t n=0;while(n<8&&n<size&&src[n])n++;
-            if(n<8&&n<size)success=parse(src,color);
+            success=parseClipboard(src,size,color);
             GlobalUnlock(data);
         }
     }
@@ -121,9 +120,9 @@ void sync(bool resetField=true){
 }
 void select(int i){index=i;hsv.set(draft[i]);sync();typing=false;}
 void release(){
-    face.clear();plate.clear();field.clear();fieldHue=-1;contact={};
+    face.clear();plate.clear();field.clear();loupe.clear();fieldHue=-1;contact={};
     if(appearance)Pref::partial=false;
-    dialog=nullptr;owner=nullptr;appearance=covering=false;held=over=-1;picking=typing=shown=false;
+    dialog=nullptr;owner=nullptr;appearance=covering=false;held=over=focusId=-1;picking=typing=shown=false;
 }
 void dismiss(bool apply){
     HWND w=dialog,parent=owner;
@@ -153,6 +152,7 @@ void dismiss(bool apply){
         if(restore)SetFocus(parent==screen&&editor?editor:parent);
     }
 }
+bool inactive(int id){return invalid&&(id==4||id==5||id==8);}
 int at(POINT p){
     auto inside=[&](RECT a){return PtInRect(&a,p)!=0;};
     if(inside(rect(12,44,300,200)))return 1;
@@ -160,11 +160,11 @@ int at(POINT p){
     if(inside(rect(16,302,107,34)))return 3;
     if(inside(rect(127,302,86,34)))return 4;
     if(inside(rect(216,302,92,34)))return 5;
-    if(inside(rect(11,353,107,38)))return 6;
+    if(owner==screen&&inside(rect(11,353,109,38)))return 6;
     if(inside(rect(136,353,80,38)))return 7;
     if(inside(rect(222,353,88,38)))return 8;
     for(int i=0;i<6;i++)if(inside(rect(66+32*i,6,32,37)))return 10+i;
-    if(inside(rect(263,6,51,37)))return 9;
+    if(inside(rect(259,6,55,37)))return 9;
     return -1;
 }
 void drag(POINT p){
@@ -248,7 +248,7 @@ bool render(){
         Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
         Theme::check(g,draft[slot],(82+32*slot)*k,24*k,k);
     }
-    if(over==9||held==9)
+    if(over==9||held==9||focusId==9)
         MenuStyle::highlight(dc,287*k,24*k,54*k,28*k,12*k,k,optical,dim,held==9?.9f:0);
     label(rect(258,6,58,36),L"还原",13,over==9?Theme::ink(ink,dim):secondary);
     RECT area=rect(16,padTop,292,padBottom-padTop);
@@ -343,9 +343,14 @@ bool render(){
         label(rect(x+44,242,45,28),reading,13,ink,true);
     }
     auto button=[&](int id,RECT a,LPCWSTR name){
-        bool active=held==id,primary=id==8;
+        bool disabled=inactive(id);
+        bool active=held==id&&over==id&&!disabled,primary=id==8;
         if(active)InflateRect(&a,-px(1),-px(1));
-        bool hot=active||over==id;
+        bool hot=!disabled&&(active||over==id||focusId==id);
+        if(disabled){
+            capsule(a,dim?0xffffff:0x404655,16,dim?20:12);
+            label(a,name,MenuStyle::font,secondary);return;
+        }
         if(!primary&&hot){
             MenuStyle::highlight(dc,(a.left+a.right)*.5f,(a.top+a.bottom)*.5f,float(wid(a)),float(hgt(a)),
                                  16*k,k,optical,dim,active?.85f:0.f);
@@ -359,16 +364,29 @@ bool render(){
         label(a,name,MenuStyle::font,primary?(dim?0x16191d:0xfcfcff):hot?Theme::ink(ink,dim):ink,primary||hot);
     };
     WCHAR line[64];StringCchPrintfW(line,64,L"#%s%s",hex,typing&&!replace?L"│":L"");
-    U preview=invalid?0x682929:draft[index];
+    U preview=draft[index];
     capsule(rect(16,302,107,34),ink,11,typing?236:90);
     capsule(rect(17,303,105,32),preview,10);
     label(rect(16,302,107,34),line,14,darkText(preview)?0x090a0b:0xffffff,true);
     button(4,rect(128,302,85,34),L"复制 HEX");
     button(5,rect(218,302,90,34),L"复制 RGB");
-    if(*status||invalid)label(rect(12,338,300,16),invalid?L"请填写 3 或 6 位十六进制色值":status,11,invalid?(dim?0xffb3a9:0x942819):secondary);
+    if(*status||invalid)label(rect(12,340,300,16),invalid?L"请填写 3 或 6 位十六进制色值":status,11,secondary);
     if(owner==screen)button(6,rect(16,356,103,32),L"从截图取色");
     else label(rect(10,356,122,32),appearance?L"仅改变界面颜色":L"点色位可编辑",12,secondary);
     button(7,rect(138,356,78,32),L"取消");button(8,rect(222,356,86,32),L"完成");
+    // Use the same short keyboard marker as the confirmation dialogs.
+    if(focusId>0){
+        int x=0,y=0;
+        switch(focusId){
+        case 10:x=82+32*index;y=40;break;
+        case 9:x=287;y=41;break;
+        case 1:x=162;y=45;break;
+        case 2:x=162;y=294;break;
+        case 3:case 4:case 5:x=focusId==3?69:focusId==4?170:263;y=338;break;
+        case 6:case 7:case 8:x=focusId==6?67:focusId==7?177:265;y=391;break;
+        }
+        capsule(rect(x-8,y,16,3),Theme::ink(ink,dim),1);
+    }
     typeLayer.flush(dc,face.bounds());GdiFlush();
     return true;
 }
@@ -404,6 +422,7 @@ void beginSample(){
     InvalidateRect(screen,nullptr,FALSE);
 }
 void activate(int id){
+    if(inactive(id))return;
     if(id!=3)typing=false;
     if(id==3){typing=replace=true;return;}
     if(id==7){dismiss(false);return;}
@@ -417,20 +436,39 @@ void activate(int id){
         StringCchCopyW(status,48,ok?L"已复制色值":L"无法写入剪贴板，请重试");
     }
 }
+void tabFocus(bool backwards){
+    constexpr int order[]={10,9,1,2,3,4,5,6,7,8};
+    constexpr int count=ARRAYSIZE(order);
+    int i=0;
+    while(i<count&&order[i]!=focusId)++i;
+    if(i==count)i=backwards?0:count-1;
+    do{
+        i=(i+(backwards?-1:1)+count)%count;
+        focusId=order[i];
+    }while((focusId==6&&owner!=screen)||inactive(focusId));
+    typing=focusId==3;replace=true;over=-1;
+}
 void keyDown(UINT key){
     bool ctrl=GetKeyState(VK_CONTROL)<0;
     if(key==VK_ESCAPE){dismiss(false);return;}
     if(held>0)return;
-    if(key==VK_RETURN){activate(8);return;}
-    if(ctrl&&key=='C'){activate(4);return;}
-    if(ctrl&&key=='V'){
-        if(pasteColor())sync();else {invalid=true;typing=replace=true;}
+    if(key==VK_TAB){tabFocus(GetKeyState(VK_SHIFT)<0);return;}
+    if(key==VK_RETURN||key==VK_SPACE){
+        if(focusId>=4&&focusId<=9)activate(focusId);
+        else if(key==VK_RETURN)activate(8);
         return;
     }
-    if(ctrl&&key=='A'){typing=replace=true;return;}
-    if(key==VK_TAB){typing=replace=true;return;}
+    if(ctrl&&key=='C'){activate(4);return;}
+    if(ctrl&&key=='V'){
+        if(pasteColor()){focusId=3;typing=true;sync();}
+        else StringCchCopyW(status,48,L"请粘贴 HEX 或 RGB 色值");
+        return;
+    }
+    if(ctrl&&key=='A'){focusId=3;typing=replace=true;return;}
+    if(ctrl)return;
     if(key>=VK_NUMPAD0&&key<=VK_NUMPAD9)key=key-VK_NUMPAD0+'0';
     if(key==VK_BACK||key==VK_DELETE||(key>='0'&&key<='9')||(key>='A'&&key<='F')){
+        focusId=3;status[0]=0;
         if(!typing||replace)hex[0]=0;
         int n=lstrlenW(hex);typing=true;replace=false;
         if(key==VK_BACK||key==VK_DELETE){if(n)hex[n-1]=0;}
@@ -441,8 +479,14 @@ void keyDown(UINT key){
         return;
     }
     if(key>=VK_LEFT&&key<=VK_DOWN){
-        if(key==VK_LEFT||key==VK_RIGHT)hsv.s=Liquid::unit(hsv.s+(key==VK_LEFT?-.01f:.01f));
-        else hsv.v=Liquid::unit(hsv.v+(key==VK_DOWN?-.01f:.01f));
+        int step=key==VK_LEFT||key==VK_DOWN?-1:1;
+        if(focusId==10){select(limit(index+step,0,5));return;}
+        if(focusId==2)hsv.h=Liquid::unit(hsv.h+step/360.f);
+        else{
+            focusId=1;typing=false;
+            if(key==VK_LEFT||key==VK_RIGHT)hsv.s=Liquid::unit(hsv.s+step*.01f);
+            else hsv.v=Liquid::unit(hsv.v+step*.01f);
+        }
         sync();
     }
 }
@@ -465,14 +509,19 @@ LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM key,LPARAM lp){
     }
     if(msg==WM_SETCURSOR)return TRUE;
     if(msg==WM_MOUSELEAVE){over=-1;InvalidateRect(w,nullptr,FALSE);return 0;}
-    if(msg==WM_KEYDOWN){keyDown(UINT(key));if(dialog)InvalidateRect(w,nullptr,FALSE);return 0;}
+    if(msg==WM_KEYDOWN){
+        if((lp&(1LL<<30))&&(key==VK_RETURN||key==VK_SPACE))return 0;
+        keyDown(UINT(key));if(dialog)InvalidateRect(w,nullptr,FALSE);return 0;
+    }
     if(msg==WM_LBUTTONDOWN){
-        held=at(p);if(held<0)return 0;
+        int id=at(p);if(id<0||inactive(id))return 0;
+        held=id;
+        focusId=-1;over=held;
         SetCapture(w);contact.begin(held,p);typing=held==3;drag(p);InvalidateRect(w,nullptr,FALSE);return 0;
     }
     if(msg==WM_MOUSEMOVE){
         int id=at(p);if(over<0){TRACKMOUSEEVENT tr{sizeof tr,TME_LEAVE,w,0};TrackMouseEvent(&tr);}
-        SetCursor(LoadCursorW(nullptr,id==1?IDC_CROSS:id==3?IDC_IBEAM:id<0?IDC_ARROW:IDC_HAND));
+        SetCursor(LoadCursorW(nullptr,id==1?IDC_CROSS:id==3?IDC_IBEAM:id<0||inactive(id)?IDC_ARROW:IDC_HAND));
         if(held==1||held==2||(held>=10&&held<=15))drag(p);else if(id==over)return 0;
         over=id;InvalidateRect(w,nullptr,FALSE);return 0;
     }
@@ -521,7 +570,7 @@ void show(HWND parent,POINT anchor,bool sample,bool mask,bool theme){
 }
 void takeSample(bool use){
     if(!picking)return;
-    picking=false;
+    picking=false;loupe.clear();
     if(use){
         GdiFlush();
         hsv.set(frame.pixels[sampleAt.y*frame.w+sampleAt.x]&0xffffff);sync();
@@ -531,37 +580,82 @@ void takeSample(bool use){
     if(testing)return;
     ShowWindow(dialog,SW_SHOWNORMAL);SetForegroundWindow(dialog);SetFocus(dialog);shown=true;
 }
-RECT lensRect(){
-    POINT p=sampleAt;
-    int n=px(148),h=px(196),gap=px(22);
-    int x=p.x+n+gap<frame.w?p.x+gap:p.x-n-gap;
-    int y=p.y+h+gap<frame.h?p.y+gap:p.y-h-gap;
-    x=limit(x,0,hi(0,frame.w-n));y=limit(y,0,hi(0,frame.h-h));
-    return {x,y,x+n,y+h};
+RECT lensRect(int* scale=nullptr){
+    auto monitor=displayFor(sampleAt);
+    RECT a{},bounds=frame.bounds();
+    if(!IntersectRect(&a,&monitor.area,&bounds))a=bounds;
+    int d=limit(lo(monitor.dpi,lo(wid(a)*96/148,hgt(a)*96/196)),72,192);
+    if(scale)*scale=d;
+    int width=MulDiv(148,d,96),height=MulDiv(196,d,96),gap=MulDiv(22,d,96);
+    if(width>wid(a)||height>hgt(a))return {};
+    auto place=[&](int point,int start,int end,int size){
+        int next=point+gap+size<=end?point+gap:point-gap-size;
+        return limit(next,start,end-size);
+    };
+    int x=place(sampleAt.x,a.left,a.right,width),y=place(sampleAt.y,a.top,a.bottom,height);
+    return {x,y,x+width,y+height};
 }
 void magnify(HDC dc){
-    RECT r=lensRect();
-    int m=px(6),cell=hi(2,(wid(r)-m*2)/13),span=cell*13;
-    int x=r.left+(wid(r)-span)/2,y=r.top+m;
-    SetDCBrushColor(dc,RGB(31,33,38));FillRect(dc,&r,(HBRUSH)GetStockObject(DC_BRUSH));
+    int scale=96;RECT r=lensRect(&scale);
+    if(IsRectEmpty(&r)||!RectVisible(dc,&r))return;
+    auto dip=[&](int v){return MulDiv(v,scale,96);};
+    if((!loupe.dc||loupe.w!=wid(r)||loupe.h!=hgt(r))&&!loupe.create(wid(r),hgt(r)))return;
+    // Only diffuse the shell. The sample and every enlarged pixel come
+    // from the frozen source, independent of theme and overlay contents.
+    int cell=(loupe.w-2*dip(6))/13,span=cell*13;
+    int left=(loupe.w-span)/2,top=dip(8);
+    int inner=dip(9);
+    RECT opaque{left+inner,top,left+span-inner,top+span};
+    bool dark=false;
     GdiFlush();
+    if(!Popup::backdrop(loupe,optical,dark,&frame,frame.bounds(),{r.left,r.top},scale,0,opaque))return;
+    auto coverage=[](int x,int y,int w,int h,int radius){
+        float u=Liquid::positive(radius-lo(x,w-1-x)-.5f);
+        float v=Liquid::positive(radius-lo(y,h-1-y)-.5f);
+        return radius+.5f-sqrtf(u*u+v*v);
+    };
     for(int j=0;j<13;j++)for(int i=0;i<13;i++){
         int sx=limit(sampleAt.x+i-6,0,frame.w-1),sy=limit(sampleAt.y+j-6,0,frame.h-1);
-        U c=frame.pixels[sy*frame.w+sx];
-        RECT a{x+i*cell,y+j*cell,x+(i+1)*cell,y+(j+1)*cell};
-        SetDCBrushColor(dc,RGB((c>>16)&255,(c>>8)&255,c&255));FillRect(dc,&a,(HBRUSH)GetStockObject(DC_BRUSH));
-        if(i==6&&j==6){
-            FrameRect(dc,&a,(HBRUSH)GetStockObject(BLACK_BRUSH));InflateRect(&a,-1,-1);
-            FrameRect(dc,&a,(HBRUSH)GetStockObject(WHITE_BRUSH));
+        U c=frame.pixels[sy*frame.w+sx]&0xffffff;
+        for(int y=j*cell;y<(j+1)*cell;y++){
+            U* row=loupe.pixels+(top+y)*loupe.w+left;
+            for(int x=i*cell;x<(i+1)*cell;x++){
+                if((x<inner||x>=span-inner)&&(y<inner||y>=span-inner))
+                    row[x]=Liquid::mix(row[x],c,coverage(x,y,span,span,inner));
+                else row[x]=c;
+            }
         }
     }
-    WCHAR hexValue[48];format(frame.pixels[sampleAt.y*frame.w+sampleAt.x],false,hexValue);
-    RECT caption{r.left,y+span,r.right,r.bottom-px(22)};
-    typeLayer.add(caption,hexValue,px(14),0xffffff,true,DT_CENTER);
+    RECT center{left+6*cell,top+6*cell,left+7*cell,top+7*cell};
+    FrameRect(loupe.dc,&center,(HBRUSH)GetStockObject(BLACK_BRUSH));InflateRect(&center,-1,-1);
+    FrameRect(loupe.dc,&center,(HBRUSH)GetStockObject(WHITE_BRUSH));
+    U color=frame.pixels[sampleAt.y*frame.w+sampleAt.x]&0xffffff;
+    int baseline=loupe.h-dip(36);
+    {
+        Graphics g(loupe.dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
+        SolidBrush fill(Theme::paint(color));Pen line(Theme::paint(MenuStyle::text(dark),55),1.f);
+        int x=dip(30),y=baseline-dip(6),d=dip(12);
+        g.FillEllipse(&fill,x,y,d,d);g.DrawEllipse(&line,x,y,d,d);
+    }
+    WCHAR hexValue[48];format(color,false,hexValue);
+    typeLayer.add({dip(49),baseline-dip(12),loupe.w,baseline+dip(12)},hexValue,dip(14),MenuStyle::text(dark),true);
     WCHAR pos[48],info[64];coords(pos);
     StringCchPrintfW(info,64,L"%s  %s",selected?L"选区":L"屏幕",pos);
-    typeLayer.add({r.left,caption.bottom-px(3),r.right,r.bottom-px(4)},info,px(12),0xced2de,false,DT_CENTER);
-    typeLayer.flush(dc,r);
+    typeLayer.add({dip(4),loupe.h-dip(26),loupe.w-dip(4),loupe.h-dip(5)},info,dip(12),MenuStyle::muted(dark),false,DT_CENTER);
+    typeLayer.flush(loupe.dc,{0,top+span,loupe.w,loupe.h});
+    GdiFlush();
+    int radius=dip(MenuStyle::radius);
+    for(int y=0;y<loupe.h;y++){
+        for(int x=0;x<loupe.w;x++){
+            if(y>radius&&y<loupe.h-radius-1&&x==radius+1)x=loupe.w-radius-1;
+            float a=coverage(x,y,loupe.w,loupe.h,radius);
+            if(a>2)continue;
+            U& pixel=loupe.pixels[y*loupe.w+x];
+            U behind=frame.pixels[(r.top+y)*frame.w+r.left+x];
+            pixel=Liquid::mix(behind,blend(pixel,MenuStyle::text(dark),int(32*Liquid::unit(2-a))),a);
+        }
+    }
+    BitBlt(dc,r.left,r.top,loupe.w,loupe.h,loupe.dc,0,0,SRCCOPY);
 }
 bool handle(UINT msg,WPARAM vk,POINT p){
     if(!dialog||owner!=screen)return false;
@@ -572,6 +666,7 @@ bool handle(UINT msg,WPARAM vk,POINT p){
     }
     if(msg==WM_MOUSEMOVE||msg==WM_LBUTTONDOWN||msg==WM_LBUTTONUP){
         SetCursor(LoadCursorW(nullptr,IDC_CROSS));
+        if(msg==WM_MOUSEMOVE&&sampleAt.x==p.x&&sampleAt.y==p.y)return true;
         RECT old=lensRect();
         sampleAt={limit(p.x,0,frame.w-1),limit(p.y,0,frame.h-1)};
         RECT now=lensRect();

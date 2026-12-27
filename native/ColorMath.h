@@ -58,6 +58,40 @@ bool parse(const WCHAR* text,U& color){
     }
     color=result;return true;
 }
+// The clipboard can hold a non-terminated allocation. Inspect a bounded
+// string only and leave the active swatch intact on any syntax error.
+bool parseClipboard(LPCWSTR src,size_t capacity,U& color){
+    if(!src)return false;
+    size_t n=0;
+    while(n<capacity&&n<64&&src[n])++n;
+    if(n==capacity||n>=64)return false;
+    auto space=[](WCHAR c){return c==' '||c=='\t'||c=='\n'||c=='\r';};
+    while(n&&space(src[n-1]))--n;
+    while(n&&space(*src)){++src;--n;}
+    if(n<=7){
+        WCHAR hexText[8]{};
+        CopyMemory(hexText,src,n*sizeof(WCHAR));
+        return parse(hexText,color);
+    }
+    if(CompareStringOrdinal(src,4,L"rgb(",4,TRUE)!=CSTR_EQUAL)return false;
+    auto p=src+4,end=src+n;
+    auto skip=[&](){while(p<end&&space(*p))++p;};
+    U result=0;
+    for(int i=0;i<3;i++){
+        skip();
+        int value=0,digits=0;
+        while(p<end&&*p>='0'&&*p<='9'){
+            if(++digits>3)return false;
+            value=value*10+(*p++-'0');
+        }
+        if(!digits||value>255)return false;
+        result=(result<<8)|value;
+        skip();
+        if(p==end||*p++!=(i==2?')':','))return false;
+    }
+    if(p!=end)return false;
+    color=result;return true;
+}
 HWND dialog=nullptr,owner=nullptr;
 U draft[6]{};
 int index=0;

@@ -119,7 +119,10 @@ struct Pin {
     bool moving=false,selecting=false;
     Words* text=nullptr;
     int start=-1,end=-1;
+    bool readable()const{return automaticText&&text&&text->count>0;}
+    bool hasSelection()const{return readable()&&start>=0&&end>=0;}
     int find(POINT pt,bool closest){
+        if(!readable())return -1;
         return TextRange::locate(text,{LONG(floor(pt.x/zoom)),LONG(floor(pt.y/zoom))},closest);
     }
     void resetView(POINT anchor){
@@ -218,13 +221,19 @@ struct Pin {
         corners(w,h);
         RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_NOERASE|(IsWindowVisible(window)?RDW_UPDATENOW:0));
     }
-    bool canJoin()const{return text&&!text->formula&&start>=0&&end>=0;}
+    bool canJoin()const{return hasSelection()&&!text->formula;}
     void singleLine(){
         if(canJoin()&&!copyWords(window,text,start,end,true))say(window,L"无法复制所选文字，请重试。");
     }
-    void copy(){
-        bool ok=text&&start>=0&&end>=0?copyWords(window,text,start,end):copySurface(window,image);
+    void copy(bool imageOnly=false){
+        bool ok=hasSelection()&&!imageOnly?copyWords(window,text,start,end):copySurface(window,image);
         if(!ok)say(window,L"剪贴板正忙，请重试。");
+    }
+    void copyAllText(){
+        if(!readable())return;
+        int last=TextRange::tail(*text);
+        if(!copyWords(window,text,0,last)){say(window,L"剪贴板正忙，请重试。");return;}
+        start=0;end=last;InvalidateRect(window,nullptr,FALSE);
     }
     // Reuse a small strip instead of allocating a full destination bitmap
     // at every size. Interpolate the unmodified source, never the last frame.
@@ -353,8 +362,12 @@ void refreshText(){
     for(int i=0;i<count;i++){
         auto p=(Pin*)GetWindowLongPtrW(windows[i],GWLP_USERDATA);
         if(!p)continue;
-        p->forget();
-        if(automaticText&&!testing)SetTimer(windows[i],6,300,nullptr);
+        if(p->text&&p->text->note&&p->text->verbatim){
+            p->start=p->end=-1;p->selecting=false;
+        }else{
+            p->forget();
+            if(automaticText&&!testing)SetTimer(windows[i],6,300,nullptr);
+        }
         InvalidateRect(windows[i],nullptr,FALSE);
     }
 }
@@ -385,8 +398,10 @@ void toggle(){
 }
 HMENU contextMenu(const Pin* pin){
     HMENU menu=CreatePopupMenu();
-    Keys::menu(menu,MF_STRING,1,pin->start>=0?L"复制选中文字":L"复制图片",Keys::PinCopy);
+    Keys::menu(menu,MF_STRING,1,pin->hasSelection()?L"复制选中文字":L"复制图片",Keys::PinCopy);
     if(pin->canJoin())Keys::menu(menu,MF_STRING,15,L"复制为单行",Keys::PinSingle);
+    if(pin->readable())Keys::menu(menu,MF_STRING,16,L"复制全部文字",Keys::PinText);
+    if(pin->hasSelection())AppendMenuW(menu,MF_STRING,17,L"复制图片");
     Keys::menu(menu,MF_STRING,2,L"保存图片",Keys::PinSave);
     AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
     Keys::menu(menu,MF_STRING|(pin->mode==1?MF_CHECKED:0),10,L"画笔",Keys::PinPen);
@@ -499,12 +514,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
         case Keys::PinPalette:{POINT at;GetCursorPos(&at);Ink::show(w,at,false,pin->mode==2);return 0;}
         case Keys::PinUndo:case Keys::PinRedo:pin->undoLine(id==Keys::PinRedo);return 0;
         case Keys::PinSingle:pin->singleLine();return 0;
-        case Keys::PinText:
-            if(pin->text&&pin->text->count){
-                pin->start=0;pin->end=TextRange::tail(*pin->text);
-                pin->copy();InvalidateRect(w,nullptr,FALSE);
-            }
-            return 0;
+        case Keys::PinText:pin->copyAllText();return 0;
         case Keys::PinLeft:case Keys::PinRight:
             if(pin->text&&pin->end>=0){
                 pin->end=TextRange::step(*pin->text,pin->end,id==Keys::PinLeft?-1:1);
@@ -539,6 +549,8 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
         if(!IsWindow(w))return 0;
         if(action==1)pin->copy();
         if(action==15)pin->singleLine();
+        if(action==16)pin->copyAllText();
+        if(action==17)pin->copy(true);
         if(action==2)saveStill(w,pin->image);
         if(action==3)pin->zoomKey(Keys::PinReset);
         if(action==4)DestroyWindow(w);

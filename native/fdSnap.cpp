@@ -207,18 +207,29 @@ bool startup(bool enable){
         SUCCEEDED(f->Save(startLink,TRUE));
     if(f)f->Release();if(link)link->Release();return ok;
 }
-void chooseFolder(){
+bool fitsSaveFolder(LPCWSTR path){
+    // Reserve room for the separator, generated name and sibling temporary file.
+    size_t n=0;
+    return path&&SUCCEEDED(StringCchLengthW(path,kMax-80,&n))&&n>0;
+}
+bool chooseFolder(){
     IFileDialog* d=nullptr;
-    if(FAILED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&d))))return;
-    DWORD opts=0;d->GetOptions(&opts);d->SetOptions(opts|FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM|FOS_DONTADDTORECENT);
-    if(SUCCEEDED(d->Show(prefs))){
-        IShellItem* i=nullptr;PWSTR p=nullptr;
-        if(SUCCEEDED(d->GetResult(&i))){
-            if(SUCCEEDED(i->GetDisplayName(SIGDN_FILESYSPATH,&p))){StringCchCopyW(folder,kMax,p);CoTaskMemFree(p);}
-            i->Release();
-        }
-    }
-    d->Release();
+    IShellItem* item=nullptr;PWSTR path=nullptr;
+    DWORD opts=0;
+    HRESULT hr=CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&d));
+    if(SUCCEEDED(hr))hr=d->GetOptions(&opts);
+    if(SUCCEEDED(hr))hr=d->SetOptions(opts|FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM|FOS_DONTADDTORECENT);
+    if(SUCCEEDED(hr))hr=d->Show(prefs);
+    if(SUCCEEDED(hr))hr=d->GetResult(&item);
+    if(SUCCEEDED(hr))hr=item->GetDisplayName(SIGDN_FILESYSPATH,&path);
+    bool ok=SUCCEEDED(hr)&&fitsSaveFolder(path);
+    if(ok)StringCchCopyW(folder,kMax,path);
+    CoTaskMemFree(path);
+    if(item)item->Release();
+    if(d)d->Release();
+    if(!ok&&hr!=HRESULT_FROM_WIN32(ERROR_CANCELLED))
+        say(prefs,SUCCEEDED(hr)?L"保存路径过长，请选择层级更少的目录。":L"无法选择目录，原保存位置已保留。");
+    return ok;
 }
 enum Tool {Move,ShapeTool,PenTool,Mask,TextTool,Undo,Adjust,LongTool,Record,PinTool,Save,Copy,Cancel,Count};
 int tool=Move,hover=-1;
@@ -442,9 +453,9 @@ bool copySurface(HWND owner,const Surface& s){
     if(!ok)GlobalFree(mem);return ok;
 }
 bool copyingText(){return words&&first>=0&&last>=0&&!changed&&!imageEdit.any();}
-bool copyOut(){
+bool copyOut(bool imageOnly=false){
     if(imageEdit.any())return copyTransformed();
-    if(copyingText())return copyWords(screen,words,first,last);
+    if(!imageOnly&&copyingText())return copyWords(screen,words,first,last);
     HGLOBAL mem=GlobalAlloc(GMEM_MOVEABLE|GMEM_ZEROINIT,40+wid(region)*hgt(region)*4);
     if(!mem)return false;
     BYTE* p=(BYTE*)GlobalLock(mem);
@@ -517,7 +528,9 @@ SaveTask* chooseFile(HWND owner){
     }else{
         // Directory checks can involve a network share. Do this on the encoder thread.
         t->ensureDir=true;
-        if(FAILED(StringCchPrintfW(t->path,kMax,L"%s\\%s",folder,name))){delete t;return nullptr;}
+        if(!fitsSaveFolder(folder)||FAILED(StringCchPrintfW(t->path,kMax,L"%s\\%s",folder,name))){
+            delete t;say(owner,L"保存路径无效或过长，请在设置中更改保存位置。");return nullptr;
+        }
     }
     return t;
 }
@@ -1424,17 +1437,35 @@ void copySingle(){
     if(copyWords(screen,words,first,last,true))closeCapture();
     else say(screen,L"无法复制所选文字，请重试。");
 }
-void selectionMenu(POINT p){
-    if(tool!=Move||!copyingText()){toolMenu(p);return;}
-    HMENU menu=CreatePopupMenu();if(!menu)return;
+void copyAllText(){
+    if(changed||!words||!words->count||imageEdit.any())return;
+    if(copyWords(screen,words,0,TextRange::tail(*words)))closeCapture();
+    else say(screen,L"剪贴板正忙，请重试。");
+}
+HMENU textCommands(){
+    if(!copyingText())return nullptr;
+    HMENU menu=CreatePopupMenu();if(!menu)return nullptr;
     Keys::menu(menu,MF_STRING,1,L"复制选中文字",Keys::Copy);
     if(!words->formula)Keys::menu(menu,MF_STRING,2,L"复制为单行",Keys::Single);
+    if(!words->formula)Keys::menu(menu,MF_STRING,3,L"复制全部文字",Keys::Text);
+    AppendMenuW(menu,MF_STRING,4,L"复制图片");
+    return menu;
+}
+void selectionMenu(POINT p){
+    if(tool!=Move||!copyingText()){toolMenu(p);return;}
+    HMENU menu=textCommands();if(!menu)return;
+    int session=generation;
     POINT at=p;ClientToScreen(screen,&at);
     int action=Popup::show(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,at.x,at.y,screen,&frame);
     DestroyMenu(menu);
-    if(!copyingText())return;
+    if(session!=generation||!copyingText())return;
     if(action==1)command(Copy,p);
     if(action==2)copySingle();
+    if(action==3)copyAllText();
+    if(action==4){
+        if(copyOut(true)){lastArea.record();closeCapture();}
+        else say(screen,L"剪贴板正忙，请重试。");
+    }
 }
 int edgeAt(POINT p){
     if(!selected)return 0;
@@ -1609,11 +1640,7 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
         switch(id){
         case Keys::Menu:case Keys::Apps:hidePanel();selectionMenu({bar.left,bar.bottom});break;
         case Keys::Single:copySingle();break;
-        case Keys::Text:
-            if(!changed&&words&&words->count&&!imageEdit.any()){
-                first=0;last=TextRange::tail(*words);command(Copy,p);
-            }
-            break;
+        case Keys::Text:copyAllText();break;
         case Keys::Left:case Keys::Right:
             if(words&&!words->formula&&first>=0&&last>=0){
                 last=TextRange::step(*words,last,id==Keys::Left?-1:1);InvalidateRect(w,&region,FALSE);
@@ -2164,7 +2191,18 @@ int selfCheck(){
     { Bitmap png(test.path);ok=png.GetWidth()==400&&png.GetHeight()==200; }
     DeleteFileW(test.path);test.pixels.clear();history.clear();edit.clear();strip.clear();frame.clear();return ok?0:11;
 }
-int WINAPI wWinMain(HINSTANCE app,HINSTANCE,LPWSTR args,int){
+int WINAPI wWinMain(HINSTANCE app,HINSTANCE,LPWSTR raw,int){
+    // Shell launchers can quote the switch or append whitespace. Parse
+    // exactly one argument so e.g. "--tray " still launches to the tray.
+    WCHAR args[64]{};
+    if(raw&&*raw){
+        int argc=0;
+        LPWSTR* argv=CommandLineToArgvW(GetCommandLineW(),&argc);
+        if(argv){
+            if(argc==2&&lstrlenW(argv[1])<int(ARRAYSIZE(args)))StringCchCopyW(args,ARRAYSIZE(args),argv[1]);
+            LocalFree(argv);
+        }
+    }
     instance=app;auto dpi=(BOOL(WINAPI*)(HANDLE))GetProcAddress(GetModuleHandleW(L"user32.dll"),"SetProcessDpiAwarenessContext");
     if(!dpi||!dpi((HANDLE)-4)){
         auto lib=LoadLibraryExW(L"shcore.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);

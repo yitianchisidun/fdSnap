@@ -4,7 +4,9 @@ $root=Split-Path -Parent $PSScriptRoot
 $exe=Join-Path $root 'fdSnap.exe'
 function Invoke-SnapCheck([string]$Mode,[string]$Directory){
     $p=Start-Process -FilePath $exe -WorkingDirectory $Directory -ArgumentList $Mode -WindowStyle Hidden -PassThru
+    $null=$p.Handle
     if(!$p.WaitForExit(180000)){$p.Kill();throw "Timeout $Mode"}
+    if($null -eq $p.ExitCode){throw "No exit code from $Mode"}
     if($Mode -like '--bench-*'){
         if($p.ExitCode -lt 10){throw "Benchmark failed $Mode"}
         return $p.ExitCode
@@ -22,6 +24,9 @@ Invoke-SnapCheck '--glass-sample' $out
 Invoke-SnapCheck '--menu-sample' $out
 Invoke-SnapCheck '--video-sample' $out
 Invoke-SnapCheck '--settings-sample' $out
+if(!(Test-Path -LiteralPath "$out\fdSnap-settings-6.png" -PathType Leaf)){
+    throw 'Settings sample did not run. Check command-line argument handling.'
+}
 Invoke-SnapCheck '--border-sample' $out
 Invoke-SnapCheck '--selection-test' $out
 Invoke-SnapCheck '--snap-test' $out
@@ -37,6 +42,7 @@ if($Video){
     $decode=(Get-Command ffmpeg.exe -ErrorAction Stop).Source
     Invoke-SnapCheck '--test-gif' $out
     $gif=Join-Path $out 'synthetic-4.gif'
+    if(!(Test-Path -LiteralPath $gif -PathType Leaf)){throw 'GIF recording did not produce a file.'}
     $meta=(& $probe -v error -count_frames -show_entries stream=width,height,nb_read_frames,duration -of json $gif | ConvertFrom-Json).streams[0]
     if($LASTEXITCODE -or $meta.nb_read_frames -ne 48 -or $meta.width -ne 530 -or $meta.height -ne 314 -or [Math]::Abs([double]$meta.duration-2) -gt .02){throw 'GIF frame count, size or timing'}
     & $decode -v error -xerror -i $gif -f null -

@@ -510,8 +510,10 @@ void drawPrefs(HDC dc){
         title(L"视频",88);group(119,3);segment(40,119,L"帧率 (fps)",4,rates,rate,62);segment(44,187,L"清晰度",3,levels,quality,83);
         row(255,L"优先节省内存",L"视频使用 CPU 编码，文件可能更大。也适用于 GIF");toggle(27,255);
         title(L"录制快捷键",336);group(365,2);
-        row(365,L"暂停或继续",L"录制时可右击托盘图标");label(dc,Keys::Label(Keys::Pause).text,568,365,171,68,14,0x505966,false,DT_RIGHT);
-        row(433,L"停止并保存",L"也可单击托盘图标停止。仅录制画面");label(dc,Keys::Label(Keys::Stop).text,568,433,171,68,14,0x505966,false,DT_RIGHT);
+        row(365,L"暂停或继续",L"录制时可右击托盘图标");
+        button(56,Keys::Label(Keys::Pause).text,563,383,178,32);
+        row(433,L"停止并保存",L"也可单击托盘图标停止。仅录制画面");
+        button(57,Keys::Label(Keys::Stop).text,563,451,178,32);
     }else if(page==4){
         title(L"图片和视频",88);group(119,2);
         row(119,L"每次保存时询问位置",L"关闭后将自动保存到默认位置");toggle(26,119);
@@ -651,7 +653,10 @@ void useSetting(int action){
     if(action==Find::clear){Find::reset();return;}
     if(action>=Find::result){Find::choose(action-Find::result);return;}
     keyWheel={};Find::visited(action);
-    if(action==51){Keys::tab=Keys::offset=0;action=15;}
+    if(action==51||action==56||action==57){
+        Find::choose(Find::base+(action==51?Keys::Start:action==56?Keys::Pause:Keys::Stop));
+        return;
+    }
     if(action>=200&&action<=205){Keys::tab=action-200;Keys::offset=0;keyboard=false;}
     else if(action==211||action==212){scrollKeys(action==211?-1:1);return;}
     else if(action>=300&&action<300+Keys::Count){Keys::target=action-300;listening=true;}
@@ -689,7 +694,7 @@ void useSetting(int action){
             GlassHealth::request(!glass);
             if(glass)GlassHealth::arm();
         }
-        if(action==22)chooseFolder();
+        if(action==22&&!chooseFolder())return;
         if(action==23)Online::toggle();
         if(action==24)softDim=!softDim;
         if(action==25){automaticText=!automaticText;Pins::refreshText();}
@@ -813,7 +818,7 @@ void showSettings(bool launch=false){
         resizeSettings(prefs,dpi,CW_USEDEFAULT,0);
     }
     Pref::Find::close();Pref::endMotion();Pref::resources(true);Pref::autoStart=exists(startLink);
-    Pref::pressed=Pref::over=-1;Pref::stopListening();
+    Pref::pressed=Pref::over=Pref::focus=-1;Pref::keyboard=false;Pref::stopListening();
     Pref::arrival.pending=launch&&firstPresentation&&!IsWindowVisible(prefs)&&motion()&&!MenuStyle::needsSystemUI();
     firstPresentation=false;
     ShowWindow(prefs,SW_RESTORE);SetForegroundWindow(prefs);SetFocus(prefs);
@@ -1066,9 +1071,18 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
             int id=hits[focus].id;
             useSetting(30+(id-60)*2+(wp==VK_RIGHT));return 0;
         }
-        if(wp==VK_TAB&&count){keyboard=true;focus=(focus+(GetKeyState(VK_SHIFT)<0?-1:1)+count)%count;InvalidateRect(w,nullptr,FALSE);return 0;}
+        if(wp==VK_TAB&&count){
+            bool back=GetKeyState(VK_SHIFT)<0;
+            if(focus<0||focus>=count)focus=back?count-1:0;
+            else focus=(focus+(back?-1:1)+count)%count;
+            keyboard=true;InvalidateRect(w,nullptr,FALSE);return 0;
+        }
         if(wp==VK_UP||wp==VK_DOWN){keyboard=true;useSetting(10+(page+(wp==VK_UP?6:1))%7);return 0;}
-        if((wp==VK_SPACE||wp==VK_RETURN)&&focus>=0&&focus<count){if(!brushTrack(hits[focus].id))useSetting(hits[focus].id);return 0;}
+        if(wp==VK_SPACE||wp==VK_RETURN){
+            if(keyboard&&focus>=0&&focus<count&&!(lp&(1LL<<30))&&!brushTrack(hits[focus].id))
+                useSetting(hits[focus].id);
+            return 0;
+        }
     }
     return DefWindowProcW(w,m,wp,lp);
 }
