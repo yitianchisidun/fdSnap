@@ -129,6 +129,27 @@ int pinBatch(int n){
     Pins::clear();
     return Pins::count||Pins::pixels?18:0;
 }
+int zoom(){
+    Surface src,dst;
+    if(!src.create(900,560)||!dst.create(1440,900))return 41;
+    for(int i=0;i<src.w*src.h;i++)src.pixels[i]=U(i*2654435761u);
+    POINT at{240,160};
+    if(!Pins::create(src,at))return 42;
+    auto p=(Pins::Pin*)GetWindowLongPtrW(Pins::windows[0],GWLP_USERDATA);
+    if(!p)return 43;
+    int detail[90],interactive[90];
+    for(int pass=0;pass<2;pass++){
+        for(int i=-3;i<90;i++){
+            p->resize(at,1.05+(i+3)%10*.05,true);
+            p->zooming=pass!=0;
+            auto start=now();p->paint(dst.dc);GdiFlush();
+            if(i>=0)(pass?interactive:detail)[i]=micros(start);
+            p->zooming=false;
+        }
+    }
+    sample("pin-detail",detail,90);sample("pin-moving",interactive,90);
+    Pins::clear();dst.clear();return 0;
+}
 int pins(){
     int result=pinBatch(1);if(result)return result;
     usage("warm");result=pinBatch(32);if(result)return result;
@@ -276,6 +297,7 @@ int main(int argc,char** argv){
     QueryPerformanceFrequency(&Perf::freq);
     int result=0;
     if(!strcmp(argv[1],"masks"))result=Perf::masksGolden();
+    else if(!strcmp(argv[1],"zoom"))result=Perf::zoom();
     else if(!strcmp(argv[1],"pins"))result=Perf::pins();
     else if(!strcmp(argv[1],"solid1")||!strcmp(argv[1],"solid2")||
             !strcmp(argv[1],"glass1")||!strcmp(argv[1],"glass2"))

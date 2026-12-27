@@ -59,11 +59,26 @@ int editorChecks(bool interactive=false,bool demo=false){
         ShowWindow(screen,SW_SHOWNORMAL);SetForegroundWindow(screen);SetFocus(screen);
         MSG msg{};
         while((IsWindowVisible(screen)||IsWindowVisible(prefs)||Pins::count)&&GetMessageW(&msg,nullptr,0,0)>0){
+            // Exercise the real Ctrl+V route without reading or writing the
+            // user's clipboard. Substitute text only after it reaches an EDIT.
+            if(msg.message==WM_CHAR&&msg.wParam==22&&msg.hwnd&&(msg.hwnd==editor||msg.hwnd==Pref::Find::edit)){
+                LPCWSTR sample=msg.hwnd==editor?L"fdSnap 2026  Windows 11":L"快捷键";
+                SendMessageW(msg.hwnd,EM_REPLACESEL,TRUE,(LPARAM)sample);continue;
+            }
             if(msg.hwnd==screen&&msg.message==WM_KEYDOWN&&msg.wParam==VK_F6&&!editor){
                 POINT at{248,124};ClientToScreen(screen,&at);HMENU m=trayMenu();
                 Popup::show(m,TPM_RIGHTBUTTON|TPM_RETURNCMD,at.x,at.y,screen);DestroyMenu(m);continue;
             }
             if(msg.hwnd==screen&&(msg.message==WM_KEYDOWN||msg.message==WM_SYSKEYDOWN)&&msg.wParam==VK_F7&&!editor){preview();continue;}
+            if(msg.hwnd==screen&&msg.message==WM_KEYDOWN&&msg.wParam==VK_F9&&!editor){
+                constexpr WCHAR note[]=L"fdSnap 2026   ·   Windows 11\r\n把这段文字复制到输入框。\r\nSelect a few words, then zoom.";
+                Surface img;Words* source=nullptr;
+                POINT at{248,118};ClientToScreen(screen,&at);
+                automaticText=true;
+                if(!Pins::textSurface(img,note,lstrlenW(note),Popup::dpiAt(at,screen),source)||
+                   !Pins::create(img,at,0,false,source,false)){img.clear();discardWords(source);}
+                automaticText=false;continue;
+            }
             if(msg.message==WM_KEYDOWN&&msg.wParam==VK_F8&&!editor){
                 ShowWindow(screen,SW_HIDE);showSettings(true);ShowWindow(screen,SW_SHOWNOACTIVATE);continue;
             }

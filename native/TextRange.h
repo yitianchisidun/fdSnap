@@ -61,7 +61,7 @@ GlyphMap& layout(Words& text,int id){
     auto& w=text.items[id];
     int widths[256]{};SIZE extent{};
     bool measured=false;
-    if(w.n>1){
+    if(!text.advances&&w.n>1){
         HDC context=CreateCompatibleDC(nullptr);
         if(context){
             HFONT face=CreateFontW(-40,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,0,0,L"Segoe UI");
@@ -81,7 +81,7 @@ GlyphMap& layout(Words& text,int id){
         if(wide(c))advance=40;
         m.starts[m.count]=i;
         m.cuts[m.count++]=total;
-        total+=limit(advance,7,72);i=j;
+        total+=text.advances?hi(1,text.advances[w.source+i]):limit(advance,7,72);i=j;
     }
     m.starts[m.count]=w.n;m.cuts[m.count]=total;
     for(int k=0;k<=m.count;k++)m.cuts[k]=MulDiv(m.cuts[k],wid(w.r),hi(1,total));
@@ -96,7 +96,7 @@ int locate(Words* text,POINT p,bool nearest){
         if(p.y>=a.top&&p.y<a.bottom&&p.x>=a.left&&p.x<a.right){id=i;break;}
         int dx=p.x-limit(p.x,a.left,a.right-1),dy=p.y-limit(p.y,a.top,a.bottom-1);
         // Prefer continuing along the current line to jumping to a longer adjacent one.
-        double d=nearest?double(abs(dy))*8192+abs(dx):double(dx)*dx+double(dy)*dy*16;
+        double d=double(dx)*dx+double(dy)*dy*(nearest?64:16);
         if(d<best){best=d;id=i;}
     }
     if(id<0)return -1;
@@ -121,8 +121,18 @@ bool separator(const Word& a,const Word& b){
     WCHAR prev=a.text[a.n-1],cur=b.text[0];
     if(prev<=32||cur<=32||wcschr(L".,;:!?%)]}，。！？、：；）】》",cur)||wcschr(L"([{（【《",prev))return false;
     int gap=hi(b.r.left-a.r.right,a.r.left-b.r.right);
-    if(wide(prev)||wide(cur))return gap>hi(3,lo(hgt(a.r),hgt(b.r))/3);
-    if(wcschr(L"-/'@_.",prev)||wcschr(L"-/'@_",cur))return gap>hi(2,hgt(a.r)/5);
+    int height=hi(1,hi(hgt(a.r),hgt(b.r)));
+    if(wide(prev)||wide(cur)){
+        if(wcschr(L"，。！？、：；）】》",prev))return false;
+        return gap>=hi(3,height/4);
+    }
+    // The recognizer may split a single word, number or URL into fragments.
+    // Avoid guessing the spelling. Only join boxes that are close enough.
+    if(wcschr(L"-/'@_.:=?&+#",prev)||wcschr(L"-/'@_=?&+#",cur))
+        return gap>hi(3,height/3);
+    if((prev>='0'&&prev<='9')&&(cur>='0'&&cur<='9')&&(a.n==1||b.n==1))
+        return gap>hi(3,height/3);
+    if(prev<128&&cur<128&&gap<=hi(1,height/7))return false;
     return true;
 }
 // Operate only on the already-selected UTF-16 range. Keep literal hyphens,
@@ -152,8 +162,11 @@ int extract(const Words* text,int start,int end,WCHAR* dst=nullptr){
         if(id>index(a)){
             auto& previous=text->items[id-1];
             if(previous.line!=w.line){
-                if(dst){dst[count]=L'\r';dst[count+1]=L'\n';}count+=2;
-            }else if(!text->formula&&separator(previous,w)){
+                int lines=text->verbatim?limit(w.line-previous.line,1,8192):1;
+                for(int i=0;i<lines;i++){
+                    if(dst){dst[count]=L'\r';dst[count+1]=L'\n';}count+=2;
+                }
+            }else if(!text->verbatim&&!text->formula&&separator(previous,w)){
                 if(dst)dst[count]=L' ';count++;
             }
         }

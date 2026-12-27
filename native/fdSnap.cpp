@@ -184,7 +184,7 @@ inline U displayedPixel(int x,int y){
         return draftImage.pixels[(y-draftRect.top)*draftImage.w+x-draftRect.left];
     return frame.pixels[y*frame.w+x];
 }
-struct Word{RECT r;int line,n;WCHAR text[257];};
+struct Word{RECT r;int line,n;WCHAR text[257];int source;};
 struct GlyphMap {int token,count;bool rtl;int cuts[257],starts[257];};
 // Keep recognition results in small, stable pages. A pin with a few words
 // must not retain storage for the maximum 4096 items.
@@ -200,12 +200,17 @@ struct WordPages {
         return p!=nullptr;
     }
 };
-struct Words{int id,count;bool formula;WordPages items;GlyphMap maps[2];unsigned turn;};
+struct Words{
+    int id,count;bool formula,verbatim;WordPages items;GlyphMap maps[2];unsigned turn;
+    UINT16* advances;IDWriteTextLayout* note;U paper,ink;int pad;
+};
 Words* makeWords(){
     return (Words*)HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(Words));
 }
 void discardWords(Words*& text){
     if(!text)return;
+    if(text->note)text->note->Release();
+    if(text->advances)HeapFree(GetProcessHeap(),0,text->advances);
     for(Word* p:text->items.pages)if(p){
         SecureZeroMemory(p,WordPages::chunk*sizeof(Word));HeapFree(GetProcessHeap(),0,p);
     }
@@ -484,7 +489,8 @@ RECT stroke(Surface& dst,RECT clip,POINT from,POINT to,bool penTool,BrushMask* f
     }
     return area;
 }
-namespace Popup {int show(HMENU,UINT,int,int,HWND,const Surface* pin=nullptr);}
+bool motion();
+namespace Popup {int dpiAt(POINT,HWND);int show(HMENU,UINT,int,int,HWND,const Surface* pin=nullptr);}
 #include "Pins.h"
 BOOL CALLBACK enumTarget(HWND window,LPARAM){
     if(!IsWindowVisible(window)||IsIconic(window)||window==GetShellWindow()||window==screen||window==host||numTargets>=512)return TRUE;
@@ -608,6 +614,7 @@ Surface panel;RECT pane{};
 #include "Liquid.h"
 #include "Optics.h"
 #include "TypeLayer.h"
+#include "PinText.h"
 #include "Popup.h"
 #include "Notice.h"
 #include "Selection.h"
@@ -1715,6 +1722,7 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     }
     if(Stitch::control&&(m==WM_HOTKEY||(m==WM_COMMAND&&(wp==kStart||wp==kRecall||wp==kDelay||wp==kSetup||wp==510)))){SetForegroundWindow(Stitch::control);return 0;}
     if(m==WM_HOTKEY){
+        if(Keys::pasteChord(Keys::chord(HIWORD(lp),LOWORD(lp)&7)))return 0;
         for(int i=0;i<Keys::Stop;i++)if(Keys::globals[i].active&&wp==UINT(Keys::globals[i].id)){
             if(i==Keys::Start)capture(Keys::chord(HIWORD(lp),LOWORD(lp)));
             else if(i==Keys::DelayShot)Delay::toggle();
@@ -1729,7 +1737,7 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         if(wp==kCancelDelay)Delay::cancel();
         if(wp==kDelay&&!Delay::deadline)Delay::toggle();
         if(wp==kStart||wp==kRecall)capture(0,wp==kRecall);if(wp==kSetup)showSettings(true);if(wp==kOpenFolder)openSaveFolder(w);
-        if(wp==511)Pins::paste();if(wp==512)Pins::toggle();if(wp==513)Pins::clear();if(wp==514)Pins::recall();
+        if(wp==511&&!lp)Pins::paste();if(wp==512)Pins::toggle();if(wp==513)Pins::clear();if(wp==514)Pins::recall();
         if(wp==510){Pref::page=6;showSettings();}if(wp==kExit)PostMessageW(w,WM_CLOSE,0,0);return 0;
     }
     if(m==Tray){

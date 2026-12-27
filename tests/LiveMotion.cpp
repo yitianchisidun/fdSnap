@@ -5,6 +5,43 @@
 #undef wWinMain
 #include <stdio.h>
 
+bool zoomTimer(bool enabled){
+    Surface image,display;
+    if(!image.create(640,360)||!display.create(960,540))return false;
+    for(int i=0;i<image.w*image.h;i++)image.pixels[i]=U(i*2654435761u);
+    testing=true; // Create without showing the window or starting recognition.
+    bool created=Pins::create(image,{160,160});
+    testing=false;
+    if(!created)return false;
+    HWND w=Pins::windows[0];
+    auto pin=(Pins::Pin*)GetWindowLongPtrW(w,GWLP_USERDATA);
+    RECT start{},end{};GetWindowRect(w,&start);
+    POINT anchor{start.left+160,start.top+100};
+    double initial=pin->zoom;
+    auto before=GetTickCount64();int frames=0,intermediate=0;
+    MSG msg{};
+    pin->nudge(anchor,1.25);
+    bool reversed=false;
+    while(pin->zooming&&GetTickCount64()-before<1000){
+        MsgWaitForMultipleObjects(0,nullptr,FALSE,30,QS_TIMER);
+        if(PeekMessageW(&msg,w,WM_TIMER,WM_TIMER,PM_REMOVE)){
+            DispatchMessageW(&msg);pin->paint(display.dc);GdiFlush();frames++;
+            if(pin->zoom>initial&&pin->zoom<initial*1.25)intermediate++;
+            if(!reversed&&frames==3){pin->nudge(anchor,.8);reversed=true;}
+        }
+    }
+    if(!enabled)pin->nudge(anchor,.8);
+    auto elapsed=GetTickCount64()-before;
+    GetWindowRect(w,&end);
+    Sleep(55);
+    bool idle=!pin->zooming&&!pin->stripe.dc&&!PeekMessageW(&msg,w,WM_TIMER,WM_TIMER,PM_REMOVE);
+    bool matched=EqualRect(&start,&end)&&fabs(initial-pin->zoom)<.00001;
+    printf("zoom enabled=%d frames=%d intermediate=%d elapsed=%llu ms anchor=%d idle=%d\n",
+        enabled,frames,intermediate,elapsed,matched,idle);
+    Pins::clear();display.clear();
+    return matched&&idle&&(enabled?(intermediate>=2&&reversed):!frames);
+}
+
 int main(){
     using namespace Pref;
     instance=GetModuleHandleW(nullptr);
@@ -84,6 +121,7 @@ int main(){
                samples,inside,clockMs()-begin,rate,!ticking);
         passed=rate==3&&inside>=2&&!ticking&&gesture.id==-1;
     }
+    if(passed)passed=zoomTimer(enabled);
     resources(false);DestroyWindow(prefs);UnregisterClassW(c.lpszClassName,instance);
     typeLayer.release();GdiplusShutdown(token);return passed?0:6;
 }

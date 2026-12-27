@@ -166,7 +166,12 @@ bool down(int i,WPARAM flags=0){
     return (vk==VK_SHIFT&&(flags&MK_SHIFT))||(vk==VK_CONTROL&&(flags&MK_CONTROL))||
         (!testing&&GetKeyState(int(vk))<0);
 }
+bool pasteChord(UINT value){
+    return value==chord('V',MOD_CONTROL)||value==chord('V',MOD_CONTROL|MOD_SHIFT)||
+        value==chord(VK_INSERT,MOD_SHIFT);
+}
 bool valid(int index,UINT value){
+    if(pasteChord(value))return false;
     if(!value)return true;
     if(gesture(index))return value==VK_MENU||value==VK_CONTROL||value==VK_SHIFT||value==VK_SPACE;
     UINT key=value&255,m=value>>8;
@@ -261,7 +266,7 @@ bool write(WCHAR* dst,size_t n){
     return true;
 }
 bool bind(int id,UINT value){
-    return value&&RegisterHotKey(host,id,(value>>8)|MOD_NOREPEAT,value&255);
+    return value&&!pasteChord(value)&&RegisterHotKey(host,id,(value>>8)|MOD_NOREPEAT,value&255);
 }
 bool start(){
     bool ok=true;
@@ -287,6 +292,7 @@ void stop(){
 }
 bool fail(LPCWSTR msg){error=true;StringCchCopyW(hint,160,msg);return false;}
 bool assign(int i,UINT value){
+    if(pasteChord(value))return fail(L"此组合键用于粘贴，请换一个快捷键。");
     if(!valid(i,value))return fail(gesture(i)?L"按住操作可用 Ctrl、Alt、Shift 或空格键。":i<=Pause?L"全局快捷键请用 Ctrl 或 Alt 组合键、功能键或 PrtSc，避开系统保留键。":
         L"此按键会影响文字输入或系统操作，请换一个组合键。");
     int conflict=duplicate(i,value);

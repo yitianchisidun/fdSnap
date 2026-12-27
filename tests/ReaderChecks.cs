@@ -1,0 +1,90 @@
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Collections.Generic;
+using Row=TextReader.Row;
+using Token=TextReader.Token;
+using Windows.Graphics.Imaging;
+
+// Synthetic fixtures only. Run with the same local language packs before and after changes.
+internal static class ReaderChecks {
+    static int Distance(string a,string b){
+        int[] d=new int[b.Length+1];
+        for(int j=0;j<=b.Length;j++)d[j]=j;
+        for(int i=1;i<=a.Length;i++){
+            int diagonal=d[0];d[0]=i;
+            for(int j=1;j<=b.Length;j++){
+                int old=d[j];
+                d[j]=Math.Min(Math.Min(d[j]+1,d[j-1]+1),diagonal+(a[i-1]==b[j-1]?0:1));
+                diagonal=old;
+            }
+        }
+        return d[b.Length];
+    }
+    static Row Line(int x,int y,string label){
+        var row=new Row();row.Add(new Token(x,y,x+45,y+14,label));return row;
+    }
+    static void CheckLayout(){
+        var a=Line(280,35,"d");a.Add(new Token(10,35,55,49,"b"));
+        var input=new List<Row>{a,Line(280,8,"c"),Line(10,10,"a")};
+        var result=TextReader.Order(input);
+        if(result.Count!=4||result[0].words[0].text!="a"||result[1].words[0].text!="b"||
+           result[2].words[0].text!="c"||result[3].words[0].text!="d")throw new Exception("column order");
+        result=TextReader.Order(new List<Row>{Line(64,7,"B"),Line(10,9,"A")});
+        if(result.Count!=1||result[0].words.Count!=2||result[0].words[0].text!="A")throw new Exception("baseline");
+        var rtl=Line(180,20,"שלום");rtl.Add(new Token(8,20,45,34,"123"));
+        if(TextReader.Order(new List<Row>{rtl})[0].words[0].text!="שלום")throw new Exception("bidi");
+        Console.WriteLine("PASS reading order, fragmented lines and bidi");
+    }
+    static void Sample(int px,bool columns,int scale){
+        const int w=780,h=182;
+        var left=columns?new[]{"项目名称","截图编号 12345","请复制这一段文字。","支持快捷键设置"}:
+            new[]{"第一行 文字识别与复制测试，截图编号 12345。","第二行 fdSnap 2026 支持 Windows 10 和 11。",
+                "第三行 Please copy these words in order.","第四行 https://example.com/test?a=1"};
+        var right=new[]{"Release Notes","Window Capture 2026","Keep both columns separate.","Settings and updates"};
+        byte[] data=new byte[w*h*4];
+        using(var bmp=new Bitmap(w,h,PixelFormat.Format32bppArgb)){
+            using(var g=Graphics.FromImage(bmp))
+            using(var f=new Font("Microsoft YaHei UI",px,FontStyle.Regular,GraphicsUnit.Pixel)){
+                g.Clear(Color.White);g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                for(int i=0;i<left.Length;i++){
+                    g.DrawString(left[i],f,Brushes.Black,16,14+38*i);
+                    if(columns)g.DrawString(right[i],f,Brushes.Black,399,14+38*i);
+                }
+            }
+            var bits=bmp.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+            Marshal.Copy(bits.Scan0,data,0,data.Length);
+            bmp.UnlockBits(bits);
+        }
+        var watch=System.Diagnostics.Stopwatch.StartNew();
+        if(scale!=1)scale=TextReader.SampleScale(data,w,h);
+        using(var wr=new Windows.Storage.Streams.DataWriter()){
+            wr.WriteBytes(scale==1?data:TextReader.Enlarge(data,w,h,scale));
+            using(var img=SoftwareBitmap.CreateCopyFromBuffer(wr.DetachBuffer(),BitmapPixelFormat.Bgra8,w*scale,h*scale,BitmapAlphaMode.Ignore)){
+                var res=TextReader.Recognize(img);
+                if(res==null)throw new Exception("Missing local OCR engine");
+                var output=new StringBuilder();
+                if(scale==1){
+                    foreach(var line in res.Lines)foreach(var word in line.Words)output.Append(word.Text);
+                }else{
+                    foreach(var line in TextReader.Rows(res,scale))foreach(var word in line.words){
+                        if(word.x<0||word.y<0||word.r>w||word.b>h)throw new Exception("source coordinates");
+                        output.Append(word.text);
+                    }
+                }
+                string expected=(String.Concat(left)+(columns?String.Concat(right):"")).Replace(" ","");
+                int edits=Distance(expected,output.ToString().Replace(" ",""));
+                Console.WriteLine("px={0} columns={1} scale={2} edits={3}/{4} ms={5}",
+                    px,columns,scale,edits,expected.Length,watch.ElapsedMilliseconds);
+            }
+        }
+    }
+    static void Main(string[] args){
+        CheckLayout();
+        if(args.Length==1&&args[0]=="--samples")
+            foreach(int size in new[]{13,17})foreach(bool cols in new[]{false,true})
+                for(int scale=1;scale<=2;scale++)Sample(size,cols,scale);
+    }
+}

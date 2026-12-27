@@ -1,4 +1,4 @@
-param([string]$Zig='zig.exe',[string[]]$Cases=@('masks','0','3','1','2','5','text','menu','loop','pins','hover','optics','solid1','glass1','solid2','glass2'))
+param([string]$Zig='zig.exe',[string[]]$Cases=@('masks','0','3','1','2','5','text','menu','loop','pins','zoom','hover','optics','solid1','glass1','solid2','glass2'))
 $ErrorActionPreference='Stop'
 $zigPath=(Get-Command $Zig -ErrorAction Stop).Source
 $root=Split-Path -Parent $PSScriptRoot

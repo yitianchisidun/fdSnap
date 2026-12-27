@@ -144,6 +144,19 @@ int featureChecks(){
     for(int cycle=0;cycle<12;cycle++){spin(120);spin(-120);}
     RECT after{};GetWindowRect(w,&after);
     if(!EqualRect(&initial,&after)||fabs(pin->zoom-beforeZoom)>.0001||pin->image.pixels[k]!=0xff24262a)return 455;
+    replayClock=1;
+    spin(120);
+    if(!pin->zooming||pin->goal<=beforeZoom)return 786;
+    pin->advance(pin->clock+16);
+    if(pin->zoom<=beforeZoom||pin->zoom>=pin->goal)return 787;
+    spin(120);pin->advance(pin->clock+48);
+    if(fabs(pin->goal-beforeZoom*1.12*1.12)>.00001)return 788;
+    spin(-240);
+    for(int i=0;i<22&&pin->zooming;i++)pin->advance(pin->clock+16);
+    GetWindowRect(w,&after);
+    if(pin->zooming||fabs(pin->zoom-beforeZoom)>.000001||!EqualRect(&initial,&after))return 789;
+    spin(120);pin->resetView(at);replayClock=0;
+    if(pin->zooming||pin->zoom!=1)return 790;
     // Exercise actual key routing without depending on physical modifier state.
     using namespace Keys;
     UINT oldKeys[]={items[PinZoomIn].value,items[PinZoomOut].value,items[PinReset].value};
@@ -203,8 +216,31 @@ int featureChecks(){
     if(Pins::receive(result)||pin->text)return 505;
     result->id=pin->readId=-74;
     if(!Pins::receive(result)||pin->text!=result||pin->readId)return 506;
-    automaticText=priorText;
     SendMessageW(w,WM_KEYDOWN,VK_ESCAPE,0);
+    Surface note;Words* originalText=nullptr;
+    constexpr WCHAR noteText[]=L"fdSnap 2026  Windows 11\r\n\r\n中英文  https://example.com/?a=1\r\n"
+        L"Automatic wrapping must preserve the original text,  multiple spaces and punctuation exactly.";
+    int len=lstrlenW(noteText);
+    if(!Pins::textSurface(note,noteText,len,144,originalText)||!originalText||!originalText->verbatim||
+       originalText->count<4||!dump(note,L"fdSnap-note.png"))return 791;
+    WCHAR exactText[512]{};int tail=TextRange::tail(*originalText);
+    if(TextRange::extract(originalText,tail,0)!=len||TextRange::extract(originalText,tail,0,exactText)!=len||
+       lstrcmpW(exactText,noteText))return 792;
+    for(int i=0;i<6;i++){
+        auto rc=TextRange::bounds(*originalText,0,i,i);
+        if(TextRange::locate(originalText,{(rc.left+rc.right)/2,rc.top+2},false)!=i)return 793;
+    }
+    if(!Pins::create(note,{96,96},0,false,originalText,false))return 794;
+    auto notePin=(Pins::Pin*)GetWindowLongPtrW(Pins::windows[0],GWLP_USERDATA);
+    if(!notePin||!notePin->text)return 795;
+    Surface enlarged;
+    if(!enlarged.create(notePin->image.w*2,notePin->image.h*2)||
+       !Pins::renderNote(enlarged.dc,enlarged.bounds(),notePin->text,2)||
+       !dump(enlarged,L"fdSnap-note-2x.png"))return 796;
+    enlarged.clear();
+    if(!notePin->beginLine({20,20})||notePin->text)return 797;
+    DestroyWindow(notePin->window);
+    automaticText=priorText;
     Surface sample;
     if(!Pins::swatch(sample,L"#3AF",4))return 178;
     GdiFlush();if((sample.pixels[0]&0xffffff)!=0x33aaff)return 179;

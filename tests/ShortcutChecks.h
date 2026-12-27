@@ -149,6 +149,10 @@ int shortcutChecks(){
        Keys::match(Keys::Pinned,Keys::chord(VK_OEM_MINUS,MOD_CONTROL))!=Keys::PinZoomOut||
        Keys::match(Keys::Pinned,Keys::chord('0',MOD_CONTROL))!=Keys::PinReset||
        Keys::assign(Keys::PinReset,Keys::items[Keys::PinZoomIn].value))return 615;
+    const UINT reservedPaste[]={Keys::chord('V',MOD_CONTROL),Keys::chord('V',MOD_CONTROL|MOD_SHIFT),Keys::chord(VK_INSERT,MOD_SHIFT)};
+    for(UINT key:reservedPaste){
+        if(Keys::valid(Keys::Paste,key)||Keys::valid(Keys::Start,key)||Keys::assign(Keys::Paste,key))return 781;
+    }
     int fineRow=0;
     for(int i=0;i<Keys::FineZoom;i++)if(Keys::items[i].tab==3)fineRow++;
     click(538,93);scrollKeys(fineRow/keyRows);click(633,144+40*(fineRow%keyRows));
@@ -170,6 +174,12 @@ int shortcutChecks(){
         Ink::wells[3]=0x4683be;Ink::covers[1]=0x6a219f;Ink::maskIndex=1;
         skipped=FDSNAP_VERSION_WORD+65536;autoUpdates=false;delaySeconds=57;
         if(!remember())return 322;
+        if(!WritePrivateProfileStringW(L"shortcuts",L"Paste",L"598",cfg))return 782;
+        Keys::read(cfg);if(Keys::items[Keys::Paste].value)return 783;
+        WritePrivateProfileStringW(L"shortcuts",L"Paste",nullptr,cfg);
+        WritePrivateProfileStringW(L"ui",L"pasteKey",L"86",cfg);
+        WritePrivateProfileStringW(L"ui",L"pasteMods",L"2",cfg);
+        Keys::read(cfg);if(Keys::items[Keys::Paste].value)return 784;
         WCHAR recorded[32]{};
         GetPrivateProfileStringW(L"ui",L"skipped",L"",recorded,32,cfg);
         if(_wcstoui64(recorded,nullptr,10)!=skipped||GetPrivateProfileIntW(L"ui",L"autoUpdates",1,cfg)||

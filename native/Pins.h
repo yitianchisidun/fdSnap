@@ -9,6 +9,7 @@ int dockAxis(int at,int extent,int start,int end,int gap){
     if(abs(at+extent-end+gap)<=gap*2)return end-gap-extent;
     return at;
 }
+bool renderNote(HDC dc,RECT bounds,Words* source,double zoom);
 struct Pin {
     HWND window{};
     Surface image,undo;
@@ -137,12 +138,54 @@ struct Pin {
         // Use a fixed center for a run of key repeats, including odd sizes.
         if(anchored&&abs(wheelAnchor.x-center.x)<=1&&abs(wheelAnchor.y-center.y)<=1)
             center=wheelAnchor;
-        savedZoom=0;resize(center,id==Keys::PinZoomIn?1.12:1./1.12);
+        savedZoom=0;nudge(center,id==Keys::PinZoomIn?1.12:1./1.12);
+    }
+    bool zooming=false;
+    POINT pivot{};
+    double goal=1,speed=0;
+    ULONGLONG clock=0;
+    double bound(double value)const{
+        int side=hi(image.w,image.h);
+        // Also bound the layered window backing store on near-square images.
+        double cap=fmax(1.,sqrt(24000000./(double(image.w)*image.h)));
+        return fmax(fmin(1.,48./side),fmin(value,fmin(cap,fmin(16.,16000./side))));
+    }
+    void stopZoom(){
+        if(stripe.dc){GdiFlush();SecureZeroMemory(stripe.pixels,stripe.w*stripe.h*4);stripe.clear();}
+        if(!zooming)return;
+        KillTimer(window,9);zooming=false;speed=0;
+        InvalidateRect(window,nullptr,FALSE);
+    }
+    void advance(ULONGLONG now){
+        if(!zooming||now<=clock)return;
+        // Critically damped response in log scale. Retarget in place so
+        // repeated wheel events do not restart the motion or lose distance.
+        double dt=double(now-clock),k=.046,fall=exp(-k*dt);
+        double error=log(zoom/goal),term=speed+k*error;
+        double remaining=(error+term*dt)*fall;
+        speed=(speed-k*term*dt)*fall;clock=now;
+        double next=bound(goal*exp(remaining));
+        if(dt>220||(fabs(next-goal)*hi(image.w,image.h)<.35&&fabs(speed)<.00006)){
+            stopZoom();next=goal;
+        }
+        place(pivot,next,false);
+    }
+    void nudge(POINT anchor,double factor){
+        if(!zooming&&!motion()){resize(anchor,factor);return;}
+        auto now=GetTickCount64();
+        if(zooming)advance(now);
+        double next=bound((zooming?goal:zoom)*factor);
+        if(!zooming&&fabs(next-zoom)<1e-9)return;
+        if(!zooming&&!SetTimer(window,9,15,nullptr)){place(anchor,next,false);return;}
+        if(speed*(next-zoom)<0)speed*=.18;
+        zooming=true;clock=now;pivot=anchor;goal=next;
     }
     void resize(POINT anchor,double ratio,bool absolute=false){
+        stopZoom();
+        place(anchor,bound(absolute?ratio:zoom*ratio),absolute);
+    }
+    void place(POINT anchor,double next,bool absolute){
         RECT r;GetWindowRect(window,&r);
-        double next=absolute?ratio:zoom*ratio;
-        next=fmax(fmin(1.,48./hi(image.w,image.h)),fmin(next,fmin(16.,16000./hi(image.w,image.h))));
         if(!absolute&&next==zoom)return;
         int w=hi(4,int(image.w*next+.5)),h=hi(4,int(image.h*next+.5));
         // Keep the same image sample under the pointer, including when
@@ -154,7 +197,10 @@ struct Pin {
         anchored=!absolute;
         int x=anchor.x-int(round(sourceX*next)),y=anchor.y-int(round(sourceY*next));
         double prior=zoom;zoom=next;
-        if(!SetWindowPos(window,nullptr,x,y,w,h,SWP_NOZORDER|SWP_NOACTIVATE)){zoom=prior;anchored=false;return;}
+        if(!absolute&&x==r.left&&y==r.top&&w==wid(r)&&h==hgt(r))return;
+        if(!SetWindowPos(window,nullptr,x,y,w,h,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS)){
+            zoom=prior;anchored=false;stopZoom();return;
+        }
         corners(w,h);
         InvalidateRect(window,nullptr,FALSE);
     }
@@ -166,11 +212,50 @@ struct Pin {
         bool ok=text&&start>=0&&end>=0?copyWords(window,text,start,end):copySurface(window,image);
         if(!ok)say(window,L"剪贴板正忙，请重试。");
     }
+    // Reuse a small strip instead of allocating a full destination bitmap
+    // at every size. Interpolate the unmodified source, never the last frame.
+    Surface stripe;
+    bool livePaint(HDC dc,int w,int h){
+        RECT clip{},box{0,0,w,h};
+        if(GetClipBox(dc,&clip)==ERROR||!IntersectRect(&clip,&clip,&box))return false;
+        int width=wid(clip);
+        if(width<1||width>16000)return false;
+        if((!stripe.dc||stripe.w<width)&&!stripe.create((width+255)&~255,64))return false;
+        struct Column {int a,b,weight;};
+        Column map[16000];
+        auto pos=[](int i,int from,int to){
+            return limit(int((int64_t(i)*2+1)*from*128/to)-128,0,(from-1)*256);
+        };
+        for(int x=0;x<width;x++){
+            int f=pos(clip.left+x,image.w,w);
+            map[x]={f>>8,lo(image.w-1,(f>>8)+1),f&255};
+        }
+        GdiFlush();
+        for(int top=clip.top;top<clip.bottom;top+=stripe.h){
+            int rows=lo(stripe.h,clip.bottom-top);
+            for(int y=0;y<rows;y++){
+                int f=pos(top+y,image.h,h);
+                auto a=image.pixels+(f>>8)*image.w,b=image.pixels+lo(image.h-1,(f>>8)+1)*image.w;
+                auto dst=stripe.pixels+y*stripe.w;
+                for(int x=0;x<width;x++){
+                    auto m=map[x];
+                    dst[x]=blend(blend(a[m.a],a[m.b],m.weight),blend(b[m.a],b[m.b],m.weight),f&255);
+                }
+            }
+            if(!BitBlt(dc,clip.left,top,width,rows,stripe.dc,0,0,SRCCOPY))return false;
+            GdiFlush();
+        }
+        return true;
+    }
     void paint(HDC dc){
         RECT a;GetClientRect(window,&a);
         bool painted=false;
         if(a.right==image.w&&a.bottom==image.h){
             painted=BitBlt(dc,0,0,image.w,image.h,image.dc,0,0,SRCCOPY)!=FALSE;
+        }else if(zooming){
+            painted=livePaint(dc,a.right,a.bottom);
+        }else if(text&&text->note){
+            painted=renderNote(dc,a,text,zoom);
         }else if(zoom>1){
             // BGRX DIBs do not have reliable alpha. Clamp the interpolation
             // footprint to the image so the outermost pixels keep their color.
@@ -302,19 +387,25 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
     POINT p={GET_X_LPARAM(l),GET_Y_LPARAM(l)};
     switch(m){
     case WM_NCDESTROY:
+        pin->stopZoom();
         SetWindowLongPtrW(w,GWLP_USERDATA,0);
         for(int i=0;i<count;i++)if(windows[i]==w){windows[i]=windows[--count];windows[count]=nullptr;break;}
         pixels-=pin->image.w*pin->image.h;
         pin->dropUndo();pin->forget();
         pin->image.clear();delete pin;
         return DefWindowProcW(w,m,k,l);
-    case WM_TIMER:if(k==6)readImage(pin);return 0;
+    case WM_SHOWWINDOW:if(!k)pin->stopZoom();break;
+    case WM_TIMER:
+        if(k==6)readImage(pin);
+        else if(k==9)pin->advance(GetTickCount64());
+        return 0;
     case WM_ERASEBKGND:return 1;
     case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(w,&ps);pin->paint(dc);EndPaint(w,&ps);return 0;}
     case WM_LBUTTONDBLCLK:
         if(pin->mode)return SendMessageW(w,WM_LBUTTONDOWN,k,l);
         if(Keys::down(Keys::PinCompact,k))pin->thumbnail();else DestroyWindow(w);return 0;
     case WM_LBUTTONDOWN:
+        pin->stopZoom();
         if(pin->mode&&!Keys::down(Keys::PinCarry,k)){
             if(pin->beginLine(p)){SetCapture(w);pin->extend(p);}return 0;
         }
@@ -357,7 +448,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
             SetLayeredWindowAttributes(w,0,BYTE(pin->opacity),LWA_ALPHA);
         }else{
             pin->delta=0;pin->savedZoom=0;
-            pin->resize(p,pow(Keys::down(Keys::FineZoom,k)?1.02:1.12,double(ticks)/WHEEL_DELTA));
+            pin->nudge(p,pow(Keys::down(Keys::FineZoom,k)?1.02:1.12,double(ticks)/WHEEL_DELTA));
         }
         return 0;
     }
@@ -408,6 +499,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
         p={16,16};l=MAKELPARAM(p.x,p.y);
         [[fallthrough]];
     case WM_RBUTTONUP:{
+        pin->stopZoom();
         if(pin->drawing)return 0;
         HMENU menu=contextMenu(pin);
         ClientToScreen(w,&p);int action=Popup::show(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,w,&pin->image);
@@ -429,7 +521,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
     }}
     return DefWindowProcW(w,m,k,l);
 }
-bool create(Surface& image,POINT pos,int radius=0,bool transferText=false){
+bool create(Surface& image,POINT pos,int radius=0,bool transferText=false,Words* known=nullptr,bool activate=true){
     if(count>=32||!image.dc||pixels+image.w*image.h>64000000)return false;
     WNDCLASSW cls{};cls.style=CS_DBLCLKS|CS_DROPSHADOW;cls.lpfnWndProc=proc;cls.hInstance=instance;cls.lpszClassName=name;
     if(!RegisterClassW(&cls)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return false;
@@ -442,7 +534,8 @@ bool create(Surface& image,POINT pos,int radius=0,bool transferText=false){
         pos.x,pos.y,image.w,image.h,nullptr,nullptr,instance,nullptr);
     if(!w){delete p;return false;}
     p->window=w;p->image=image;p->radius=radius;image={};pixels+=p->image.w*p->image.h;
-    if(transferText&&words&&!words->formula){p->text=words;words=nullptr;}
+    if(known)p->text=known;
+    else if(transferText&&words&&!words->formula){p->text=words;words=nullptr;}
     windows[count++]=w;SetWindowLongPtrW(w,GWLP_USERDATA,(LONG_PTR)p);
     SetLayeredWindowAttributes(w,0,255,LWA_ALPHA);
     MONITORINFO m{sizeof m};GetMonitorInfoW(MonitorFromPoint(pos,MONITOR_DEFAULTTONEAREST),&m);
@@ -451,7 +544,7 @@ bool create(Surface& image,POINT pos,int radius=0,bool transferText=false){
     // A rotated or long image can extend past the original display.
     RECT b;GetWindowRect(w,&b);
     SetWindowPos(w,nullptr,limit(pos.x,m.rcWork.left,m.rcWork.right-wid(b)),limit(pos.y,m.rcWork.top,m.rcWork.bottom-hgt(b)),0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
-    if(!testing){ShowWindow(w,SW_SHOW);if(!p->text&&automaticText)SetTimer(w,6,300,nullptr);}
+    if(!testing){ShowWindow(w,activate?SW_SHOW:SW_SHOWNOACTIVATE);if(!p->text&&automaticText)SetTimer(w,6,300,nullptr);}
     return true;
 }
 bool selection(){
@@ -471,8 +564,11 @@ bool swatch(Surface& img,LPCWSTR s,size_t n){
     RECT r=img.bounds();DrawTextW(img.dc,s,int(n),&r,DT_SINGLELINE|DT_CENTER|DT_VCENTER);
     SelectObject(img.dc,old);return true;
 }
+bool textSurface(Surface& img,LPCWSTR s,int n,int dpi,Words*& known);
 void paste(){
-    // Called only from the explicit tray action. Never monitor the clipboard.
+    // Called only by an explicit command. Release the clipboard before layout.
+    POINT p;GetCursorPos(&p);
+    WCHAR buffer[8193]{};int length=0;Words* known=nullptr;
     if(!OpenClipboard(host))return;
     Surface img;HBITMAP bmp=(HBITMAP)GetClipboardData(CF_BITMAP);
     BITMAP b{};
@@ -484,23 +580,21 @@ void paste(){
         auto s=(WCHAR*)GlobalLock(h);
         if(s){
             size_t n=0;
-            if(SUCCEEDED(StringCchLengthW(s,GlobalSize(h)>16386?8193:GlobalSize(h)/sizeof(WCHAR),&n))&&n&&!swatch(img,s,n)){
-                HDC tmp=CreateCompatibleDC(nullptr);auto old=SelectObject(tmp,font);
-                RECT a{0,0,640,0};UINT style=DT_WORDBREAK|DT_NOPREFIX|DT_EXPANDTABS;
-                DrawTextW(tmp,s,int(n),&a,style|DT_CALCRECT);SelectObject(tmp,old);DeleteDC(tmp);
-                if(wid(a)<4096&&hgt(a)<16000&&img.create(wid(a)+32,hgt(a)+28)){
-                    FillRect(img.dc,&a,(HBRUSH)GetStockObject(WHITE_BRUSH));PatBlt(img.dc,0,0,img.w,img.h,WHITENESS);
-                    auto f=SelectObject(img.dc,font);OffsetRect(&a,16,14);SetTextColor(img.dc,RGB(33,34,39));
-                    DrawTextW(img.dc,s,int(n),&a,style);SelectObject(img.dc,f);
-                }
+            if(SUCCEEDED(StringCchLengthW(s,GlobalSize(h)>16386?8193:GlobalSize(h)/sizeof(WCHAR),&n))&&n){
+                length=int(n);CopyMemory(buffer,s,n*sizeof(WCHAR));
             }
             GlobalUnlock(h);
         }
     }
     CloseClipboard();
+    if(length){
+        if(!swatch(img,buffer,length))textSurface(img,buffer,length,Popup::dpiAt(p,host),known);
+        SecureZeroMemory(buffer,sizeof buffer);
+    }
     if(img.dc){GdiFlush();for(int i=0;i<img.w*img.h;i++)img.pixels[i]|=0xff000000;}
-    POINT p;GetCursorPos(&p);
-    if(!create(img,p))say(host,L"剪贴板中没有可用的图片或短文本，或贴图已达上限。");
+    if(!create(img,p,0,false,known,false)){
+        discardWords(known);say(host,L"剪贴板中没有可用的图片或短文本，或贴图已达上限。");
+    }
     img.clear();
 }
 }

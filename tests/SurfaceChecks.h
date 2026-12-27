@@ -78,6 +78,15 @@ int surfaceChecks(bool movie){
        !equals(512,512,L"2")||!equals(11,258,L"复制。\r\nRel"))return 183;
     if(!equals(768,768,L"e\u0301")||!equals(770,770,L"\U0001f469\u200d\U0001f4bb")||
        TextRange::step(*words,770,1)!=775||TextRange::step(*words,770,-1)!=768)return 184;
+    add(L"Wi",{10,300,26,317},3);
+    add(L"ndows",{27,300,70,317},3);
+    add(L"1",{76,300,83,317},3);
+    add(L"1",{87,300,94,317},3);
+    add(L"https://example.com/?a=",{10,328,195,345},4);
+    add(L"1",{198,328,205,345},4);
+    add(L"other column",{500,306,600,323},5);
+    if(!equals(9*256,4*256,L"Windows 11\r\nhttps://example.com/?a=1")||
+       TextRange::index(TextRange::locate(words,{94,320},true))!=7)return 785;
     Pins::Pin p{};p.text=words;p.zoom=2.5;
     if(p.find({int((48+28*5+12)*2.5),235},false)!=5)return 185;
     if(TextRange::step(*words,13,1)!=256||TextRange::step(*words,256,-1)!=13)return 186;

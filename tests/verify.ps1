@@ -13,6 +13,7 @@ function Invoke-SnapCheck([string]$Mode,[string]$Directory){
     Write-Output "PASS $Mode"
 }
 Invoke-SnapCheck '--self-test' $PSScriptRoot
+& "$PSScriptRoot\verify-reader.ps1"
 Invoke-SnapCheck '--check-text' $PSScriptRoot
 if($Formula){Invoke-SnapCheck '--check-math' $PSScriptRoot}
 $out=Join-Path ([IO.Path]::GetTempPath()) ('fdSnap-glass-'+[Guid]::NewGuid().ToString('N'))

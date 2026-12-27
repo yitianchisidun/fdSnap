@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Text;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Windows.Media.Ocr;
@@ -51,7 +52,7 @@ internal static class TextReader {
         }
         return total;
     }
-    static OcrResult Recognize(SoftwareBitmap image){
+    internal static OcrResult Recognize(SoftwareBitmap image){
         var engines=new System.Collections.Generic.List<Language>();
         var first=OcrEngine.TryCreateFromUserProfileLanguages();
         if(first!=null)engines.Add(first.RecognizerLanguage);
@@ -83,6 +84,149 @@ internal static class TextReader {
         }
         return best;
     }
+    internal static int SampleScale(byte[] src,int w,int h){
+        int cap=(int)OcrEngine.MaxImageDimension;
+        if(w*h>640000||2*w>cap||2*h>cap)return 1;
+        // Estimate text height from horizontal transitions. Ignore isolated
+        // noise, long rules and borders. Never scale a large desktop capture.
+        int small=0,regular=0,tall=0,run=0;
+        for(int y=0;y<=h;y++){
+            int hits=0;
+            if(y<h)for(int i=y*w*4+5,end=(y+1)*w*4;i<end;i+=4)
+                if(Math.Abs(src[i]-src[i-4])>=28&&++hits>=4)break;
+            if(hits>=4){run++;continue;}
+            if(run>=6){
+                if(run<=13)small++;else if(run<=30)regular++;else tall++;
+            }
+            run=0;
+        }
+        if(small+regular==0&&tall>0)return 1;
+        if(small>0&&small>=regular+tall&&w*h<=240000&&3*w<=cap&&3*h<=cap)return 3;
+        return 2;
+    }
+    // Only one resampled image goes through the recognition engines.
+    // Centered bilinear samples and a slight increase in stroke contrast
+    // preserve narrow glyphs. Cap the extra output at 2.56 million pixels.
+    internal static byte[] Enlarge(byte[] src,int w,int h,int scale){
+        int stride=w*scale,n=scale*2,area=n*n;
+        byte[] dst=new byte[stride*h*scale*4],gray=new byte[w*h];
+        long sum=0;
+        for(int i=0;i<gray.Length;i++){
+            int p=i*4;
+            gray[i]=(byte)((src[p]*29+src[p+1]*150+src[p+2]*77+128)>>8);sum+=gray[i];
+        }
+        int gain=scale==3?120:115;
+        var levels=new byte[256];
+        for(int i=0;i<256;i++){
+            int v=i;
+            if(sum>=gray.Length*192L)v=Math.Max(0,255-(255-i)*gain/100);
+            else if(sum<=gray.Length*63L)v=Math.Min(255,i*gain/100);
+            levels[i]=(byte)v;
+        }
+        int[] px=new int[stride],qx=new int[stride],wx=new int[stride];
+        for(int x=0;x<stride;x++){
+            int dx=(x%scale)*2+1-scale;
+            px[x]=x/scale;qx[x]=Math.Min(w-1,Math.Max(0,px[x]+Math.Sign(dx)));wx[x]=Math.Abs(dx);
+        }
+        for(int y=0;y<h*scale;y++){
+            int sy=y/scale,dy=(y%scale)*2+1-scale;
+            int t=sy*w,b=Math.Min(h-1,Math.Max(0,sy+Math.Sign(dy)))*w;
+            dy=Math.Abs(dy);
+            for(int x=0;x<stride;x++){
+                int p=px[x],q=qx[x],dx=wx[x];
+                int a=gray[t+p]*(n-dx)+gray[t+q]*dx,c=gray[b+p]*(n-dx)+gray[b+q]*dx;
+                int j=(y*stride+x)*4;
+                dst[j]=dst[j+1]=dst[j+2]=levels[(a*(n-dy)+c*dy+area/2)/area];dst[j+3]=255;
+            }
+        }
+        return dst;
+    }
+
+    internal sealed class Token {
+        internal int x,y,r,b;
+        internal string text;
+        internal Token(int x,int y,int r,int b,string text){
+            this.x=x;this.y=y;this.r=r;this.b=b;this.text=text;
+        }
+    }
+    internal sealed class Row {
+        internal int x=int.MaxValue,y=int.MaxValue,r,b;
+        internal List<Token> words=new List<Token>();
+        internal void Add(Token w){
+            x=Math.Min(x,w.x);y=Math.Min(y,w.y);r=Math.Max(r,w.r);b=Math.Max(b,w.b);
+            words.Add(w);
+        }
+    }
+    // Whitespace shared by several rows is a column gutter. Do not
+    // interleave left and right paragraphs when line heights differ.
+    static void ReadBlock(List<Row> rows,List<Row> ordered,int depth){
+        rows.Sort((a,b)=>a.x!=b.x?a.x.CompareTo(b.x):a.y.CompareTo(b.y));
+        if(rows.Count>=4&&depth<6){
+            int end=0,split=0,widest=0;
+            for(int i=0;i<rows.Count-2;i++){
+                end=Math.Max(end,rows[i].r);
+                int gap=rows[i+1].x-end;
+                if(i>0&&gap>widest&&gap>=2*(rows[i].b-rows[i].y)){
+                    widest=gap;split=i+1;
+                }
+            }
+            if(split>0){
+                var left=rows.GetRange(0,split);var right=rows.GetRange(split,rows.Count-split);
+                int topLeft=int.MaxValue,topRight=int.MaxValue,bottomLeft=0,bottomRight=0;
+                foreach(var line in left){topLeft=Math.Min(topLeft,line.y);bottomLeft=Math.Max(bottomLeft,line.b);}
+                foreach(var line in right){topRight=Math.Min(topRight,line.y);bottomRight=Math.Max(bottomRight,line.b);}
+                if(Math.Min(bottomLeft,bottomRight)>Math.Max(topLeft,topRight)){
+                    ReadBlock(left,ordered,depth+1);ReadBlock(right,ordered,depth+1);return;
+                }
+            }
+        }
+        rows.Sort((a,b)=>a.y!=b.y?a.y.CompareTo(b.y):a.x.CompareTo(b.x));
+        int start=ordered.Count;
+        foreach(var line in rows){
+            if(ordered.Count>start){
+                var prev=ordered[ordered.Count-1];
+                int small=Math.Min(prev.b-prev.y,line.b-line.y);
+                int gap=Math.Max(line.x-prev.r,prev.x-line.r);
+                if(2*(Math.Min(prev.b,line.b)-Math.Max(prev.y,line.y))>=small&&gap>=0&&gap<=small*2){
+                    foreach(var word in line.words)prev.Add(word);
+                    prev.words.Sort((a,b)=>a.x.CompareTo(b.x));continue;
+                }
+            }
+            ordered.Add(line);
+        }
+    }
+    internal static List<Row> Order(List<Row> lines){
+        var runs=new List<Row>();
+        // Keep the recognizer's logical order in bidirectional text.
+        foreach(var line in lines)foreach(var word in line.words)foreach(char c in word.text)
+            if((c>=0x590&&c<=0x8ff)||(c>=0xfb1d&&c<=0xfeff))return lines;
+        foreach(var line in lines){
+            line.words.Sort((a,b)=>a.x.CompareTo(b.x));
+            Row run=null;
+            foreach(var w in line.words){
+                if(run==null||w.x-run.r>Math.Max(12,2*Math.Max(w.b-w.y,run.b-run.y))){
+                    run=new Row();runs.Add(run);
+                }
+                run.Add(w);
+            }
+        }
+        var result=new List<Row>();ReadBlock(runs,result,0);return result;
+    }
+    internal static List<Row> Rows(OcrResult result,int scale){
+        var lines=new List<Row>();
+        foreach(var line in result.Lines){
+            var row=new Row();
+            foreach(var word in line.Words){
+                var b=word.BoundingRect;
+                if(word.Text.Length==0||word.Text.Length>256)continue;
+                row.Add(new Token((int)(b.X/scale),(int)(b.Y/scale),
+                    (int)Math.Ceiling(b.Right/scale),(int)Math.Ceiling(b.Bottom/scale),word.Text));
+            }
+            if(row.words.Count>0)lines.Add(row);
+        }
+        if(result.TextAngle.HasValue&&Math.Abs(result.TextAngle.Value)>8)return lines;
+        return Order(lines);
+    }
     static int Main() {
         try {
             using (var input = new BinaryReader(Console.OpenStandardInput()))
@@ -91,19 +235,21 @@ internal static class TextReader {
                 if(w<1||h<1||w>OcrEngine.MaxImageDimension||h>OcrEngine.MaxImageDimension||w*(long)h>24000000) return 2;
                 byte[] pixels=input.ReadBytes(checked(w*h*4));
                 if(pixels.Length!=w*h*4)return 4;
+                int scale=SampleScale(pixels,w,h);
+                if(scale>1){
+                    pixels=Enlarge(pixels,w,h,scale);w*=scale;h*=scale;
+                }
                 using(var writer=new Windows.Storage.Streams.DataWriter()){
                 writer.WriteBytes(pixels);
                 using(var image=SoftwareBitmap.CreateCopyFromBuffer(writer.DetachBuffer(),BitmapPixelFormat.Bgra8,w,h,BitmapAlphaMode.Ignore)){
                     var result=Recognize(image);if(result==null)return 3;
                     int row=0;
-                    foreach(var line in result.Lines) {
-                        foreach(var word in line.Words){
-                            var b=word.BoundingRect;
-                            if(word.Text.Length==0 || word.Text.Length>256)continue;
-                            output.Write((int)b.X);output.Write((int)b.Y);
-                            output.Write((int)Math.Ceiling(b.Width));output.Write((int)Math.Ceiling(b.Height));
-                            output.Write(row);output.Write(word.Text.Length);
-                            output.Write(Encoding.Unicode.GetBytes(word.Text));
+                    foreach(var line in Rows(result,scale)) {
+                        foreach(var word in line.words){
+                            output.Write(word.x);output.Write(word.y);
+                            output.Write(word.r-word.x);output.Write(word.b-word.y);
+                            output.Write(row);output.Write(word.text.Length);
+                            output.Write(Encoding.Unicode.GetBytes(word.text));
                         }
                         row++;
                     }
