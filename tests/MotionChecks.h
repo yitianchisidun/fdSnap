@@ -52,6 +52,30 @@ int motionChecks(bool movie,bool sliders=false,bool launchDemo=false){
     if(!RegisterClassW(&spec))return 90;
     prefs=createPreferences(spec.lpszClassName);
     if(!prefs||!canvas.create(px(W),px(H)))return 91;
+    // A new surface must repaint the complete page, even when the previous
+    // exposure was a partial update or a client appeared during a transition.
+    if(!SetWindowPos(prefs,nullptr,0,0,px(W),px(H),SWP_NOACTIVATE|SWP_NOMOVE|SWP_NOZORDER))return 742;
+    for(int mode=0;mode<2;mode++){
+        glass=mode!=0;page=3;
+        for(int i=0;i<6;i++){
+            if(i%3==0){
+                SendMessageW(prefs,WM_SIZE,SIZE_MINIMIZED,0);
+                if(canvas.dc||typeLayer.target||ticking)return 743;
+                SendMessageW(prefs,WM_SIZE,SIZE_RESTORED,MAKELPARAM(px(W),px(H)));
+            }else if(i%3==1){
+                SendMessageW(prefs,WM_SHOWWINDOW,FALSE,0);
+                if(canvas.dc||glyph[0])return 744;
+                SendMessageW(prefs,WM_SHOWWINDOW,TRUE,0);
+            }else{
+                canvas.clear();partial=true;
+                SendMessageW(prefs,WM_ACTIVATE,WA_ACTIVE,0);
+            }
+            SendMessageW(prefs,WM_PAINT,0,0);GdiFlush();
+            if(!canvas.pixels||canvas.w!=px(W)||canvas.h!=px(H)||!glyph[0]||
+               hit({px(708),px(153)})!=43||luminance(canvas.pixels[px(48)*canvas.w+px(430)])<215)return 745;
+        }
+    }
+    endMotion();page=0;glass=true;sampleClock=0;
     int arrivalResult=arrivalChecks(launchDemo);
     if(arrivalResult)return arrivalResult;
     if(launchDemo){
@@ -174,6 +198,8 @@ int motionChecks(bool movie,bool sliders=false,bool launchDemo=false){
         stream=CreateFileW(L"motion.bgra",GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
         if(stream==INVALID_HANDLE_VALUE)return 92;
     }
+    Surface slideReference;
+    ULONGLONG slideStart=0;
     int64_t times[315]{};
     LARGE_INTEGER hz,begin,end;QueryPerformanceFrequency(&hz);
     for(int f=0;f<315;f++){
@@ -211,8 +237,22 @@ int motionChecks(bool movie,bool sliders=false,bool launchDemo=false){
                 POINT edge{(r.left+r.right)/2,(dy>0?r.bottom-1:r.top)+dy};
                 if(hit(edge)!=24)return 574;
             }
-            for(int j=hi(0,-dy);j<arriving.h-hi(0,dy);j++)
-                if(memcmp(arriving.pixels+j*arriving.w,canvas.pixels+(area.top+j+dy)*canvas.w+area.left,
+            if(arriving.h!=px(8)||arriving.w!=wid(area))return 570;
+            // Reconstruct the complete unshifted page once, including the
+            // clipped edge. Compare every visible row in all successive frames.
+            if(slideStart!=slide.start){
+                slideStart=slide.start;
+                if(!slideReference.create(wid(area),hgt(area)))return 570;
+                for(int j=0;j<hgt(area);j++){
+                    int y=j+dy;
+                    auto src=y<0?arriving.pixels+j*arriving.w:
+                        y>=hgt(area)?arriving.pixels+(j-hgt(area)+arriving.h)*arriving.w:
+                        canvas.pixels+(area.top+y)*canvas.w+area.left;
+                    CopyMemory(slideReference.pixels+j*arriving.w,src,arriving.w*sizeof(U));
+                }
+            }
+            for(int j=hi(0,-dy);j<hgt(area)-hi(0,dy);j++)
+                if(memcmp(slideReference.pixels+j*arriving.w,canvas.pixels+(area.top+j+dy)*canvas.w+area.left,
                           arriving.w*sizeof(U)))return 571;
         }else if(!slide.active&&arriving.dc)return 572;
         if(f==27){
@@ -225,6 +265,7 @@ int motionChecks(bool movie,bool sliders=false,bool launchDemo=false){
         if(f==149&&(softDim||!snap))return 97;
         if(f==202&&page!=3)return 98;
         if(f==261&&rate!=3)return 99;
+        if(f==314)slideReference.clear();
         if(f==314&&(page!=0||slide.active||gesture.id!=-1||ticking))return 100;
         if(f==32&&!snapshot(canvas.bounds(),L"fdSnap-drag.png"))return 101;
         if(f==32&&(!gesture.down||abs(light(710,221)-light(727,221))>38))return 94;

@@ -317,7 +317,7 @@ void readImage(Pin* pin){
     pin->readId=j->id;
     HANDLE thread=CreateThread(nullptr,0,recognize,j,0,nullptr);
     if(thread){CloseHandle(thread);workerBusy=1;}
-    else{pin->readId=0;SecureZeroMemory(j->data,w*h*4);HeapFree(GetProcessHeap(),0,j);}
+    else{pin->readId=0;disposeJob(j);}
 }
 void readFailed(int id){
     for(int i=0;i<count;i++){

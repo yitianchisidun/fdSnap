@@ -2,7 +2,7 @@ using System;
 using System.IO;
 using System.Collections.Generic;
 using System.Text;
-using System.Runtime.InteropServices.WindowsRuntime;
+using System.Runtime.InteropServices;
 using Windows.Media.Ocr;
 using Windows.Graphics.Imaging;
 using Windows.Globalization;
@@ -109,7 +109,7 @@ internal static class TextReader {
     // preserve narrow glyphs. Cap the extra output at 2.56 million pixels.
     internal static byte[] Enlarge(byte[] src,int w,int h,int scale){
         int stride=w*scale,n=scale*2,area=n*n;
-        byte[] dst=new byte[stride*h*scale*4],gray=new byte[w*h];
+        byte[] dst=new byte[stride*h*scale],gray=new byte[w*h];
         long sum=0;
         for(int i=0;i<gray.Length;i++){
             int p=i*4;
@@ -135,8 +135,7 @@ internal static class TextReader {
             for(int x=0;x<stride;x++){
                 int p=px[x],q=qx[x],dx=wx[x];
                 int a=gray[t+p]*(n-dx)+gray[t+q]*dx,c=gray[b+p]*(n-dx)+gray[b+q]*dx;
-                int j=(y*stride+x)*4;
-                dst[j]=dst[j+1]=dst[j+2]=levels[(a*(n-dy)+c*dy+area/2)/area];dst[j+3]=255;
+                dst[y*stride+x]=levels[(a*(n-dy)+c*dy+area/2)/area];
             }
         }
         return dst;
@@ -231,11 +230,58 @@ internal static class TextReader {
         List<Row> lines=result==null?new List<Row>():Rows(result,scale);
 #if LOCAL_LINES
         if(result!=null&&result.TextAngle.HasValue&&Math.Abs(result.TextAngle.Value)>8)return lines;
+        if(source==null)return lines;
         try{return LocalLines.Read(source,w,h,lines);}
         catch(Exception){return lines;}
 #else
         return lines;
 #endif
+    }
+    [ComImport,Guid("5B0D3235-4DBA-4D44-865E-8F1D0E4FD04D"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMemoryBufferByteAccess {
+        void GetBuffer(out IntPtr data,out uint capacity);
+    }
+    internal const int LinePixelLimit=1200000;
+    internal static SoftwareBitmap Image(byte[] source,int w,int h,int scale,BinaryReader stream=null){
+        // Small color samples are retained for the line model. Enlarged and
+        // streamed samples only need luminance for the system recognizer.
+        byte[] data=scale>1?Enlarge(source,w,h,scale):source;
+        bool gray=scale>1||stream!=null;
+        var format=gray?BitmapPixelFormat.Gray8:BitmapPixelFormat.Bgra8;
+        var image=new SoftwareBitmap(format,w*scale,h*scale,BitmapAlphaMode.Ignore);
+        try{
+            using(var plane=image.LockBuffer(BitmapBufferAccessMode.Write))
+            using(var reference=plane.CreateReference()){
+                IntPtr buffer;uint capacity;
+                ((IMemoryBufferByteAccess)reference).GetBuffer(out buffer,out capacity);
+                var info=plane.GetPlaneDescription(0);
+                int row=gray?w*scale:w*4,rows=h*scale;
+                if(buffer==IntPtr.Zero||info.StartIndex<0||info.Stride<row||
+                   info.StartIndex+(long)(rows-1)*info.Stride+row>capacity)throw new InvalidDataException();
+                var start=IntPtr.Add(buffer,info.StartIndex);
+                if(stream!=null){
+                    // Large captures do not use either the resampler or local
+                    // line pass. Copy bounded pipe reads straight into the plane.
+                    int batch=info.Stride==row?Math.Max(1,65536/(4*row)):1;
+                    byte[] chunk=new byte[batch*row*4];
+                    for(int y=0;y<rows;y+=batch){
+                        int n=row*Math.Min(rows-y,batch),read=0;
+                        while(read<n*4){
+                            int got=stream.Read(chunk,read,n*4-read);
+                            if(got==0)throw new EndOfStreamException();
+                            read+=got;
+                        }
+                        for(int i=0;i<n;i++){
+                            int p=i*4;
+                            chunk[i]=(byte)((chunk[p]*29+chunk[p+1]*150+chunk[p+2]*77+128)>>8);
+                        }
+                        Marshal.Copy(chunk,0,IntPtr.Add(start,y*info.Stride),n);
+                    }
+                }else if(info.Stride==row)Marshal.Copy(data,0,start,data.Length);
+                else for(int i=0;i<rows;i++)Marshal.Copy(data,i*row,IntPtr.Add(start,i*info.Stride),row);
+            }
+            return image;
+        }catch{image.Dispose();throw;}
     }
     static int Main() {
         try {
@@ -243,33 +289,27 @@ internal static class TextReader {
             using (var output = new BinaryWriter(Console.OpenStandardOutput(), Encoding.Unicode)) {
                 int w=input.ReadInt32(), h=input.ReadInt32();
                 if(w<1||h<1||w>OcrEngine.MaxImageDimension||h>OcrEngine.MaxImageDimension||w*(long)h>24000000) return 2;
-                byte[] pixels=input.ReadBytes(checked(w*h*4));
-                if(pixels.Length!=w*h*4)return 4;
-                byte[] source=pixels;
-                int scale=SampleScale(pixels,w,h);
-                if(scale>1){
-                    pixels=Enlarge(pixels,w,h,scale);w*=scale;h*=scale;
-                }
-                using(var writer=new Windows.Storage.Streams.DataWriter()){
-                writer.WriteBytes(pixels);
-                using(var image=SoftwareBitmap.CreateCopyFromBuffer(writer.DetachBuffer(),BitmapPixelFormat.Bgra8,w,h,BitmapAlphaMode.Ignore)){
-                    var result=Recognize(image);
-                    var lines=Finish(source,w/scale,h/scale,result,scale);
-                    if(result==null&&lines.Count==0)return 3;
-                    int row=0;
-                    foreach(var line in lines) {
-                        foreach(var word in line.words){
-                            output.Write(word.x);output.Write(word.y);
-                            output.Write(word.r-word.x);output.Write(word.b-word.y);
-                            output.Write(row);output.Write(word.text.Length);
-                            output.Write(Encoding.Unicode.GetBytes(word.text));
-                        }
-                        row++;
+                bool direct=w*h>LinePixelLimit;
+                byte[] pixels=direct?null:input.ReadBytes(checked(w*h*4));
+                if(!direct&&pixels.Length!=w*h*4)return 4;
+                int scale=direct?1:SampleScale(pixels,w,h);
+                OcrResult result;
+                using(var image=Image(pixels,w,h,scale,direct?input:null))result=Recognize(image);
+                var lines=Finish(pixels,w,h,result,scale);
+                if(result==null&&lines.Count==0)return 3;
+                int row=0;
+                foreach(var line in lines) {
+                    foreach(var word in line.words){
+                        output.Write(word.x);output.Write(word.y);
+                        output.Write(word.r-word.x);output.Write(word.b-word.y);
+                        output.Write(row);output.Write(word.text.Length);
+                        output.Write(Encoding.Unicode.GetBytes(word.text));
                     }
+                    row++;
                 }
-            }
             }
             return 0;
-        } catch(Exception){return 5;}
+        } catch(EndOfStreamException){return 4;}
+        catch(Exception){return 5;}
     }
 }

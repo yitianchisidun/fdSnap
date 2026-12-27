@@ -75,25 +75,22 @@ internal static class ReaderChecks {
         }
         var watch=System.Diagnostics.Stopwatch.StartNew();
         if(scale!=1)scale=TextReader.SampleScale(data,w,h);
-        using(var wr=new Windows.Storage.Streams.DataWriter()){
-            wr.WriteBytes(scale==1?data:TextReader.Enlarge(data,w,h,scale));
-            using(var img=SoftwareBitmap.CreateCopyFromBuffer(wr.DetachBuffer(),BitmapPixelFormat.Bgra8,w*scale,h*scale,BitmapAlphaMode.Ignore)){
-                var res=TextReader.Recognize(img);
-                if(res==null)throw new Exception("Missing local OCR engine");
-                var output=new StringBuilder();
-                if(scale==1){
-                    foreach(var line in res.Lines)foreach(var word in line.Words)output.Append(word.Text);
-                }else{
-                    foreach(var line in TextReader.Finish(data,w,h,res,scale))foreach(var word in line.words){
-                        if(word.x<0||word.y<0||word.r>w||word.b>h)throw new Exception("source coordinates");
-                        output.Append(word.text);
-                    }
+        using(var img=TextReader.Image(data,w,h,scale)){
+            var res=TextReader.Recognize(img);
+            if(res==null)throw new Exception("Missing local OCR engine");
+            var output=new StringBuilder();
+            if(scale==1){
+                foreach(var line in res.Lines)foreach(var word in line.Words)output.Append(word.Text);
+            }else{
+                foreach(var line in TextReader.Finish(data,w,h,res,scale))foreach(var word in line.words){
+                    if(word.x<0||word.y<0||word.r>w||word.b>h)throw new Exception("source coordinates");
+                    output.Append(word.text);
                 }
-                string expected=(String.Concat(left)+(columns?String.Concat(right):"")).Replace(" ","");
-                int edits=Distance(expected,output.ToString().Replace(" ",""));
-                Console.WriteLine("px={0} columns={1} scale={2} edits={3}/{4} ms={5}",
-                    px,columns,scale,edits,expected.Length,watch.ElapsedMilliseconds);
             }
+            string expected=(String.Concat(left)+(columns?String.Concat(right):"")).Replace(" ","");
+            int edits=Distance(expected,output.ToString().Replace(" ",""));
+            Console.WriteLine("px={0} columns={1} scale={2} edits={3}/{4} ms={5}",
+                px,columns,scale,edits,expected.Length,watch.ElapsedMilliseconds);
         }
     }
     static void Main(string[] args){

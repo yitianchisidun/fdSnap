@@ -110,11 +110,83 @@ ULONGLONG clockMs(){
     return ULONGLONG(now.QuadPart*1000/hz.QuadPart);
 }
 bool animated(){return simulated||motion();}
+// Use a single outstanding, display-paced wakeup during segment travel.
+// No global timer resolution changes, background thread or idle polling.
+struct FrameClock {
+    HANDLE timer=nullptr;
+    HMONITOR monitor=nullptr;
+    int rate=60;
+    bool enabled=false;
+    LONGLONG next=0,frequency=0;
+    void stop(){
+        if(timer){CloseHandle(timer);timer=nullptr;}
+    }
+    bool arm(){
+        LARGE_INTEGER t,due;
+        QueryPerformanceCounter(&t);
+        LONGLONG step=frequency/rate;
+        if(next<t.QuadPart-step)next=t.QuadPart;
+        next+=step;
+        if(next<=t.QuadPart)next+=step;
+        due.QuadPart=-((next-t.QuadPart)*10000000/frequency+1);
+        return SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE)!=FALSE;
+    }
+    bool start(){
+        if(!enabled||segStart(gesture.id)<0)return false;
+        // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION is optional on early builds.
+        timer=CreateWaitableTimerExW(nullptr,nullptr,2,TIMER_MODIFY_STATE|SYNCHRONIZE);
+        if(!timer)return false;
+        HMONITOR current=MonitorFromWindow(prefs,MONITOR_DEFAULTTONEAREST);
+        if(!monitor||current!=monitor){
+            MONITORINFOEXW info{};info.cbSize=sizeof(info);
+            DEVMODEW mode{};mode.dmSize=sizeof(mode);
+            rate=60;
+            if(GetMonitorInfoW(current,&info)&&EnumDisplaySettingsW(info.szDevice,ENUM_CURRENT_SETTINGS,&mode)&&
+               mode.dmDisplayFrequency>=30)rate=lo(144,int(mode.dmDisplayFrequency));
+            monitor=current;
+        }
+        LARGE_INTEGER hz;QueryPerformanceFrequency(&hz);frequency=hz.QuadPart;next=0;
+        if(arm())return true;
+        stop();return false;
+    }
+    bool message(MSG& event){
+        while(timer){
+            DWORD status=MsgWaitForMultipleObjectsEx(1,&timer,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+            if(status==WAIT_OBJECT_0){
+                if(!arm()){
+                    stop();ticking=SetTimer(prefs,motionTimer,15,nullptr)!=0;
+                }
+                // A slow paint must not starve a reversal, release or quit.
+                if(PeekMessageW(&event,nullptr,0,0,PM_REMOVE))return true;
+                SendMessageW(prefs,WM_TIMER,motionTimer,0);
+                UpdateWindow(prefs);
+                return false;
+            }
+            if(status==WAIT_FAILED){stop();ticking=SetTimer(prefs,motionTimer,15,nullptr)!=0;break;}
+            if(PeekMessageW(&event,nullptr,0,0,PM_REMOVE))return true;
+        }
+        return false;
+    }
+} frames;
+bool nextEvent(MSG& event){
+    while(frames.timer){
+        if(frames.message(event))return event.message!=WM_QUIT;
+    }
+    return GetMessageW(&event,nullptr,0,0)>0;
+}
 void schedule(){
-    if(!simulated&&prefs&&animated()&&!ticking)ticking=SetTimer(prefs,motionTimer,15,nullptr)!=0;
+    if(simulated||!prefs||!animated())return;
+    if(ticking&&!frames.timer&&frames.enabled&&segStart(gesture.id)>=0){
+        if(frames.start())KillTimer(prefs,motionTimer);
+    }else if(!ticking)ticking=frames.start()||SetTimer(prefs,motionTimer,15,nullptr)!=0;
+}
+void stopClock(){
+    if(frames.timer)frames.stop();
+    else if(prefs&&ticking)KillTimer(prefs,motionTimer);
+    ticking=false;
 }
 void endMotion(){
-    if(prefs&&ticking)KillTimer(prefs,motionTimer);
+    stopClock();
     paintedShift=0;
     arrival={};ticking=partial=false;gesture={};slide={};arriving.clear();pressed=-1;
 }
@@ -128,7 +200,7 @@ void tick(ULONGLONG now){
         if(!gesture.down&&!alive)gesture={};
         moving|=alive;
     }
-    if(!moving&&ticking){KillTimer(prefs,motionTimer);ticking=false;}
+    if(!moving&&ticking)stopClock();
 }
 float navPosition(ULONGLONG now){
     return tabId(gesture.id)&&gesture.down&&gesture.dragged?gesture.at:slide.position(now);
@@ -224,14 +296,30 @@ int bodyShift(ULONGLONG now){
 }
 void transition(HDC dc,ULONGLONG now,bool railOnly=false){
     if(dc!=canvas.dc)return;
-    // A rail repaint never touches pageBody(). After rounding, many consecutive
-    // frames share the exact same text offset. Keep those pixels in place.
-    if(railOnly&&slide.active&&arriving.dc&&paintedShift==bodyShift(now))return;
+    // Slide the existing pixels in place. The only source rows that can
+    // disappear beyond the clip are the first or last eight DIPs. Preserve
+    // those rows until the animation settles, including interrupted slides.
+    int old=railOnly?paintedShift:0;
+    int dy=bodyShift(now);
+    if(railOnly&&old==dy)return;
     paintedShift=0;
-    if(!slide.active||!arriving.dc)return;
-    RECT a=pageBody();int dy=bodyShift(now);
-    if(arriving.w!=wid(a)||arriving.h!=hgt(a)||a.right>canvas.w||a.bottom>canvas.h)return;
-    if(!BitBlt(dc,a.left,a.top+hi(0,dy),wid(a),hgt(a)-abs(dy),arriving.dc,0,hi(0,-dy),SRCCOPY))return;
+    if(!slide.active||page==slide.previous)return;
+    RECT a=pageBody();
+    int n=wid(a),h=hgt(a),pad=px(8);
+    if(a.right>canvas.w||a.bottom>canvas.h||pad>=h)return;
+    if(!railOnly){
+        if((!arriving.dc||arriving.w!=n||arriving.h!=pad)&&!arriving.create(n,pad))return;
+        int y=page>slide.previous?a.bottom-pad:a.top;
+        if(!BitBlt(arriving.dc,0,0,n,pad,dc,a.left,y,SRCCOPY)){arriving.clear();return;}
+    }
+    if(!arriving.dc||old==dy)return;
+    int first=hi(0,-lo(old,dy)),last=h-hi(0,hi(old,dy));
+    bool ok=BitBlt(dc,a.left,a.top+first+dy,n,last-first,dc,a.left,a.top+first+old,SRCCOPY)!=FALSE;
+    if(ok&&old>0&&dy<old)
+        ok=BitBlt(dc,a.left,a.bottom-old+dy,n,old-dy,arriving.dc,0,pad-old,SRCCOPY)!=FALSE;
+    if(ok&&old<0&&dy>old)
+        ok=BitBlt(dc,a.left,a.top,n,dy-old,arriving.dc,0,-dy,SRCCOPY)!=FALSE;
+    if(!ok){arriving.clear();return;}
     paintedShift=dy;
     if(dy>0)fillSolid(dc,{a.left,a.top,a.right,a.top+dy},paperColor);
     if(dy<0)fillSolid(dc,{a.left,a.bottom+dy,a.right,a.bottom},paperColor);

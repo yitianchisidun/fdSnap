@@ -97,6 +97,7 @@ struct Buffer {
 Surface before,after,turned,backup;
 RECT source{},targetBounds{};
 HWND control=nullptr,targetWindow=nullptr,receiver=nullptr;
+CaptureEdge::Outline edge;
 bool horizontal=false,reverse=false,automatic=false,paused=false,blocked=false,dialog=false;
 int still=0,bad=0,hoverIndex=-1,pressedIndex=-1;
 float contact=-1;
@@ -133,7 +134,7 @@ bool placePanel(RECT area,RECT selection,int dpi,RECT& bounds){
 #include "StitchPreview.h"
 void stop(){
     if(writing)return;
-    closeOverview();
+    edge.close();closeOverview();
     panelDpi=96;
     if(control){auto w=control;control=nullptr;KillTimer(w,1);DestroyWindow(w);}
     before.clear();after.clear();turned.clear();backup.clear();buffer.clear();
@@ -171,6 +172,7 @@ bool sampleFrame(Surface& dst){
 }
 void pause(bool value){
     paused=value;automatic=false;
+    edge.tint(paused?RGB(217,145,42):Theme::brush(Theme::primary(0x4778b7)));
     if(!control)return;
     if(value)KillTimer(control,1);
     else if(!SetTimer(control,1,235,nullptr))paused=blocked=true;
@@ -205,11 +207,12 @@ bool saveScroll(){
     if(!thread){delete task;say(control,L"无法启动保存任务。");return false;}
     writing=true;pendingExports++;CloseHandle(thread);
     if(overview)ShowWindow(overview,SW_HIDE);
-    ShowWindow(control,SW_HIDE);return true;
+    edge.close();ShowWindow(control,SW_HIDE);ExportStatus::begin(L"正在保存长截图");return true;
 }
 void finishSave(bool ok){
     writing=dialog=false;
     if(ok){stop();return;}
+    edge.show(source,monitor,panelDpi,RGB(217,145,42));
     ShowWindow(control,SW_SHOW);updateOverview();InvalidateRect(control,nullptr,FALSE);
 }
 void poll(){
@@ -255,6 +258,10 @@ void act(int id){
         else{
             if(horizontal)reverse=!reverse;
             horizontal=!horizontal;
+            if((horizontal||reverse)&&!turned.dc&&!turned.create(after.h,after.w)){
+                stop();say(host,L"无法分配长截图转向缓冲区。");return;
+            }
+            if(!horizontal&&!reverse)turned.clear();
             if(!buffer.begin(after,horizontal)){stop();return;}
             if(reverse)CopyMemory(buffer.data,rowsOf(after),size_t(buffer.w)*buffer.h*4);
             CopyMemory(before.pixels,buffer.data,size_t(buffer.w)*buffer.h*4);updateOverview();
@@ -312,7 +319,7 @@ void paint(HDC out){
     }
     label(top,size,compact?12:14,MenuStyle::ink,true);
     LPCWSTR hint=blocked?L"已停止采集":bad>=3?L"请回滚至重叠区":paused?L"已暂停":automatic?L"自动滚动中":buffer.n?L"已拼接，继续滚动":horizontal?(reverse?L"请向左滚动":L"请向右滚动"):(reverse?L"请向上滚动":L"请向下滚动");
-    label(bottom,expanded?L"收起预览":compact?L"点击预览":hint,compact?12:MenuStyle::font,MenuStyle::secondary);
+    label(bottom,expanded?L"已暂停 · 收起":compact&&buffer.n&&!paused&&!blocked&&!automatic&&bad<3?L"已拼接":hint,compact?12:MenuStyle::font,MenuStyle::secondary);
     const WCHAR* items[]={horizontal?(reverse?L"向左":L"向右"):(reverse?L"向上":L"向下"),
         automatic?L"停止":L"自动",paused?L"继续":L"暂停",L"撤回",L"复制",L"保存",L"贴图",L"取消"};
     for(int i=0;i<8;i++){
@@ -380,7 +387,7 @@ void start(){
     if(!placePanel(area,region,display.dpi,bounds)){
         say(screen,L"请在框外预留 64 像素放置长截图工具条。");return;
     }
-    if(!before.create(width,height)||!after.create(width,height)||!turned.create(height,width)){
+    if(!before.create(width,height)||!after.create(width,height)){
         stop();say(screen,L"长截图内存不足。");return;
     }
     WNDCLASSW cls{};cls.lpfnWndProc=proc;cls.hInstance=instance;cls.lpszClassName=L"fdSnap.Stitch";cls.hCursor=LoadCursorW(nullptr,IDC_HAND);
@@ -398,6 +405,7 @@ void start(){
     }
     HRGN round=CreateRoundRectRgn(0,0,wid(bounds)+1,hgt(bounds)+1,px(2*MenuStyle::radius),px(2*MenuStyle::radius));
     if(round&&!SetWindowRgn(control,round,FALSE))DeleteObject(round);
+    edge.show(source,monitor,panelDpi,Theme::brush(Theme::primary(0x4778b7)));
     ShowWindow(control,SW_SHOW);SetForegroundWindow(control);updateOverview();
     if(!SetTimer(control,1,235,nullptr))stop();
 }

@@ -10,6 +10,71 @@ int featureChecks(){
         SaveTask t{};borrowCrop(t,img,img.bounds());StringCchCopyW(t.path,kMax,name);
         GdiFlush();return writePng(&t);
     };
+    {
+        RECT work{-1920,0,0,1080},src{-1770,64,-410,952},hit{};
+        auto box=MoviePreview::place(src,work,244,180,10);
+        if(IsRectEmpty(&box)||IntersectRect(&hit,&box,&src))return 824;
+        MONITORINFO mi{sizeof mi};mi.rcMonitor=mi.rcWork={0,0,1440,900};
+        movie.area={0,0,640,360};movie.quality=1;
+        Surface photo;if(!photo.create(640,360))return 825;
+        for(int y=0;y<360;y++)for(int x=0;x<640;x++){
+            float v=140.f+.16f*x+52.f*sinf(x*.009f);
+            U c=blend(0x96d7ed,0xf9cfa1,limit((360-y)*256/225,0,256));
+            if((x-472)*(x-472)+(y-228)*(y-228)<1800)c=0xfff4d5;
+            if(360-y>v)c=blend(0x406081,0x91b6c4,x*256/640);
+            if(360-y>267-43*sinf(x*.013f+1.f))c=blend(0x1c374b,0x487887,x*256/640);
+            photo.pixels[y*640+x]=c;
+        }
+        auto pump=[](){
+            MSG m;while(PeekMessageW(&m,MoviePreview::view,MoviePreview::ready,MoviePreview::held,PM_REMOVE))DispatchMessageW(&m);
+        };
+        int scales[]={96,144,192};for(int scale:scales){
+            movie.gif=scale==144;
+            MoviePreview::open(mi,scale);
+            HWND view=MoviePreview::view;
+            if(!view||MoviePreview::pauseOnly||!movie.preview)return 826;
+            movie.preview((DWORD*)photo.pixels,640,360,9);
+            movie.preview((DWORD*)photo.pixels,640,360,10);pump();
+            if(MoviePreview::thumb.busy||MoviePreview::lastSecond!=9)return 827;
+            movie.preview((DWORD*)photo.pixels,640,360,61);pump();
+            if(MoviePreview::lastSecond!=61||!FloatingPanel::present(view,MoviePreview::face))return 828;
+            auto pic=MoviePreview::picture;
+            auto& panel=MoviePreview::face;
+            if((panel.pixels[(pic.top+1)*panel.w+pic.left]>>24)!=255||panel.pixels[0]!=0)return 829;
+            POINT p{MoviePreview::px(153),MoviePreview::px(157)};
+            SendMessageW(view,WM_MOUSEMOVE,0,MAKELPARAM(p.x,p.y));
+            if(MoviePreview::hot!=1||MoviePreview::hit({MoviePreview::px(206),p.y})!=2)return 830;
+            MoviePreview::toggle();if(!movie.paused)return 831;
+            if(scale==144&&!dump(panel,L"fdSnap-live-paused.png"))return 832;
+            MoviePreview::toggle();if(movie.paused)return 833;
+            if(scale==96&&!dump(panel,L"fdSnap-live-running.png"))return 834;
+            MoviePreview::hide();MoviePreview::close();if(movie.preview||panel.dc||MoviePreview::stripBase.dc)return 835;
+        }
+        movie.area=mi.rcMonitor;MoviePreview::open(mi,96);
+        if(!MoviePreview::pauseOnly||IsWindowVisible(MoviePreview::view))return 836;
+        MoviePreview::close();photo.clear();
+        ExportStatus::begin(L"正在保存 MP4");
+        if(!ExportStatus::panel)return 837;
+        ExportStatus::paint(2500);
+        if(!dump(ExportStatus::face,L"fdSnap-draining.png"))return 838;
+        InterlockedExchange(&ExportStatus::percent,68);
+        ExportStatus::paint(4000);
+        if(!dump(ExportStatus::face,L"fdSnap-export.png"))return 839;
+        ExportStatus::close();if(ExportStatus::panel||ExportStatus::face.dc)return 840;
+        WCHAR temp[MAX_PATH],a[MAX_PATH],b[MAX_PATH];
+        if(!GetTempPathW(MAX_PATH,temp)||!GetTempFileNameW(temp,L"fds",0,a)||!GetTempFileNameW(temp,L"fds",0,b))return 841;
+        HANDLE file=CreateFileW(a,GENERIC_WRITE,0,nullptr,OPEN_EXISTING,0,nullptr);DWORD n;
+        if(file==INVALID_HANDLE_VALUE||!WriteFile(file,"fdSnap",6,&n,nullptr)||n!=6)return 842;
+        CloseHandle(file);
+        HANDLE lock=CreateFileW(b,GENERIC_READ,0,nullptr,OPEN_EXISTING,0,nullptr);
+        if(lock==INVALID_HANDLE_VALUE||!MovieExport::copyAcross(a,b)||!exists(a)||!exists(b))return 843;
+        CloseHandle(lock);
+        if(MovieExport::copyAcross(a,b)||exists(a)||!exists(b)||ExportStatus::percent!=99)return 844;
+        if(MovieExport::move(b,a)||exists(b))return 845;
+        file=CreateFileW(a,GENERIC_READ,0,nullptr,OPEN_EXISTING,0,nullptr);
+        char bytes[6];if(file==INVALID_HANDLE_VALUE||!ReadFile(file,bytes,6,&n,nullptr)||n!=6||memcmp(bytes,"fdSnap",6))return 846;
+        CloseHandle(file);DeleteFileW(a);
+    }
     for(int axis=0;axis<2;axis++){
         const int w=240,h=320;
         Surface current,flat,transposed;
@@ -62,6 +127,11 @@ int featureChecks(){
             for(int i=0;i<expectedView.w*expectedView.h;i++)
                 if((mini.pixels[i]&0xffffff)!=(expectedView.pixels[i]&0xffffff))return 818;
             mini.clear();
+            if(!axis&&!back){
+                Surface bar;if(!bar.create(Stitch::panelWidth,Stitch::panelHeight))return 847;
+                Stitch::paint(bar.dc);if(!dump(bar,L"fdSnap-scroll-live.png"))return 848;
+                bar.clear();
+            }
             SaveTask task{};Stitch::borrowScroll(task);task.replace=true;
             StringCchPrintfW(task.path,kMax,L"fdSnap-scroll-%d-%d.png",axis,back);
             if(!writePng(&task))return 819;

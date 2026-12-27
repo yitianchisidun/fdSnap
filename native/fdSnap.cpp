@@ -329,8 +329,15 @@ struct Job{bool formula;int id,w,h;U data[1];};
 bool exact(HANDLE h,void* p,DWORD bytes){
     DWORD n=0;while(bytes){if(!ReadFile(h,p,bytes,&n,nullptr)||!n)return false;bytes-=n;p=(BYTE*)p+n;}return true;
 }
+void disposeJob(Job*& j){
+    if(!j)return;
+    SecureZeroMemory(j->data,size_t(j->w)*j->h*4);
+    HeapFree(GetProcessHeap(),0,j);j=nullptr;
+}
 DWORD WINAPI recognize(LPVOID param){
     auto j=(Job*)param;
+    const int jobId=j->id,width=j->w,height=j->h;
+    const bool formula=j->formula;
     auto found=makeWords();
     if(found){found->id=j->id;found->formula=j->formula;}
     SECURITY_ATTRIBUTES sa={sizeof(sa),nullptr,TRUE};
@@ -359,15 +366,17 @@ DWORD WINAPI recognize(LPVOID param){
             CloseHandle(inR);inR=nullptr;CloseHandle(outW);outW=nullptr;
             DWORD n=0,bytes=8+j->w*j->h*4;
             bool sent=WriteFile(inW,&j->w,bytes,&n,nullptr)&&n==bytes;
-            CloseHandle(inW);inW=nullptr;
+            // The synchronous pipe write is complete. Do not retain a second
+            // screen-sized buffer while waiting for inference or its timeout.
+            CloseHandle(inW);inW=nullptr;disposeJob(j);
             while(sent&&found->count<WordPages::limit){
                 int v[6];if(!exact(outR,v,sizeof v)||v[5]<1||v[5]>256)break;
                 if(!found->items.reserve(found->count)){found->count=0;break;}
                 Word& w=found->items[found->count];
                 if(!exact(outR,w.text,v[5]*2))break;
                 w.text[v[5]]=0;
-                if(!j->formula&&(v[0]<0||v[1]<0||v[0]>=j->w||v[1]>=j->h||v[2]<1||v[3]<1||v[2]>4096||v[3]>4096))continue;
-                w.r={v[0],v[1],lo(j->w,v[0]+v[2]),lo(j->h,v[1]+v[3])};w.n=v[5];w.line=v[4];found->count++;
+                if(!formula&&(v[0]<0||v[1]<0||v[0]>=width||v[1]>=height||v[2]<1||v[3]<1||v[2]>4096||v[3]>4096))continue;
+                w.r={v[0],v[1],lo(width,v[0]+v[2]),lo(height,v[1]+v[3])};w.n=v[5];w.line=v[4];found->count++;
             }
             CloseHandle(outR);outR=nullptr;
             DWORD status=0;
@@ -378,8 +387,7 @@ DWORD WINAPI recognize(LPVOID param){
         }
     }
     HANDLE handles[]={inR,inW,outR,outW};for(HANDLE h:handles)if(h)CloseHandle(h);
-    int jobId=j->id;
-    SecureZeroMemory(j->data,j->w*j->h*4);HeapFree(GetProcessHeap(),0,j);
+    disposeJob(j);
     if(!PostMessageW(host,Result,(WPARAM)jobId,(LPARAM)found))discardWords(found);
     return 0;
 }
@@ -393,7 +401,7 @@ void recognizeLater(){
     j->formula=pendingFormula;pendingFormula=false;j->w=w;j->h=h;j->id=generation;GdiFlush();
     for(int y=0;y<h;y++)CopyMemory(j->data+w*y,frame.pixels+frame.w*(region.top+y)+region.left,w*4);
     bool math=j->formula;HANDLE thread=CreateThread(nullptr,0,recognize,j,0,nullptr);
-    if(thread){CloseHandle(thread);workerBusy=math?2:1;}else{SecureZeroMemory(j->data,w*h*4);HeapFree(GetProcessHeap(),0,j);}
+    if(thread){CloseHandle(thread);workerBusy=math?2:1;}else disposeJob(j);
 }
 int wordAt(POINT p,bool closest=false){
     if(changed||(!closest&&!PtInRect(&region,p)))return -1;
@@ -504,6 +512,8 @@ SaveTask* chooseFile(HWND owner){
     return t;
 }
 int pendingExports=0;
+extern bool recording;
+namespace ExportStatus {void begin(LPCWSTR);}
 constexpr UINT exported=WM_APP+31;
 DWORD WINAPI exportStill(LPVOID data){
     auto t=(SaveTask*)data;
@@ -511,7 +521,7 @@ DWORD WINAPI exportStill(LPVOID data){
     PostMessageW(host,exported,ok,0);return 0;
 }
 bool saveStill(HWND owner,Surface& image){
-    if(pendingExports){say(owner,L"正在保存图片，请稍后重试。");return false;}
+    if(pendingExports||saving||recording){say(owner,L"正在录制或保存，请稍后重试。");return false;}
     Surface view;
     if(!view.take(image,image.bounds())){view.clear();return false;}
     GdiFlush();auto t=chooseFile(owner);if(!t){view.clear();return false;}
@@ -519,7 +529,7 @@ bool saveStill(HWND owner,Surface& image){
     GdiFlush();t->alpha=true;
     HANDLE job=CreateThread(nullptr,0,exportStill,t,0,nullptr);
     if(!job){t->pixels.clear();delete t;return false;}
-    pendingExports++;CloseHandle(job);return true;
+    pendingExports++;CloseHandle(job);ExportStatus::begin(L"正在保存图片");return true;
 }
 void save(){
     if(saving||pendingExports)return;
@@ -530,7 +540,7 @@ void save(){
     if(h){
         CloseHandle(h);
         // Keep the frozen source alive for retry, without blocking the desktop.
-        ShowWindow(screen,SW_HIDE);
+        ShowWindow(screen,SW_HIDE);ExportStatus::begin(L"正在保存截图");
     }else{saving=false;t->pixels.clear();delete t;say(screen,L"无法启动保存任务。");}
 }
 // Both editors cover the entire distance between mouse events. Work in short
@@ -1236,8 +1246,9 @@ void recallArea(HWND w){
 namespace Delay {void cancel();}
 void capture(UINT launchChord=0,bool recall=false){
     Delay::cancel();
-    if(recording)return;
+    if(recording||MovieExport::choosing)return;
     if(IsWindowVisible(screen)||saving)return;
+    if(ExportStatus::panel){ExportStatus::close();DwmFlush();}
     if(IsWindowVisible(prefs)){ShowWindow(prefs,SW_HIDE);DwmFlush();}
     originX=GetSystemMetrics(SM_XVIRTUALSCREEN);originY=GetSystemMetrics(SM_YVIRTUALSCREEN);
     int width=GetSystemMetrics(SM_CXVIRTUALSCREEN),height=GetSystemMetrics(SM_CYVIRTUALSCREEN);
@@ -1819,14 +1830,23 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         else discardWords(found);
         return 0;
     }
+    if(m==MovieExport::draining&&recording){
+        MoviePreview::hide();
+        ExportStatus::begin(movie.gif?L"正在导出 GIF":L"正在导出 MP4");
+        return 0;
+    }
+    if(m==MovieExport::transferred){
+        pendingExports--;ExportStatus::finish(!wp);MovieExport::report((DWORD)wp);return 0;
+    }
     if(m==exported){
+        ExportStatus::finish(wp!=0);
         if(pendingExports)pendingExports--;
         if(Stitch::writing)Stitch::finishSave(wp!=0);
         if(!wp)say(Stitch::control?Stitch::control:host,L"保存图片失败，请检查目录或剩余空间。");
         return 0;
     }
     if(m==Saved){
-        saving=false;
+        ExportStatus::finish(wp!=0);saving=false;
         if(wp){lastArea.record();closeCapture();}
         else{
             ShowWindow(screen,SW_SHOW);SetForegroundWindow(screen);InvalidateRect(screen,nullptr,FALSE);
@@ -1876,7 +1896,7 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
             Delay::menuOpen=false;
         }return 0;
     }
-    if(m==WM_CLOSE){Delay::cancel();if(recording){quitting=true;SetEvent(movie.stop);return 0;}if(saving||pendingExports)return 0;Stitch::stop();Pins::clear();closeCapture();PostQuitMessage(0);return 0;}
+    if(m==WM_CLOSE){Delay::cancel();if(MovieExport::choosing)return 0;if(recording){quitting=true;SetEvent(movie.stop);return 0;}if(saving||pendingExports)return 0;ExportStatus::close();Stitch::stop();Pins::clear();closeCapture();PostQuitMessage(0);return 0;}
     return DefWindowProcW(w,m,wp,lp);
 }
 // Reproducible visual test, with no desktop access or OS preferences.
@@ -2147,7 +2167,8 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,LPWSTR args,int){
         if(!keysOK)say(prefs,L"部分快捷键冲突或已被占用。请在快捷键设置中更改标出的按键。");
     }
     MSG msg;
-    while(GetMessageW(&msg,nullptr,0,0)>0){
+    Pref::frames.enabled=true;
+    while(Pref::nextEvent(msg)){
         if(prefs&&IsWindowVisible(prefs)&&(msg.message==WM_KEYDOWN||msg.message==WM_SYSKEYDOWN)&&msg.hwnd==prefs){DispatchMessageW(&msg);continue;}
         if(Pref::Find::edit&&msg.hwnd==Pref::Find::edit){
             TranslateMessage(&msg);DispatchMessageW(&msg);continue;

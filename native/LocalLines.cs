@@ -130,7 +130,7 @@ internal static class LocalLines {
     }
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal static List<Row> Read(byte[] input,int w,int h,List<Row> original){
-        if(w*h>1200000||w<18||h<7||original.Count>48)return original;
+        if(w*h>TextReader.LinePixelLimit||w<18||h<7||original.Count>48)return original;
         int[] hist=new int[256];
         for(int i=0;i<w*h;i++)hist[Gray(input,i)]++;
         int bg=0;

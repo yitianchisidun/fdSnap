@@ -255,12 +255,17 @@ int surfaceChecks(bool movie){
         barMoving=true;panVelocity=0;panLift=j%2?.95f:-.95f;
         material(lighting,track,shade,false);
         if(!lighting.dc)return 272;
+        if(shade)return 849;
+        // Measure the moving highlight relative to the neutral sheet on
+        // this row. A fixed dark-theme threshold counts the entire sheet.
+        int floorLight=255;
+        for(int i=26;i<622;i++)floorLight=lo(floorLight,luminance(lighting.pixels[(fringe+1)*lighting.w+fringe+i]));
         int count=0;double center=0;
         for(int i=26;i<622;i++){
             U c=lighting.pixels[(fringe+1)*lighting.w+fringe+i];
             int saturation=abs(int(c&255)-int(c>>16&255));
             if(j<2&&saturation>6)return 276;
-            if(j<2?luminance(c)>112:saturation>12){center+=i;count++;}
+            if(j<2?luminance(c)>floorLight+6:saturation>12){center+=i;count++;}
         }
         if(count<10)return 277+j;
         if(j<2&&(j%2?center/count<345:center/count>305))return 273;
@@ -270,6 +275,11 @@ int surfaceChecks(bool movie){
     }
     if(!shot(atlas,L"fdSnap-light.png"))return 274;
     atlas.clear();barMoving=false;panLift=0;
+    // A broad mid-tone must remain distinguishable from charcoal through
+    // glass. Check the body, well away from contrast-dependent dispersion.
+    int darkLight=luminance(MenuStyle::frost(0x181818,false,false));
+    int midLight=luminance(MenuStyle::frost(0x999999,false,false));
+    if(darkLight<199||midLight<darkLight+12||midLight>235)return 850;
     // High-chroma backgrounds should not dye a sheet, even if it extends
     // far past the only blue edge of a small image.
     auto spread=[](U px){
@@ -493,7 +503,8 @@ int surfaceChecks(bool movie){
         if(luminance(compact.face.pixels[probe])<=luminance(compact.plate.pixels[probe]))return 558;
         compact.began=100;compact.from=compact.center(0);
         if(compact.position(155,1)<=compact.from||compact.position(155,1)>=compact.center(1)||
-           compact.position(210,1)!=compact.center(1))return 559;
+           compact.position(210,1)<=compact.position(155,1)||compact.position(210,1)>=compact.center(1)||
+           compact.position(100+Popup::Sheet::travelMs,1)!=compact.center(1))return 559;
         if(!menuTest(Pins::contextMenu(&samplePin),L"fdSnap-menu-dark.png",true,1))return menuFailure;
         canvas(0x121725,0xa8ddee);
     }
@@ -576,6 +587,38 @@ int surfaceChecks(bool movie){
                 if((atlas.pixels[pos]^dialog.face.pixels[pos])&0xffffff)painted++;
             }
             if(painted<60)return 224;
+            if(child==dialog.description)continue;
+            // Keyboard focus must follow the pressed shape. The strip outside
+            // the button must stay exactly as it was without keyboard focus.
+            Surface neutral;
+            if(!neutral.take(atlas,rect))return 226;
+            auto state=[&](UINT flags){
+                di.itemState=flags;
+                SetViewportOrgEx(atlas.dc,rect.left,rect.top,nullptr);
+                SendMessageW(win,WM_DRAWITEM,di.CtlID,(LPARAM)&di);
+                SetViewportOrgEx(atlas.dc,0,0,nullptr);GdiFlush();
+            };
+            UINT states[]={0,ODS_SELECTED};
+            for(UINT flags:states){
+                state(flags);
+                Surface plain;
+                if(!plain.take(atlas,rect))return 226;
+                state(flags|ODS_FOCUS);
+                int inset=dialog.px(flags?5:3),changed=0;
+                for(int y=0;y<plain.h;y++)for(int x=0;x<plain.w;x++){
+                    U diff=plain.pixels[y*plain.w+x]^atlas.pixels[(y+rect.top)*atlas.w+rect.left+x];
+                    if(!(diff&0xffffff))continue;
+                    if(x<inset||y<inset||x>=plain.w-inset||y>=plain.h-inset)return 227;
+                    changed++;
+                }
+                if(changed<20)return 228;
+                if(child==dialog.yes&&!k&&!shot(atlas,flags?L"fdSnap-pressed.png":L"fdSnap-focused.png"))return 229;
+                plain.clear();
+            }
+            state(ODS_FOCUS|ODS_NOFOCUSRECT);
+            for(int y=0;y<neutral.h;y++)
+                if(memcmp(neutral.pixels+y*neutral.w,atlas.pixels+(y+rect.top)*atlas.w+rect.left,neutral.w*4))return 230;
+            neutral.clear();
         }
         if(!shot(atlas,k?L"fdSnap-confirm.png":L"fdSnap-notice.png"))return 223;
         DestroyWindow(win);atlas.clear();
@@ -635,7 +678,7 @@ int surfaceChecks(bool movie){
         if(!showPanel()||pane.bottom>=bar.top||pane.top<0)return 246;
         hidePanel();
     }
-    // Inspect live selector travel in a dark and a light 200% toolbar.
+    // Inspect live selector travel on dark and light content at 200%.
     if(!atlas.create(760,324))return 287;
     region={120,40,1400,380};tool=Mask;
     for(int row=0;row<2;row++){

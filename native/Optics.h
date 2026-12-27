@@ -54,9 +54,9 @@ struct Optics {
             float incidence=pos(-.58f*nx-.82f*ny)+.43f*pos(.75f*nx+.66f*ny);
             if(menu){
                 float inside=Liquid::smooth((-d-.5f)/(1.85f*k));
-                ray.spec=BYTE(inside*edge*(9+incidence*26));
+                ray.spec=BYTE(inside*edge*(12+incidence*34));
                 ray.edge=BYTE(inside*ray.edge);
-            }else ray.spec=(BYTE)limit(int(1+edge*edge*edge*(35+incidence*168)),0,165);
+            }else ray.spec=(BYTE)limit(int(1+edge*edge*(26+incidence*144)),0,165);
         }
         return true;
     }
@@ -95,12 +95,12 @@ void material(Surface& dest,RECT box,bool& dark,bool menu){
     const int cols=(w+3)/4+7,rows=(h+3)/4+7;
     constexpr int maxCols=(84*Count+72)/4+7,maxRows=100;
     if(cols>maxCols||rows>maxRows){dest.clear();return;}
-    U raw[maxRows][maxCols],grid[maxRows][maxCols];int brightness=0,detail=0;
+    U raw[maxRows][maxCols],grid[maxRows][maxCols];int detail=0;
     GdiFlush();
     for(int j=0;j<rows;j++)for(int i=0;i<cols;i++){
         int x=limit(box.left+4*i-12,0,frame.w-1),y=limit(box.top+4*j-12,0,frame.h-1);
         U c=raw[j][i]=sampleCell(x,y);
-        int l=luminance(c);brightness+=l;
+        int l=luminance(c);
         if(i)detail+=abs(l-luminance(raw[j][i-1]));
     }
     // A separable, symmetric five-tap kernel suppresses ghost glyphs
@@ -131,10 +131,12 @@ void material(Surface& dest,RECT box,bool& dark,bool menu){
         }
         for(int j=0;j<rows;j++)CopyMemory(grid[j],raw[j],cols*sizeof(U));
     }
-    int mean=brightness/(rows*cols),contrast=limit(detail/(rows*cols),0,42);
-    dark=mean<(barMoving?(dark?127:109):MenuStyle::shadeThreshold);
+    int contrast=limit(detail/(rows*cols),0,42);
+    // Keep one ink polarity across the toolbar and all attached sheets.
+    // Only the local frost and refracted edge respond to the image.
+    dark=false;
     int shadow=(menu?11:9)+contrast/3;
-    const int core=barMoving?(menu?22:29):(menu?hi(7,20-contrast):hi(11,28-contrast));
+    const int core=barMoving?(menu?26:36):(menu?hi(8,23-contrast):hi(13,33-contrast));
     const float speed=Liquid::unit(fabsf(panVelocity)+fabsf(panLift));
     const int lift=barMoving?122+int(42*speed):79;
     auto tap=[&](int x,int y){return displayedPixel(limit(x,0,frame.w-1),limit(y,0,frame.h-1));};

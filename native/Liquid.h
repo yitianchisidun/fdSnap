@@ -172,7 +172,7 @@ bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float s
         if(d>-.5f){
             float tail=positive(d-(thumb?1.15f:1.6f)*scale*y*invY);
             float z=tail*tail*fall+1;
-            float opacity=(kind==Clear?.018f:thumb?.082f:kind==Key?.012f:kind==Selection?.013f:kind==Segment?.05f:.043f);
+            float opacity=(kind==Clear?.015f:thumb?.069f:kind==Key?.010f:kind==Selection?.011f:kind==Segment?.043f:.035f);
             opacity*=.7f+.3f*y*invY+.3f*press;
             opacity/=z*z;
             base=mix(base,0x0f1726,opacity);
@@ -247,9 +247,12 @@ bool lens(HDC dc,float cx,float cy,float width,float height,float radius,float s
             float material=thumb?.28f+.72f*press:kind==Hover?.53f+.47f*press:.11f+.89f*press;
             float reflection=(.16f+.84f*light)*rim*(.13f+.87f*material);
             if(kind!=Clear){
-                color=mix(color,0x172335,edge*(1-rim)*(.004f+.062f*press));
-                color=mix(color,0x172335,rim*(.012f+.15f*press)*(1-light));
+                color=mix(color,0x172335,edge*(1-rim)*(.003f+.039f*press));
+                color=mix(color,0x172335,rim*(.01f+.116f*press)*(1-light));
             }
+            // The inner shoulder reflects diffuse light independently of
+            // dispersion. No extra layer over the center or glyphs.
+            if(kind!=Primary&&kind!=Dark)reflection+=edge*(1-rim)*(.028f+.16f*press)*light;
             color=mix(color,0xffffff,reflection*(kind==Primary?.34f:1.f));
         }
         color=mix(color,0xffffff,glint*glint*(.011f+(kind==Dark?.04f:.12f)*press)*unit(.35f-.65f*y*invY));

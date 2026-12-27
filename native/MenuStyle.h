@@ -25,13 +25,19 @@ struct TintCurve {
     BYTE day[256]{},night[256]{};
     constexpr TintCurve(){
         for(int i=0;i<256;i++){
-            int a=256-10300/(i<249?250-i:1),b=256-10800/(i>25?i-24:1);
-            day[i]=BYTE(a<0?0:a>209?209:a);
+            // Preserve a gentle luminance slope. A constant floor turns all
+            // dark and mid-tone content into the same opaque grey.
+            int a=(209*256-220*i)/(i<249?250-i:1),b=256-10800/(i>25?i-24:1);
+            day[i]=BYTE(a<0?0:a>214?214:a);
             night[i]=BYTE(b<0?0:b>212?212:b);
         }
     }
 };
 constexpr TintCurve curve;
+constexpr int transmissionAlpha=44;
+int shellAlpha(U pixel,int transmission=transmissionAlpha){
+    return 255-transmission*limit((luminance(pixel)-135)*4,0,256)/256;
+}
 // Limit chroma in the diffused body without attenuating luminance detail.
 // The focused edge rays use unmodified source samples after this step.
 struct Transmission {

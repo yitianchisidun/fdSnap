@@ -65,43 +65,59 @@ struct TextCache {
                 cursor+=width;line=hi(line,hgt(slot.box));
             }
             h+=line;
-            Surface raster;
-            if(!raster.create(w,h)){clear();layer.flush(dc,zone);return;}
-            layer.used=0;
-            for(int i=0;i<count;i++)if(slots[i].row>=0){
-                auto& s=slots[i];auto& a=s.entry->key;
-                layer.add({s.col,s.row,s.col+wid(s.box),s.row+hgt(s.box)},a.text,a.size,0,a.bold,a.align);
-            }
-            layer.flush(raster.dc,raster.bounds(),true);GdiFlush();
-            for(int i=0;i<count;i++)if(slots[i].row>=0){
-                auto& s=slots[i];int width=wid(s.box),height=hgt(s.box);
-                auto& dst=s.entry->coverage;
-                // Crop transparent label margins once rather than scanning them
-                // every frame of navigation and segment motion.
-                RECT ink{width,height,0,0};
-                for(int y=0;y<height;y++){
-                    auto line=raster.pixels+(s.row+y)*w+s.col;
-                    int x=0;while(x<width&&(line[x]&255)==255)++x;
-                    if(x==width)continue;
-                    ink.left=lo(ink.left,x);ink.top=lo(ink.top,y);ink.bottom=y+1;
-                    x=width;while(x>ink.right&&(line[x-1]&255)==255)--x;
-                    ink.right=x;
+            auto fallback=[&](){
+                layer.used=0;
+                for(int i=0;i<count;i++){
+                    auto& b=slots[i];auto& a=b.entry->key;
+                    layer.add(b.box,a.text,a.size,b.ink,a.bold,a.align);
                 }
-                if(IsRectEmpty(&ink))ink={};
-                s.entry->ink=ink;
-                dst=(BYTE*)HeapAlloc(GetProcessHeap(),0,hi(1,wid(ink)*hgt(ink)));
-                if(!dst){
-                    layer.used=0;
-                    for(int j=0;j<count;j++){
-                        auto& b=slots[j];auto& a=b.entry->key;
-                        layer.add(b.box,a.text,a.size,b.ink,a.bold,a.align);
+                clear();layer.flush(dc,zone);
+            };
+            // Keep D2D's backing target and the DIB small even at 300% DPI.
+            // Split only between atlas rows, preserving integer glyph origins.
+            for(int begin=0;begin<missing;){
+                int top=slots[order[begin]].row,end=begin+1;
+                while(end<missing){
+                    const auto& next=slots[order[end]];
+                    if(next.row!=slots[order[end-1]].row&&
+                       (next.row-top+hgt(next.box))*w>150000)break;
+                    ++end;
+                }
+                int bottom=end==missing?h:slots[order[end]].row;
+                Surface raster;
+                if(!raster.create(w,bottom-top)){fallback();return;}
+                layer.used=0;
+                for(int q=begin;q<end;q++){
+                    int i=order[q];
+                    auto& s=slots[i];auto& a=s.entry->key;
+                    layer.add({s.col,s.row-top,s.col+wid(s.box),s.row-top+hgt(s.box)},a.text,a.size,0,a.bold,a.align);
+                }
+                layer.flush(raster.dc,raster.bounds(),true);GdiFlush();
+                for(int q=begin;q<end;q++){
+                    int i=order[q];
+                    auto& s=slots[i];int width=wid(s.box),height=hgt(s.box);
+                    auto& dst=s.entry->coverage;
+                    // Crop transparent label margins once rather than scanning them
+                    // every frame of navigation and segment motion.
+                    RECT ink{width,height,0,0};
+                    for(int y=0;y<height;y++){
+                        auto line=raster.pixels+(s.row-top+y)*w+s.col;
+                        int x=0;while(x<width&&(line[x]&255)==255)++x;
+                        if(x==width)continue;
+                        ink.left=lo(ink.left,x);ink.top=lo(ink.top,y);ink.bottom=y+1;
+                        x=width;while(x>ink.right&&(line[x-1]&255)==255)--x;
+                        ink.right=x;
                     }
-                    raster.clear();clear();layer.flush(dc,zone);return;
+                    if(IsRectEmpty(&ink))ink={};
+                    s.entry->ink=ink;
+                    dst=(BYTE*)HeapAlloc(GetProcessHeap(),0,hi(1,wid(ink)*hgt(ink)));
+                    if(!dst){raster.clear();fallback();return;}
+                    for(int y=ink.top;y<ink.bottom;y++)for(int x=ink.left;x<ink.right;x++)
+                        dst[(y-ink.top)*wid(ink)+x-ink.left]=255-(raster.pixels[(s.row-top+y)*w+s.col+x]&255);
                 }
-                for(int y=ink.top;y<ink.bottom;y++)for(int x=ink.left;x<ink.right;x++)
-                    dst[(y-ink.top)*wid(ink)+x-ink.left]=255-(raster.pixels[(s.row+y)*w+s.col+x]&255);
+                raster.clear();
+                begin=end;
             }
-            raster.clear();
         }
         layer.used=0;GdiFlush();
         RECT bounds{0,0,img.dsBm.bmWidth,img.dsBm.bmHeight};

@@ -117,11 +117,12 @@ HRESULT run(VideoJob& job,const WCHAR* file){
     }
     if(!job.syntheticFrames)DwmFlush();
     LARGE_INTEGER freq{};QueryPerformanceFrequency(&freq);
-    LONGLONG begin=ticks(),next=0,centis=0;
+    LONGLONG begin=ticks(),next=0,centis=0,nextPreview=0;
     while(WaitForSingleObject(job.stop,0)==WAIT_TIMEOUT){
         if(job.syntheticFrames&&job.written>=job.syntheticFrames)break;
         if(InterlockedCompareExchange(&job.paused,0,0)){
             LONGLONG before=ticks();
+            if(InterlockedCompareExchange(&job.paused,2,1)==1&&job.preview)job.preview(nullptr,0,0,0);
             while(InterlockedCompareExchange(&job.paused,0,0)&&WaitForSingleObject(job.stop,35)==WAIT_TIMEOUT){}
             begin+=ticks()-before;
             continue;
@@ -146,8 +147,13 @@ HRESULT run(VideoJob& job,const WCHAR* file){
             centis=end;
         }else result=write(writer.v,stream,frame,due,job.fps,due!=next);
         if(FAILED(result))break;
+        if(job.preview&&due>=nextPreview){
+            job.preview((const DWORD*)frame.pixels,frame.w,frame.h,int(due/job.fps));
+            nextPreview=due+(job.fps+9)/10;
+        }
         job.missed+=(DWORD)(due-next);job.written++;next=due+1;
     }
+    if(job.finalizing)job.finalizing();
     LONGLONG finish=ticks();
     HRESULT closed=job.gif?gif.finish():writer->Finalize();
     writer.clear();

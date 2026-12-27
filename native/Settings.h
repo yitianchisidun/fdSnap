@@ -591,12 +591,6 @@ void drawPrefs(HDC dc){
     textCache.draw(dc,box(0,0,W,H));
     navLens.apply(dc,true);
     if(movingSelection)refraction.apply(dc,true);
-    if(slide.active&&dc==canvas.dc&&page!=slide.previous){
-        RECT body=pageBody();
-        if((arriving.dc&&arriving.w==wid(body)&&arriving.h==hgt(body))||arriving.create(wid(body),hgt(body))){
-            if(!BitBlt(arriving.dc,0,0,arriving.w,arriving.h,dc,body.left,body.top,SRCCOPY))arriving.clear();
-        }
-    }
     transition(dc,now);
     if(keyboard&&focus>=0&&focus<count){
         auto rect=hits[focus].box;
@@ -705,7 +699,8 @@ void useSetting(int action){
         if(action>=44&&action<=46)quality=action-44;
         if(!rememberSoon())say(prefs,L"偏好未能写入，本次仍然有效。");
     }
-    InvalidateRect(prefs,nullptr,FALSE);
+    if(partial&&segStart(action)>=0)refreshMotion(prefs);
+    else InvalidateRect(prefs,nullptr,FALSE);
 }
 POINT constrainSettings(POINT p,RECT work,int width,int height){
     return {limit(p.x,work.left,work.right-width),limit(p.y,work.top,work.bottom-height)};
@@ -741,8 +736,8 @@ HWND createPreferences(LPCWSTR cls){
     return CreateWindowExW(WS_EX_APPWINDOW,cls,L"fdSnap 设置",WS_POPUP|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN,0,0,Pref::W,Pref::H,nullptr,nullptr,instance,nullptr);
 }
 namespace Pref {
-// Use the same temporary body surface as tab transitions. The
-// permanent DIB holds the composited frame, never a white intermediate.
+// Opening uses a temporary source for the opacity change. Tab transitions
+// only retain a narrow strip at the clipped edge.
 void stepArrival(ULONGLONG now){
     if(!arrival.active)return;
     float t=float(now-arrival.start)/Arrival::duration;
@@ -776,8 +771,7 @@ void stepArrival(ULONGLONG now){
         InvalidateRect(prefs,&a,FALSE);
     }
     if(t>=1||(!shift&&opacity==255)){
-        if(ticking)KillTimer(prefs,motionTimer);
-        ticking=false;arrival={};arriving.clear();paintedShift=0;
+        stopClock();arrival={};arriving.clear();paintedShift=0;
     }
 }
 void beginArrival(){
@@ -816,7 +810,7 @@ void showSettings(bool launch=false){
     Pref::arrival.pending=launch&&firstPresentation&&!IsWindowVisible(prefs)&&motion()&&!MenuStyle::needsSystemUI();
     firstPresentation=false;
     ShowWindow(prefs,SW_RESTORE);SetForegroundWindow(prefs);SetFocus(prefs);
-    InvalidateRect(prefs,nullptr,FALSE);
+    RedrawWindow(prefs,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW|RDW_NOERASE);
 }
 LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     if(m==WM_CREATE)Keys::commandWindow(w);
@@ -829,6 +823,13 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     }
     if(m==WM_NCLBUTTONDBLCLK&&wp==HTCAPTION)return 0;
     if(m==WM_ERASEBKGND)return TRUE;
+    if((m==WM_SHOWWINDOW&&wp)||(m==WM_ACTIVATE&&LOWORD(wp)!=WA_INACTIVE)){
+        // A minimized HWND may have lost both the compositor surface and
+        // the private DIB. Never treat the first exposure as a partial update.
+        if(!canvas.dc||!IsWindowVisible(w))partial=false;
+        if(!glyph[0])resources(true);
+        InvalidateRect(w,nullptr,FALSE);
+    }
     if(m==WM_CTLCOLOREDIT&&Find::edit&&(HWND)lp==Find::edit){
         auto dc=(HDC)wp;
         SetTextColor(dc,RGB(34,36,42));SetBkColor(dc,RGB(250,250,250));SetDCBrushColor(dc,RGB(250,250,250));
@@ -844,9 +845,10 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     }
     if(m==WM_SETFOCUS&&page==6&&!testing&&Online::unread())InvalidateRect(w,nullptr,FALSE);
     if(m==WM_SETFOCUS&&Find::active&&Find::edit){SetFocus(Find::edit);return 0;}
-    if(m==WM_DESTROY&&w==prefs)Find::teardown();
+    if(m==WM_DESTROY&&w==prefs){endMotion();Find::teardown();}
     if(m==WM_SHOWWINDOW&&!wp){keyWheel={};Find::teardown();typeLayer.release();resources(false);listening=false;}
     if(m==WM_DISPLAYCHANGE){
+        frames.monitor=nullptr;
         // Virtual outputs can disappear without a DPI change. Collapse
         // notifications until the work areas and the new topology settle.
         if(!SetTimer(w,displayTimer,140,nullptr))PostMessageW(w,WM_TIMER,displayTimer,0);
@@ -879,15 +881,29 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         if(!ticking)return 0;
         tick(clockMs());refreshMotion(w);return 0;
     }
-    if(m==WM_SIZE&&wp==SIZE_MINIMIZED){endMotion();canvas.clear();return 0;}
+    if(m==WM_SIZE){
+        if(wp==SIZE_MINIMIZED){
+            endMotion();canvas.clear();backdrop.clear();lensCache.clear();textCache.clear();
+            typeLayer.release();return 0;
+        }
+        partial=false;InvalidateRect(w,nullptr,FALSE);
+        if(wp==SIZE_RESTORED&&IsWindowVisible(w)&&!resizing)UpdateWindow(w);
+        return 0;
+    }
     if(m==WM_PAINT){
         PAINTSTRUCT ps;HDC dc=BeginPaint(w,&ps);RECT r;GetClientRect(w,&r);
-        bool measured=glassAllowed()&&wid(r)>0&&hgt(r)>0;
+        if(IsIconic(w)||wid(r)<1||hgt(r)<1){EndPaint(w,&ps);return 0;}
+        bool measured=glassAllowed();
         auto before=measured?clockMs():0;
         bool ready=false;
-        if(wid(r)>0&&hgt(r)>0&&((canvas.dc&&canvas.w==wid(r)&&canvas.h==hgt(r))||canvas.create(wid(r),hgt(r)))){
+        bool reuse=canvas.dc&&canvas.w==wid(r)&&canvas.h==hgt(r);
+        if(!reuse){
+            if(arrival.active||slide.active)endMotion();
+            partial=false;navHover=false;
+        }
+        if(reuse||canvas.create(wid(r),hgt(r))){
             RECT rail=box(8,40,180,357);
-            bool searchOnly=Find::active&&!arrival.active&&ps.rcPaint.left>=rail.left&&ps.rcPaint.right<=rail.right&&
+            bool searchOnly=reuse&&partial&&Find::active&&!arrival.active&&ps.rcPaint.left>=rail.left&&ps.rcPaint.right<=rail.right&&
                             ps.rcPaint.top>=rail.top&&ps.rcPaint.bottom<=rail.bottom&&glassAllowed()==frosted;
             if(searchOnly){
                 if(frosted)BitBlt(canvas.dc,rail.left,rail.top,wid(rail),hgt(rail),backdrop.dc,rail.left,rail.top,SRCCOPY);
@@ -900,6 +916,11 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
             }
             auto a=ps.rcPaint;
             ready=BitBlt(dc,a.left,a.top,wid(a),hgt(a),canvas.dc,a.left,a.top,SRCCOPY)!=FALSE;
+        }
+        if(!ready){
+            // The application suppresses background erasure. Paint the client
+            // directly if a display switch or allocation failure lost its DIB.
+            partial=false;drawPrefs(dc);
         }
         EndPaint(w,&ps);
         if(ready&&page==6&&!testing&&GetForegroundWindow()==w&&!IsIconic(w)&&IsWindowVisible(w))Online::viewed();
@@ -969,7 +990,8 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
             over=pressed;startGesture(pressed,pt);
             gesture.caughtOpening=interrupted;gesture.pressPoint=pt;
             if(!simulated){SetCapture(w);if(!Find::active)SetFocus(w);}
-            InvalidateRect(w,nullptr,FALSE);
+            if(partial&&segStart(targetId)>=0)refreshMotion(w);
+            else InvalidateRect(w,nullptr,FALSE);
         }
         return 0;
     }

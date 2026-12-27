@@ -9,6 +9,9 @@ struct VideoJob {
     WCHAR path[1024];
     DWORD syntheticFrames;
     DWORD written,missed,finishMs;
+    // Borrowed bottom-up pixels are valid only during the callback.
+    void (WINAPI *preview)(const DWORD*,int,int,int);
+    void (WINAPI *finalizing)();
 };
 inline void videoSize(const RECT& a,int quality,int& w,int& h){
     int x=a.right-a.left,y=a.bottom-a.top;

@@ -42,6 +42,42 @@ bool zoomTimer(bool enabled){
     return matched&&idle&&(enabled?(intermediate>=2&&reversed):!frames);
 }
 
+// Compare native timer spacing with the display-paced path. Exercise
+// repeated reversals in the same segment, with no visible desktop window.
+bool segmentClock(bool accurate,bool optical){
+    using namespace Pref;
+    endMotion();page=3;rate=0;glass=optical;
+    drawPrefs(canvas.dc);partial=true;GdiFlush();
+    Pref::frames.enabled=accurate;
+    auto start=clockMs(),previous=start;
+    int gaps[180]{},n=0,next=0;
+    int targets[]={3,0,3,0,3};
+    MSG msg{};
+    do{
+        if(next<5&&clockMs()-start>=next*110){
+            int index=targets[next++];
+            POINT pt{px(524+index*62),px(153)};
+            startGesture(40+index,pt);rate=index;releaseGesture();
+        }
+        if(Pref::frames.timer){
+            if(Pref::frames.message(msg)){DispatchMessageW(&msg);continue;}
+        }else{
+            MsgWaitForMultipleObjects(0,nullptr,FALSE,35,QS_TIMER);
+            if(!PeekMessageW(&msg,prefs,WM_TIMER,WM_TIMER,PM_REMOVE))continue;
+            DispatchMessageW(&msg);
+        }
+        drawPrefs(canvas.dc);GdiFlush();partial=true;
+        auto now=clockMs();int dt=int(now-previous);previous=now;
+        int j=n++;
+        while(j&&gaps[j-1]>dt){gaps[j]=gaps[j-1];--j;}
+        gaps[j]=dt;
+    }while(ticking&&n<180&&clockMs()-start<2000);
+    printf("segments paced=%d glass=%d hz=%d samples=%d median_ms=%d p95_ms=%d max_ms=%d idle=%d\n",
+        accurate,optical,Pref::frames.rate,n,gaps[n/2],gaps[(n*95-1)/100],gaps[n?n-1:0],!ticking);
+    Pref::frames.enabled=false;
+    return n>=5&&next==5&&rate==3&&!ticking&&!Pref::frames.timer&&gesture.id<0;
+}
+
 int main(){
     using namespace Pref;
     instance=GetModuleHandleW(nullptr);
@@ -120,6 +156,9 @@ int main(){
         printf("segment ticks=%d intermediate=%d elapsed=%llu ms rate=%d idle=%d\n",
                samples,inside,clockMs()-begin,rate,!ticking);
         passed=rate==3&&inside>=2&&!ticking&&gesture.id==-1;
+    }
+    if(enabled&&passed)for(int mode=0;mode<2;mode++){
+        if(!segmentClock(false,mode!=0)||!segmentClock(true,mode!=0))return 8;
     }
     if(passed)passed=zoomTimer(enabled);
     resources(false);DestroyWindow(prefs);UnregisterClassW(c.lpszClassName,instance);

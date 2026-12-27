@@ -7,6 +7,9 @@ HMODULE videoLib=nullptr;
 RecordProc recordProc=nullptr;
 HICON recIcon=nullptr,normalIcon=nullptr;
 HANDLE encoder=nullptr;
+#include "ExportStatus.h"
+#include "MoviePreview.h"
+#include "MovieExport.h"
 bool loadVideo(){
     if(recordProc)return true;
     Bundle::File dll;
@@ -23,26 +26,27 @@ DWORD WINAPI encodeScreen(void*){
 void updateTray();
 void finishMovie(HRESULT hr){
     if(encoder){WaitForSingleObject(encoder,INFINITE);CloseHandle(encoder);encoder=nullptr;}
+    MoviePreview::close();
     if(movie.stop){CloseHandle(movie.stop);movie.stop=nullptr;}
     if(stopKey)UnregisterHotKey(host,2);
     if(pauseKey)UnregisterHotKey(host,3);
     stopKey=pauseKey=recording=false;updateTray();
     if(videoLib){FreeLibrary(videoLib);videoLib=nullptr;recordProc=nullptr;}
-    if(FAILED(hr)&&hr!=E_ABORT){
+    if(SUCCEEDED(hr)){MovieExport::complete(hr);return;}
+    ExportStatus::close();
+    if(hr!=E_ABORT){
         WCHAR msg[1400];StringCchPrintfW(msg,1400,L"视频导出失败（%08X）。请检查系统编码器、可用空间和写入权限。已写入的临时片段如可用会保留在目标目录。\n%s",(unsigned)hr,movie.path);
         say(host,msg);
-    }else if(hr==S_FALSE)say(host,L"采集中断，已保存可用片段。");
-    else if(movie.missed&&hr==S_OK){
-        WCHAR msg[200];StringCchPrintfW(msg,200,L"已保存。采集跳过了 %lu 帧，可降低清晰度或帧率。",movie.missed);say(host,msg);
     }
     if(quitting)PostMessageW(host,WM_CLOSE,0,0);
 }
 void pauseMovie(){
     if(!recording||WaitForSingleObject(movie.stop,0)!=WAIT_TIMEOUT)return;
-    InterlockedExchange(&movie.paused,!movie.paused);updateTray();
+    MoviePreview::toggle();updateTray();
 }
 void startMovie(){
     if(recording||changed||!selected||saving)return;
+    if(pendingExports){say(screen,L"正在保存文件，请稍后重试。");return;}
     RECT area=region;OffsetRect(&area,originX,originY);
     HMONITOR monitor=MonitorFromRect(&area,MONITOR_DEFAULTTONULL);
     MONITORINFO mi{sizeof(mi)};RECT clipped{};
@@ -51,22 +55,9 @@ void startMovie(){
         say(screen,L"请在单个显示器内选取区域，输出宽高均须至少 32 像素。");return;
     }
     if(!loadVideo()){say(screen,L"无法加载录屏模块。请检查本地缓存目录权限和系统媒体组件。");return;}
-    movie={};movie.area=area;movie.fps=fpsList[rate];movie.quality=quality;movie.replace=ask;movie.gif=gifMode;
+    movie={};movie.area=area;movie.fps=fpsList[rate];movie.quality=quality;movie.finalizing=MovieExport::finalizing;movie.gif=gifMode;
     if(movie.gif)movie.fps=lo(movie.fps,30);
-    SYSTEMTIME t;GetLocalTime(&t);WCHAR filename[90];
-    StringCchPrintfW(filename,90,L"fdSnap-%04d%02d%02d-%02d%02d%02d-%03d.%s",t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond,t.wMilliseconds,movie.gif?L"gif":L"mp4");
-    if(ask){
-        StringCchCopyW(movie.path,kMax,filename);
-        OPENFILENAMEW f{};f.lStructSize=sizeof f;f.hwndOwner=screen;f.lpstrFilter=movie.gif?L"GIF 动图\0*.gif\0":L"MP4 视频\0*.mp4\0";f.lpstrDefExt=movie.gif?L"gif":L"mp4";
-        f.lpstrInitialDir=folder;f.lpstrFile=movie.path;f.nMaxFile=kMax;
-        f.Flags=OFN_OVERWRITEPROMPT|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_DONTADDTORECENT;
-        if(!GetSaveFileNameW(&f))return;
-    }else{
-        if((!isDir(folder)&&SHCreateDirectoryExW(screen,folder,nullptr)!=ERROR_SUCCESS)||
-           FAILED(StringCchPrintfW(movie.path,kMax,L"%s\\%s",folder,filename))){
-            say(screen,L"保存目录不可用，请检查设置。");return;
-        }
-    }
+    if(!MovieExport::prepare()){say(screen,L"录制目录不可用，请检查磁盘空间和写入权限。");return;}
     if(!selected||changed||!frame.dc)return;
     movie.stop=CreateEventW(nullptr,TRUE,FALSE,nullptr);
     if(!movie.stop){say(screen,L"无法启动录制。");return;}
@@ -78,7 +69,9 @@ void startMovie(){
     }
     if(!stopKey&&!Shell_NotifyIconW(NIM_MODIFY,&tray)){finishMovie(E_ABORT);say(screen,L"没有可用的停止入口。");return;}
     if(!remember())say(screen,L"无法记住本次录制设置。");
+    int previewDpi=displayFor(pointerPx,region).dpi;
     closeCapture();recording=true;updateTray();
+    MoviePreview::open(mi,previewDpi);
     encoder=CreateThread(nullptr,0,encodeScreen,nullptr,0,nullptr);
     if(!encoder)finishMovie(E_FAIL);
 }
@@ -96,6 +89,17 @@ int movieTest(int scenario){
     if(scenario==2)movie.area={0,0,955,661};
     if(movie.gif){movie.area={0,0,530,314};movie.fps=24;}
     movie.syntheticFrames=scenario==3?1800:movie.fps*2;
+    MONITORINFO mi{sizeof(mi)};mi.rcMonitor=mi.rcWork={0,0,2560,1440};
+    MoviePreview::open(mi,96);
+    if(!MoviePreview::view||MoviePreview::pauseOnly)return 54;
     HRESULT result=recordProc(&movie);
+    MSG msg;
+    while(PeekMessageW(&msg,MoviePreview::view,MoviePreview::ready,MoviePreview::ready,PM_REMOVE))DispatchMessageW(&msg);
+    if(MoviePreview::lastSecond!=0||MoviePreview::thumb.busy||MoviePreview::thumb.w<1)return 55;
+    SaveTask demo{};auto& panel=MoviePreview::face;
+    borrowCrop(demo,panel,panel.bounds());
+    StringCchPrintfW(demo.path,kMax,L"%s\\fdSnap-live-%d.png",dir,scenario);
+    if(!writePng(&demo))return 56;
+    MoviePreview::close();if(MoviePreview::view||MoviePreview::face.dc||movie.preview)return 57;
     CloseHandle(movie.stop);FreeLibrary(videoLib);return result==S_OK&&movie.written==movie.syntheticFrames?0:53;
 }

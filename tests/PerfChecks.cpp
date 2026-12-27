@@ -360,11 +360,46 @@ int scroll(bool borrow){
     sample(borrow?"borrow-dispatch":"copy-dispatch",dispatch,16);
     sample("complete",overall,16);Stitch::buffer.clear();return 0;
 }
-int rapid(bool optical){
+// Repeatedly open and release the real settings surfaces without touching
+// user preferences, global shortcuts, clipboard, or desktop pixels.
+int retained(bool optical){
+    using namespace Pref;
+    simulated=true;sampleClock=1000;prefs=screen;dpi=96;glass=optical;
+    auto cycle=[](){
+        resources(true);page=0;
+        if(!canvas.create(px(W),px(H)))return false;
+        drawPrefs(canvas.dc);partial=true;GdiFlush();
+        changePage(3);drawPrefs(canvas.dc);partial=true;
+        sampleClock+=112;tick(sampleClock);drawPrefs(canvas.dc);
+        sampleClock+=300;tick(sampleClock);drawPrefs(canvas.dc);
+        TrayIcon::load();auto marked=TrayIcon::get(true);
+        if(!marked||marked==normalIcon)return false;
+        TrayIcon::release();
+        prefProc(prefs,WM_SHOWWINDOW,0,0);
+        GdiFlush();
+        return !canvas.dc&&!arriving.dc&&!backdrop.dc&&!typeLayer.target&&!ticking;
+    };
+    DWORD handles=0,gdi=0,user=0;SIZE_T start=0;
+    for(int i=-10;i<200;i++){
+        if(!cycle())return 120;
+        if((i+1)%50)continue;
+        PROCESS_MEMORY_COUNTERS_EX p{};DWORD n=0;auto self=GetCurrentProcess();
+        if(!GetProcessMemoryInfo(self,(PROCESS_MEMORY_COUNTERS*)&p,sizeof p)||!GetProcessHandleCount(self,&n))return 121;
+        DWORD g=GetGuiResources(self,0),u=GetGuiResources(self,1);
+        if(i==-1){start=p.PrivateUsage;handles=n;gdi=g;user=u;}
+        // The OS heap can commit additional free pages while warming up.
+        if(i==99)start=p.PrivateUsage;
+        printf("cycles=%d ",i+1);usage("hidden");
+        if(g>gdi||u>user||n>handles+4||p.PrivateUsage>start+6*1024*1024)return 122;
+    }
+    prefs=nullptr;return 0;
+}
+int rapid(bool optical,int only=0){
     using namespace Pref;
     simulated=true;sampleClock=1000;resources(true);
     prefs=screen;
     int scales[]={96,144,192,288};for(int scaling:scales){
+        if(only&&only!=scaling)continue;
         dpi=scaling;endMotion();page=0;glass=false;
         if(!canvas.create(px(W),px(H)))return 82;
         auto paint=[](){drawPrefs(canvas.dc);GdiFlush();partial=true;};
@@ -388,7 +423,7 @@ int rapid(bool optical){
             if(!click(10+next)||page!=next)return 84;
             times[i]=micros(start);
         }
-        sample("two-frames-nav",times,40);
+        sample("two-frames-nav",times,40);usage("nav");
         if(!click(13))return 85;
         sampleClock+=600;tick(sampleClock);paint();
         for(int i=0;i<40;i++){
@@ -397,7 +432,7 @@ int rapid(bool optical){
             times[i]=micros(start);
         }
         sample("two-frames-rate",times,40);
-        resources(false);resources(true);
+        usage("rate");resources(false);resources(true);
     }
     resources(false);prefs=nullptr;return 0;
 }
@@ -460,6 +495,12 @@ int main(int argc,char** argv){
     else if(!strcmp(argv[1],"accuracy"))result=Perf::accuracy();
     else if(!strcmp(argv[1],"scroll")||!strcmp(argv[1],"scroll-copy"))result=Perf::scroll(!argv[1][6]);
     else if(!strcmp(argv[1],"rapid")||!strcmp(argv[1],"rapid-glass"))result=Perf::rapid(argv[1][5]!=0);
+    else if(!strcmp(argv[1],"retained")||!strcmp(argv[1],"retained-glass"))result=Perf::retained(argv[1][8]!=0);
+    else if(!strncmp(argv[1],"nav-",4)||!strncmp(argv[1],"lens-",5)){
+        bool optical=argv[1][0]=='l';
+        int dpi=atoi(argv[1]+(optical?5:4));
+        result=dpi==96||dpi==144||dpi==192||dpi==288?Perf::rapid(optical,dpi):12;
+    }
     else if(!strcmp(argv[1],"zoom"))result=Perf::zoom();
     else if(!strcmp(argv[1],"pins"))result=Perf::pins();
     else if(!strcmp(argv[1],"solid1")||!strcmp(argv[1],"solid2")||

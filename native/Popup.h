@@ -22,7 +22,7 @@ void background(Surface& s,int top,int height,bool clear){
         for(int x=0;x<s.w;x++){
             int u=x*256/s.w;
             int reflected=limit(255-abs(v+u/3-125)*2,0,255);
-            s.pixels[y*s.w+x]=blend(0xfafafa,0xdededf,42+reflected/2);
+            s.pixels[y*s.w+x]=blend(0xfcfcfd,0xe5e6e8,37+reflected/2);
         }
     }
 }
@@ -63,7 +63,7 @@ void rim(Surface& s,int pad,int dpi,const Surface* source=nullptr,RECT owner={},
                 }
             }
             float light=.52f+.22f*nx+.26f*ny;
-            c=Liquid::mix(c,0xffffff,light*.104f*a);
+            c=Liquid::mix(c,0xffffff,light*.15f*a);
         }
     }
 }
@@ -245,7 +245,8 @@ struct Sheet {
         return true;
     }
     float center(int i)const{return (rows[i].top+rows[i].bottom)*.5f;}
-    float progress(ULONGLONG now)const{return began?Liquid::unit(float(now-began)/105.f):1.f;}
+    static constexpr DWORD travelMs=152;
+    float progress(ULONGLONG now)const{return began?Liquid::unit(float(now-began)/travelMs):1.f;}
     float position(ULONGLONG now,int i)const{return from+(center(i)-from)*Liquid::smooth(progress(now));}
     void retarget(HWND w,int old){
         ULONGLONG now=opticsNow();
@@ -325,10 +326,16 @@ struct Sheet {
             // backdrop when there is no app image. Protect glyphs and rim.
             int a=255;
             if(standalone){
-                int trans=diffused?57:29;
-                int light=luminance(c);
-                int exposure=limit((light-135)*4,0,256);
-                a-=trans*exposure/256;
+                // DWM has already diffused the live background. Transmit more
+                // of it without sacrificing the contrast of ink or hot rows.
+                int trans=diffused?102:MenuStyle::transmissionAlpha;
+                if(hot>=0){
+                    float dx=Liquid::positive(fabsf(x+.5f-width*.5f)-(width*.5f-inset-MenuStyle::corner*k));
+                    float dy=Liquid::positive(fabsf(y+.5f-cy)-(.5f*(rows[hot].bottom-rows[hot].top)-k-MenuStyle::corner*k));
+                    float cover=Liquid::unit(.5f+MenuStyle::corner*k-sqrtf(dx*dx+dy*dy));
+                    trans-=int(cover*trans/3);
+                }
+                a=MenuStyle::shellAlpha(c,trans);
             }
             if(d>-.5f){
                 float cover=Liquid::unit(.5f-d),s=Liquid::unit(1-d/(pad+.1f));

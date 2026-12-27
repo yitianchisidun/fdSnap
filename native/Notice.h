@@ -81,9 +81,9 @@ struct State {
         RECT box=tile.bounds();
         bool primary=item.CtlID==IDOK,down=(item.itemState&ODS_SELECTED)!=0;
         bool label=item.hwndItem==description;
+        int d=px(down?5:3);
         if(!label){
             float k=dpi/96.f;
-            int d=px(down?5:3);
             if(!primary&&down){
                 MenuStyle::highlight(tile.dc,tile.w*.5f,tile.h*.5f,tile.w-2*d,tile.h-2*d,16*k,k,clear,night,.9f);
             }else if(!clear||!Liquid::lens(tile.dc,tile.w*.5f,tile.h*.5f,tile.w-2*d,tile.h-2*d,16*k,k,
@@ -114,9 +114,12 @@ struct State {
         }
         if(!label&&(item.itemState&ODS_FOCUS)&&!(item.itemState&ODS_NOFOCUSRECT)){
             Graphics g(tile.dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
-            Pen ring(Theme::paint(Theme::ink(0x455674)),1.35f*dpi/96.f);
-            GraphicsPath path;int r=tile.h-4;
-            path.AddArc(2,2,r,r,90,180);path.AddArc(tile.w-2-r,2,r,r,-90,180);path.CloseFigure();
+            // Keep keyboard focus inside the pill at every DPI and pressure.
+            // A fixed outer stroke leaves a light moat when the button shrinks.
+            float k=dpi/96.f,inset=d+2.8f*k,r=tile.h-2*inset;
+            Pen ring(Theme::paint(primary?0xffffff:MenuStyle::text(night),primary?136:155),1.4f*k);
+            GraphicsPath path;
+            path.AddArc(inset,inset,r,r,90,180);path.AddArc(tile.w-inset-r,inset,r,r,-90,180);path.CloseFigure();
             g.DrawPath(&ring,&path);
         }
         BitBlt(item.hDC,0,0,tile.w,tile.h,tile.dc,0,0,SRCCOPY);tile.clear();
@@ -127,7 +130,10 @@ INT_PTR CALLBACK handle(HWND w,UINT message,WPARAM wp,LPARAM lp){
     if(message==WM_INITDIALOG){
         state=(State*)lp;SetWindowLongPtrW(w,DWLP_USER,lp);
         if(!state->prepare(w)){EndDialog(w,-1);return TRUE;}
-        if(!testing)SetFocus(state->no?state->no:state->yes);
+        if(!testing){
+            SendMessageW(w,WM_CHANGEUISTATE,MAKEWPARAM(UIS_INITIALIZE,0),0);
+            SetFocus(state->no?state->no:state->yes);
+        }
         return FALSE;
     }
     if(!state)return FALSE;
