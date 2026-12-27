@@ -562,7 +562,7 @@ int surfaceChecks(bool movie){
     }
     tool=Mask;
     // Real controls and WM_DRAWITEM in a hidden modeless instance. No installer or user interaction.
-    const int modalDpi[]={96,120,144,192};
+    const int modalDpi[]={96,120,144,182,192,288};
     for(int dpi:modalDpi){
         RECT area{-1920,0,0,1040},parent{-1400,20,-420,990};
         int cw=MulDiv(348,dpi,96),ch=MulDiv(158,dpi,96);
@@ -571,6 +571,36 @@ int surfaceChecks(bool movie){
            abs(box.top+box.bottom-parent.top-parent.bottom)>1)return 894;
         box=Notice::centered(area,{-2140,930,-1740,1200},cw,ch);
         if(box.left!=area.left||box.bottom!=area.bottom)return 895;
+        // Compare small precomposited tiles with a full shaded backing
+        // at all four corners, including a fitted, non-integral scale.
+        Surface sheet,behind;
+        RECT pane{23,29,23+cw,29+ch};
+        if(!sheet.create(cw,ch)||!behind.create(cw+50,ch+62))return 903;
+        for(int y=0;y<behind.h;y++)for(int x=0;x<behind.w;x++)
+            behind.pixels[y*behind.w+x]=((x/5+y/3)&1)?0x16213c:0x9c5c46;
+        constexpr U paper=0xf7f8fa;
+        for(int i=0;i<cw*ch;i++)sheet.pixels[i]=paper;
+        auto edge=Notice::smoothCorners(sheet,behind,pane,dpi);
+        if(!edge)return 904;
+        Notice::shade(behind.dc,behind.bounds(),pane,dpi);GdiFlush();
+        float radius=MenuStyle::radius*dpi/96.f;
+        for(int side=0;side<4;side++){
+            int mixed=0;
+            for(int y=0;y<=radius+1;y++)for(int x=0;x<=radius+1;x++){
+                int u=side&1?cw-1-x:x,v=side&2?ch-1-y:y;
+                int weight=Notice::coverage(x,y,radius);
+                if(!!PtInRegion(edge,u,v)!=(weight>0))return 905;
+                if(!weight)continue;
+                U baseColor=behind.pixels[(pane.top+v)*behind.w+pane.left+u];
+                U expected=blend(baseColor,paper,weight);
+                U actual=sheet.pixels[v*cw+u];
+                for(int shift=0;shift<24;shift+=8)
+                    if(abs(int((actual>>shift)&255)-int((expected>>shift)&255))>2)return 906;
+                if(weight<256&&actual!=baseColor&&actual!=paper)mixed++;
+            }
+            if(mixed<int(radius))return 907;
+        }
+        DeleteObject(edge);sheet.clear();behind.clear();
     }
     for(int k=0;k<4;k++){
         if(k>=2){
@@ -585,7 +615,7 @@ int surfaceChecks(bool movie){
             ShowWindow(prefs,SW_SHOWNOACTIVATE);
             drawPrefs(Pref::canvas.dc);GdiFlush();
         }
-        WCHAR title[96];Update::installTitle(title,FDSNAP_VERSION_WORD);
+        WCHAR title[96];Update::installTitle(title,FDSNAP_VERSION_WORD+(k>=2?65536:0));
         Notice::State dialog{k?title:L"fdSnap",
             k?Update::installHint:L"剪贴板正忙，请重试。",k?Update::installAction:nullptr,k==1||k==3,k!=0};
         alignas(4) Notice::Template layout{};layout.dlg.style=WS_POPUP|WS_CLIPCHILDREN|DS_NOIDLEMSG;
@@ -663,6 +693,9 @@ int surfaceChecks(bool movie){
             Notice::shade(page.dc,page.bounds(),box,Pref::dpi);
             auto mask=CreateRectRgn(0,0,0,0);
             if(!mask||GetWindowRgn(win,mask)==ERROR)return 900;
+            float radius=MenuStyle::radius*Pref::dpi/96.f;
+            for(int y=0;y<radius;y++)for(int x=0;x<radius;x++)
+                if(!!PtInRegion(mask,x,y)!=(Notice::coverage(x,y,radius)>0))return 908;
             OffsetRgn(mask,box.left,box.top);SelectClipRgn(page.dc,mask);
             BitBlt(page.dc,box.left,box.top,atlas.w,atlas.h,atlas.dc,0,0,SRCCOPY);
             SelectClipRgn(page.dc,nullptr);DeleteObject(mask);

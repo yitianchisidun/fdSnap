@@ -32,6 +32,59 @@ void shade(HDC dc,RECT page,RECT box,int dpi){
         SolidBrush soft(Color(2+(6-i)*2,14,16,22));g.FillPath(&soft,&path);
     }
 }
+// A window region can reject pixels but cannot express partial coverage.
+// Supersample only the narrow boundary and precompose those pixels against
+// the very same dimmed page and shadow the owner draws. Never rescale text.
+int coverage(int x,int y,float radius){
+    float dx=radius-x,dy=radius-y,rr=radius*radius;
+    if(dx<=0||dy<=0||dx*dx+dy*dy<=rr)return 256;
+    if(dx>=1&&dy>=1&&(dx-1)*(dx-1)+(dy-1)*(dy-1)>=rr)return 0;
+    int hits=0;
+    for(int j=0;j<16;j++){
+        float v=dy-(j+.5f)/16;
+        for(int i=0;i<16;i++){
+            float u=dx-(i+.5f)/16;
+            hits+=u*u+v*v<=rr;
+        }
+    }
+    return hits;
+}
+HRGN smoothCorners(Surface& face,Surface& page,RECT box,int dpi){
+    float radius=MenuStyle::radius*dpi/96.f;
+    int n=int(ceilf(radius)),w=face.w,h=face.h;
+    if(!page.dc||box.left<0||box.top<0||box.right>page.w||box.bottom>page.h||
+       wid(box)!=w||hgt(box)!=h||n<1||n*2>=lo(w,h))return nullptr;
+    Surface tile;
+    if(!tile.create(n,n))return nullptr;
+    auto region=CreateRectRgn(0,0,w,h),cut=CreateRectRgn(0,0,0,0);
+    bool ok=region&&cut;
+    for(int corner=0;corner<4&&ok;corner++){
+        bool right=corner&1,bottom=corner&2;
+        int left=right?w-n:0,top=bottom?h-n:0;
+        if(!BitBlt(tile.dc,0,0,n,n,page.dc,box.left+left,box.top+top,SRCCOPY)){ok=false;break;}
+        shade(tile.dc,tile.bounds(),{-left,-top,w-left,h-top},dpi);
+        GdiFlush();
+        for(int y=0;y<n&&ok;y++){
+            int row=bottom?n-1-y:y,skip=0;
+            for(int x=0;x<n;x++){
+                int weight=coverage(x,y,radius);
+                if(weight==256)break;
+                if(!weight){skip++;continue;}
+                int col=right?n-1-x:x;
+                auto& pixel=face.pixels[(row+top)*w+left+col];
+                pixel=blend(tile.pixels[row*n+col],pixel,weight);
+            }
+            if(skip){
+                int a=right?w-skip:0,b=top+row;
+                ok=SetRectRgn(cut,a,b,a+skip,b+1)&&CombineRgn(region,region,cut,RGN_DIFF)!=ERROR;
+            }
+        }
+    }
+    tile.clear();
+    if(cut)DeleteObject(cut);
+    if(!ok&&region){DeleteObject(region);region=nullptr;}
+    return region;
+}
 struct Template {DLGTEMPLATE dlg{};WORD menu=0,cls=0,caption=0;};
 struct State {
     const WCHAR* title;
@@ -79,8 +132,6 @@ struct State {
         SetWindowTextW(w,title);
         RECT placement=centered(area,anchored?parent:area,width,height);
         if(!SetWindowPos(w,nullptr,placement.left,placement.top,width,height,SWP_NOZORDER|SWP_NOACTIVATE))return false;
-        HRGN corners=CreateRoundRectRgn(0,0,width+1,height+1,px(2*MenuStyle::radius),px(2*MenuStyle::radius));
-        if(corners&&!SetWindowRgn(w,corners,FALSE))DeleteObject(corners);
         RECT rect{};
         const Surface* source=nullptr;
         if(clear&&owner&&IsWindowVisible(owner)&&(anchored||GetWindowRect(owner,&parent))&&GetWindowRect(w,&rect)){
@@ -94,6 +145,10 @@ struct State {
         if(!Popup::backdrop(face,clear,night,source,parent,{rect.left,rect.top},dpi)){
             night=false;Popup::background(face,0,height,clear);
         }
+        RECT local=placement;OffsetRect(&local,-parent.left,-parent.top);
+        HRGN corners=anchored?smoothCorners(face,Pref::canvas,local,dpi):nullptr;
+        if(!corners)corners=CreateRoundRectRgn(0,0,width+1,height+1,px(2*MenuStyle::radius),px(2*MenuStyle::radius));
+        if(corners&&!SetWindowRgn(w,corners,FALSE))DeleteObject(corners);
         int headingLeft=pad;
         if(update){
             int size=px(32);
@@ -120,7 +175,7 @@ struct State {
         if(!description||!yes||(action&&!no))return false;
         SendMessageW(w,DM_SETDEFID,action?IDCANCEL:IDOK,0);
         if(anchored){
-            attached=w;card=placement;OffsetRect(&card,-parent.left,-parent.top);
+            attached=w;card=local;
             InvalidateRect(owner,nullptr,FALSE);
         }
         RedrawWindow(w,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_NOERASE);
