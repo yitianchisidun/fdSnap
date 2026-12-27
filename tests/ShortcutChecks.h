@@ -60,6 +60,13 @@ int shortcutChecks(){
     if(!search(L"更新")||Find::total<3)return 802;
     enter();
     if(page!=6||Online::running()||!autoUpdates)return 803;
+    if(!search(L"低内存")||Find::total!=1)return 916;
+    enter();
+    if(page!=3||hits[focus].id!=27||lowMemoryVideo)return 917;
+    click(708,289);
+    if(!lowMemoryVideo||!PreferenceIO::snapshot()||!wcsstr(PreferenceIO::buf,L"lowMemoryVideo=1")||
+       !shot(L"fdSnap-compact-on.png"))return 918;
+    click(708,289);if(lowMemoryVideo)return 919;
     if(!search(L"马赛克 粒度")||!Find::total)return 804;
     enter();
     if(page!=2||hits[focus].id!=63)return 805;

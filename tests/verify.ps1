@@ -42,23 +42,33 @@ if($Video){
     & $decode -v error -xerror -i $gif -f null -
     if($LASTEXITCODE){throw 'GIF decode'}
     Write-Output "PASS GIF 530x314, 48 frames, 2 seconds and decode"
+    Invoke-SnapCheck '--test-compact-gif' $out
+    if((Get-FileHash $gif).Hash -ne (Get-FileHash "$out\synthetic-7.gif").Hash){throw 'GIF packed pixel mismatch'}
     $cases=@(
         @('--test-720',1,1280,720,60,120),
         @('--test-native',2,956,662,24,48),
-        @('--test-60s',3,1920,1080,30,1800)
+        @('--test-60s',3,1920,1080,30,1800),
+        @('--test-compact-odd',6,956,662,30,60),
+        @('--test-cpu',10,640,360,30,60),
+        @('--test-cpu-odd',11,956,662,24,48),
+        @('--test-compact-fast',8,1920,1080,60,120),
+        @('--test-compact-4k',9,3840,2160,60,30),
+        @('--test-compact',5,1920,1080,30,1800)
     )
     foreach($case in $cases){
         Invoke-SnapCheck $case[0] $out
         $file=Join-Path $out ("synthetic-"+$case[1]+".mp4")
         $stream=(& $probe -v error -show_streams -select_streams v:0 -of json $file|ConvertFrom-Json).streams[0]
         if($stream.codec_name -ne 'h264' -or $stream.width -ne $case[2] -or $stream.height -ne $case[3] -or $stream.r_frame_rate -ne "$($case[4])/1" -or [int]$stream.nb_frames -ne $case[5]){throw "Wrong metadata: $file"}
+        if($case[1] -in 5,6,8,9 -and $stream.profile -notlike '*Baseline*'){throw 'Unexpected fallback codec'}
+        if($case[1] -eq 9 -and $stream.level -lt 52){throw 'Incorrect 4K60 AVC level'}
         $pts=@(& $probe -v error -select_streams v:0 -show_entries frame=best_effort_timestamp -of csv=p=0 $file | Where-Object {$_ -match '^[0-9]+'} | ForEach-Object {[int64]($_.Split(',')[0])})
         if($pts.Count -ne $case[5]){throw "Incorrect sample count"}
         for($i=1;$i -lt $pts.Count;$i++){if($pts[$i] -le $pts[$i-1]){throw "Non-monotonic PTS"}}
         & $decode -v error -xerror -i $file -f null -
         if($LASTEXITCODE){throw "Failed decode"}
-        if($case[1] -eq 2){
-            $raw=Join-Path $out 'odd-size.gray'
+        if($case[1] -in 2,6,11){
+            $raw=Join-Path $out ('odd-size-'+$case[1]+'.gray')
             & $decode -v error -xerror -i $file -frames:v 1 -pix_fmt gray -f rawvideo $raw
             if($LASTEXITCODE){throw 'Decode odd-size chart'}
             $gray=[IO.File]::ReadAllBytes($raw)

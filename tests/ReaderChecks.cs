@@ -49,7 +49,16 @@ internal static class ReaderChecks {
             Line(5,10,"图书(册)"),Line(66,10,"费用(元)"),Line(6,39,"19"),Line(65,39,"36.50")});
         if(grid.Count!=4||grid[1].words[0].text!="19"||grid[2].words[0].text!="费用(元)"||
            grid[3].words[0].text!="36.50")throw new Exception("label and value order");
-        Console.WriteLine("PASS narrow and wide parentheses, paired columns");
+        var ink=new byte[28*12*4];
+        var line=new LocalLines.Band{x=0,y=0,r=28,b=12};
+        int[] centers={5,20};
+        if(LocalLines.RestoreSpaces(ink,28,line,255,"第2",centers)!="第2")throw new Exception("false space");
+        for(int y=0;y<12;y++)for(int x=11;x<=15;x++)
+            for(int k=0;k<4;k++)ink[(28*y+x)*4+k]=255;
+        if(LocalLines.RestoreSpaces(ink,28,line,255,"第2",centers)!="第 2"||
+           LocalLines.RestoreSpaces(ink,28,line,255,"第2@example.org",centers)!="第2@example.org")
+            throw new Exception("visible gap or address");
+        Console.WriteLine("PASS narrow and wide parentheses, paired columns, mixed spacing");
 #endif
         Console.WriteLine("PASS reading order, fragmented lines and bidi");
     }

@@ -79,6 +79,11 @@ GlyphMap& layout(Words& text,int id){
         if(!i)m.rtl=(c>=0x590&&c<=0x8ff)||(c>=0xfb1d&&c<=0xfefc);
         int advance=measured?widths[j-1]-(i?widths[i-1]:0):22;
         if(wide(c))advance=40;
+        // OCR boxes follow visible ink, excluding the trailing side
+        // bearing of a full-width stop. Keep that mark selectable without
+        // taking the right half of the preceding ideograph.
+        if(!text.advances&&i&&j==w.n&&wcschr(L"，。、：；",w.text[i])&&wide(w.text[i-1]))
+            advance=14;
         m.starts[m.count]=i;
         m.cuts[m.count++]=total;
         total+=text.advances?hi(1,text.advances[w.source+i]):limit(advance,7,72);i=j;

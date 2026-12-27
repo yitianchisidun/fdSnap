@@ -11,13 +11,13 @@ int deliveryChecks(){
     testing=true;
     constexpr char sample[]=
         "<feed xmlns=\"http://www.w3.org/2005/Atom\">"
-        "<entry><link href=\"https://github.com/yitianchisidun/fdSnap/releases/tag/v0.3.17\"/>"
+        "<entry><link href=\"https://github.com/yitianchisidun/fdSnap/releases/tag/v0.3.18\"/>"
         "<content><link href=\"https://github.com/yitianchisidun/fdSnap/releases/tag/v80.0.0\"/></content></entry>"
         "<entry><link href=\"https://example.org/releases/tag/v42.0.0\"/></entry>"
         "<entry><link href=\"https://github.com/yitianchisidun/fdSnap/releases/tag/v0.3.9\"/></entry>"
         "<entry><link href=\"https://github.com/yitianchisidun/fdSnap/releases/tag/v4.3.1x\"/></entry></feed>";
     auto v=Online::latest(sample,sizeof(sample)-1);
-    if(v!=0x0000000300110000ULL||Online::latest(sample,sizeof(sample)-3)||Online::latest(sample,0))return 740;
+    if(v!=0x0000000300120000ULL||Online::latest(sample,sizeof(sample)-3)||Online::latest(sample,0))return 740;
     const char* bad[]={"3.0.1.2","65536.1.0","3.-1.8","01.2.3","4..1","0.2","3.1.0/"};
     for(auto s:bad)if(Online::parse(s,s+strlen(s)))return 741;
     if(!Online::validCDN(L"release-assets.githubusercontent.com")||
@@ -59,7 +59,15 @@ int deliveryChecks(){
     notifiedUpdate=job.found;job.found+=65536;Online::resolve(false);if(!Online::unread()||!Online::shouldNotify())return 864;
     Online::skip();if(Online::unread())return 865;
     job.found=FDSNAP_VERSION_WORD;job.result=Online::Current;Online::resolve(false);
-    if(Online::unread())return 866;
+    if(Online::unread()||!wcsstr(Online::automaticStatus(),L"已是最新版本"))return 866;
+    job.result=Online::CheckError;job.found=0;Online::resolve(false);
+    if(!wcsstr(Online::automaticStatus(),L"连接失败"))return 913;
+    job.result=Online::Current;Online::resolve(true);
+    job.manual=true;Online::resolve(false);
+    if(!wcsstr(Online::automaticStatus(),L"连接失败"))return 914;
+    Online::toggle();
+    if(!wcsstr(Online::automaticStatus(),L"已关闭"))return 915;
+    Online::toggle();job.manual=false;
     if(Pref::brushReading(64,0)!=1||Pref::brushReading(64,1)!=60||Pref::brushReading(64,.5f)!=31)return 747;
     Delay::deadline=3000;
     if(Delay::next(2999)!=Delay::Wait||Delay::next(3000)!=Delay::Take||Delay::next(6000)!=Delay::Stop)return 748;

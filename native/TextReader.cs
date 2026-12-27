@@ -74,7 +74,10 @@ internal static class TextReader {
                 var model=i==0&&first!=null?first:OcrEngine.TryCreateFromLanguage(engines[i]);
                 if(model==null)continue;
                 var op=model.RecognizeAsync(image);
-                while(op.Status==Windows.Foundation.AsyncStatus.Started)System.Threading.Thread.Sleep(8);
+                using(var ready=new System.Threading.ManualResetEvent(false)){
+                    op.Completed=delegate{ready.Set();};
+                    ready.WaitOne();
+                }
                 var result=op.GetResults();
                 double score=Score(result,Group(engines[i].LanguageTag));
                 if(best==null||best.Lines.Count==0||score>top+Math.Max(.5,Math.Abs(top)*.06)){

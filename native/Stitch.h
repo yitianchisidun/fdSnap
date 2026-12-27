@@ -6,16 +6,16 @@ struct Buffer {
     U* data=nullptr;
     int w=0,h=0,allocated=0,lastHeight=0;
     int n=0,lastDistance=0,lastCut=0;
-    void clear(){if(data)HeapFree(GetProcessHeap(),0,data);*this={};}
+    void clear(){if(data)VirtualFree(data,0,MEM_RELEASE);*this={};}
     bool reserve(int rows){
         if(rows<=allocated)return true;
         int maximum=lo(60000,48000000/w);
         if(rows>maximum)return false;
-        int capacity=lo(maximum,hi(rows,allocated+allocated/2));
-        auto block=data?HeapReAlloc(GetProcessHeap(),0,data,size_t(w)*capacity*4):
-                        HeapAlloc(GetProcessHeap(),0,size_t(w)*capacity*4);
-        if(!block)return false;
-        data=(U*)block;allocated=capacity;return true;
+        // Reserve address space once. Commit only the rows actually used,
+        // avoiding full copies and transient peaks when the strip grows.
+        if(!data)data=(U*)VirtualAlloc(nullptr,size_t(w)*maximum*4,MEM_RESERVE,PAGE_READWRITE);
+        if(!data||!VirtualAlloc(data+size_t(allocated)*w,size_t(rows-allocated)*w*4,MEM_COMMIT,PAGE_READWRITE))return false;
+        allocated=rows;return true;
     }
     bool begin(Surface& src,bool horizontal){
         clear();w=horizontal?src.h:src.w;h=lastHeight=horizontal?src.w:src.h;
@@ -194,7 +194,7 @@ void toggleOverview(){
 // up use direct strides. Horizontal views are transposed by the worker.
 void borrowScroll(SaveTask& task){
     task.pixels.w=buffer.w;task.pixels.h=buffer.h;task.pixels.pixels=buffer.data;
-    task.stride=buffer.w*4;
+    task.stride=buffer.w*4;task.scroll=true;task.progress=&ExportStatus::percent;
     if(horizontal){task.options.turns=1;task.options.mirrorX=!reverse;}
     else if(reverse){task.pixels.pixels+=(buffer.h-1)*buffer.w;task.stride=-task.stride;}
 }
@@ -229,9 +229,14 @@ void poll(){
         if(j.distance>0){
             if(!buffer.append(fresh,j)){blocked=true;pause(true);}
             else{
-                if(backup.dc||backup.create(width,height))
-                    CopyMemory(backup.pixels,before.pixels,size_t(width)*height*4);
-                CopyMemory(before.pixels,fresh,size_t(width)*height*4);
+                // Rotate ownership. Undo keeps the last untouched scene,
+                // and the next grab reuses the oldest DIB.
+                Surface& current=horizontal||reverse?turned:after;
+                if(backup.dc||backup.create(after.w,after.h)){
+                    Surface spare=backup;backup=before;before=current;current=spare;
+                }else{
+                    Surface spare=before;before=current;current=spare;
+                }
                 bad=0;still=0;updateOverview();
             }
         }else if(++bad>=3){automatic=false;}
@@ -271,8 +276,8 @@ void act(int id){
     if(id==6&&!blocked)pause(!paused);
     if(id==7&&backup.dc&&buffer.rollback(backup.pixels)){
         pause(true);
-        CopyMemory(before.pixels,backup.pixels,size_t(buffer.w)*buffer.lastHeight*4);
-        backup.clear();bad=still=0;updateOverview();
+        before.clear();before=backup;backup={};
+        bad=still=0;updateOverview();
     }
     if(id>=2&&id<=4){
         automatic=false;

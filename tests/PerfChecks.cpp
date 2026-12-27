@@ -335,6 +335,25 @@ int accuracy(){
     printf("edits=%d total=%d\n",errors,total);return errors>=total?96:0;
 }
 DWORD WINAPI encodeBenchmark(void* p){return writePng((SaveTask*)p);}
+int scrollGrow(){
+    Surface source,preview;
+    if(!source.create(960,720)||!preview.create(240,180))return 106;
+    auto& buffer=Stitch::buffer;
+    Stitch::horizontal=Stitch::reverse=false;
+    pattern(source);
+    if(!buffer.begin(source,false))return 107;
+    int append[40]{},paint[40]{};
+    for(int i=0;i<40;i++){
+        auto start=now();
+        if(!buffer.append(source.pixels,{200,320}))return 108;
+        append[i]=micros(start);
+        start=now();Stitch::previewPixels(preview,preview.bounds());paint[i]=micros(start);
+    }
+    if(buffer.h!=8720||!buffer.rollback(source.pixels)||buffer.h!=8520||
+       buffer.reserve(60001))return 109;
+    sample("scroll-append",append,40);sample("scroll-preview",paint,40);
+    usage("scroll-peak");buffer.clear();source.clear();preview.clear();return 0;
+}
 int scroll(bool borrow){
     Surface source;
     if(!source.create(800,3600))return 101;
@@ -493,6 +512,7 @@ int main(int argc,char** argv){
     if(!strcmp(argv[1],"masks"))result=Perf::masksGolden();
     else if(!strcmp(argv[1],"ranges"))result=Perf::checkRanges();
     else if(!strcmp(argv[1],"accuracy"))result=Perf::accuracy();
+    else if(!strcmp(argv[1],"scroll-grow"))result=Perf::scrollGrow();
     else if(!strcmp(argv[1],"scroll")||!strcmp(argv[1],"scroll-copy"))result=Perf::scroll(!argv[1][6]);
     else if(!strcmp(argv[1],"rapid")||!strcmp(argv[1],"rapid-glass"))result=Perf::rapid(argv[1][5]!=0);
     else if(!strcmp(argv[1],"retained")||!strcmp(argv[1],"retained-glass"))result=Perf::retained(argv[1][8]!=0);

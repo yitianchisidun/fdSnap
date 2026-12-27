@@ -47,18 +47,43 @@ struct GifWriter {
         return BYTE(dr*dr+db*db<285?216+((red+2*g+blue)*39+510)/1020:
                     ((red+25)/51*36+(g+25)/51*6+(blue+25)/51));
     }
-    HRESULT frame(const BYTE* dib,int delay,bool initial){
+    HRESULT frame(const BYTE* dib,int delay,bool initial,int pixelBytes){
+        const int pitch=(w*pixelBytes+3)&~3;
         int l=w,t=h,r=-1,b=-1;
         for(int y=0;y<h;y++){
-            const BYTE* src=dib+(h-y-1)*w*4;
+            const BYTE* src=dib+(h-y-1)*pitch;
             BYTE* dst=indices+y*w;
+            // Flat documents often repeat an entire scanline. Reuse the
+            // exact palette row while keeping the minimal changed bounds.
+            if(y&&VideoPixels::sameRows(src,src+pitch,w*pixelBytes)){
+                auto above=dst-w;
+                if(initial||memcmp(dst,above,w)){
+                    int first=0,last=w-1;
+                    if(!initial){
+                        while(dst[first]==above[first])first++;
+                        while(dst[last]==above[last])last--;
+                    }
+                    if(first<l)l=first;if(last>r)r=last;
+                    if(y<t)t=y;b=y;
+                    CopyMemory(dst+first,above+first,last-first+1);
+                }
+                continue;
+            }
             for(int x=0;x<w;){
                 // Quantize repeated pixels once. Fall back to the exact same
                 // per-pixel path for a non-uniform group or partial row.
                 int count=w-x<8?w-x:8;
                 if(count==8){
+                    // Compare 24-bit triples without reading past the row.
                     auto a=_mm_loadu_si128((const __m128i*)src);
-                    auto second=_mm_loadu_si128((const __m128i*)(src+16));
+                    auto second=pixelBytes==4?_mm_loadu_si128((const __m128i*)(src+16)):
+                                _mm_loadu_si128((const __m128i*)(src+8));
+                    if(pixelBytes==3){
+                        a=VideoPixels::unpack(a);
+                        second=VideoPixels::unpack(_mm_srli_si128(second,4));
+                        a=_mm_and_si128(a,_mm_set1_epi32(0xffffff));
+                        second=_mm_and_si128(second,_mm_set1_epi32(0xffffff));
+                    }
                     auto v=_mm_shuffle_epi32(a,0);
                     auto equal=_mm_and_si128(_mm_cmpeq_epi8(a,v),_mm_cmpeq_epi8(second,v));
                     if(_mm_movemask_epi8(equal)==65535){
@@ -73,10 +98,10 @@ struct GifWriter {
                             CopyMemory(dst+x,&run,8);
                             if(y<t)t=y;if(y>b)b=y;
                         }
-                        x+=8;src+=32;continue;
+                        x+=8;src+=8*pixelBytes;continue;
                     }
                 }
-                for(int i=0;i<count;i++,x++,src+=4){
+                for(int i=0;i<count;i++,x++,src+=pixelBytes){
                     BYTE index=palette(src);
                     if(!initial&&dst[x]==index)continue;
                     dst[x]=index;

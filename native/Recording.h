@@ -60,7 +60,7 @@ void startMovie(){
         if(Notice::show(screen,L"选区超过 4K",note,L"缩小录制")!=IDOK||!selected||changed||!frame.dc)return;
     }
     if(!loadVideo()){say(screen,L"无法加载录屏模块。请检查本地缓存目录权限和系统媒体组件。");return;}
-    movie={};movie.area=area;movie.fps=fpsList[rate];movie.quality=quality;movie.finalizing=MovieExport::finalizing;movie.gif=gifMode;
+    movie={};movie.area=area;movie.fps=fpsList[rate];movie.quality=quality;movie.finalizing=MovieExport::finalizing;movie.gif=gifMode;movie.lowMemory=lowMemoryVideo;
     if(movie.gif)movie.fps=lo(movie.fps,30);
     if(!MovieExport::prepare()){say(screen,L"录制目录不可用，请检查磁盘空间和写入权限。");return;}
     if(!selected||changed||!frame.dc)return;
@@ -85,16 +85,24 @@ int movieTest(int scenario){
     GetModuleFileNameW(nullptr,root,kMax);wcsrchr(root,L'\\')[1]=0;
     if(!loadVideo())return 51;
     WCHAR dir[kMax];GetCurrentDirectoryW(kMax,dir);
-    movie.gif=scenario==4;
+    movie.gif=scenario==4||scenario==7;
+    movie.lowMemory=scenario>=5&&scenario<=9;
+    movie.cpuTest=scenario==10||scenario==11;
     StringCchPrintfW(movie.path,kMax,L"%s\\synthetic-%d.%s",dir,scenario,movie.gif?L"gif":L"mp4");
     if(exists(movie.path))return 52;
     movie.stop=CreateEventW(nullptr,TRUE,FALSE,nullptr);
     movie.area={0,0,1920,1080};movie.fps=scenario==1?60:scenario==2?24:30;
     movie.quality=scenario==1?0:scenario==2?2:1;
-    if(scenario==2)movie.area={0,0,955,661};
+    if(scenario==2||scenario==6)movie.area={0,0,955,661};
     if(movie.gif){movie.area={0,0,530,314};movie.fps=24;}
-    movie.syntheticFrames=scenario==3?1800:movie.fps*2;
-    MONITORINFO mi{sizeof(mi)};mi.rcMonitor=mi.rcWork={0,0,2560,1440};
+    if(scenario==6||scenario==8||scenario==9)movie.quality=2;
+    if(scenario==8||scenario==9)movie.fps=60;
+    if(scenario==9)movie.area={0,0,3840,2160};
+    if(scenario==10)movie.area={0,0,640,360};
+    if(scenario==11){movie.area={0,0,955,661};movie.fps=24;movie.quality=2;}
+    movie.syntheticFrames=scenario==3||scenario==5?1800:movie.fps*2;
+    if(scenario==9)movie.syntheticFrames=30;
+    MONITORINFO mi{sizeof(mi)};mi.rcMonitor=mi.rcWork={0,0,5120,2880};
     MoviePreview::open(mi,96);
     if(!MoviePreview::view||MoviePreview::pauseOnly)return 54;
     HRESULT result=recordProc(&movie);

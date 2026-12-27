@@ -37,7 +37,7 @@ struct Capture {
         src=dc=nullptr;old=nullptr;dib=nullptr;pixels=nullptr;
     }
     // A packed DIB has all three source channels but no unused alpha byte.
-    // Keep the original layout for GIF, small sources and the RGB fallback.
+    // Never feed a packed surface to the system RGB32 fallback.
     bool surface(int bytes){
         BITMAPINFO bi{};bi.bmiHeader={sizeof(BITMAPINFOHEADER),w,h,1,WORD(8*bytes),BI_RGB};
         BYTE* bits=nullptr;
@@ -83,7 +83,7 @@ struct Capture {
             FillRect(dc,&marker,(HBRUSH)GetStockObject(BLACK_BRUSH));
             WCHAR n[64];StringCchPrintfW(n,64,L"fdSnap    %lu    %d fps",job.written,job.fps);
             TextOutW(dc,35,h/2,n,lstrlenW(n));
-            if(job.quality==2){
+            if(!job.gif&&(job.quality==2||job.lowMemory)&&((sw|sh)&1)&&sw<=w&&sh<=h){
                 // Thin strokes pass through the same sampling path as the desktop.
                 // Use a separate synthetic DC, never the user's display.
                 HDC chart=CreateCompatibleDC(dc);
@@ -98,7 +98,13 @@ struct Capture {
                 SelectObject(chart,oldChart);DeleteObject(bmp);DeleteDC(chart);
                 return ok;
             }
-            if(job.gif){GdiFlush();unsigned seed=7;for(int i=0;i<w*h/4;i++){seed=seed*1664525u+1013904223u;((uint32_t*)pixels)[i]=seed;}}
+            if(job.gif){
+                GdiFlush();unsigned seed=7;
+                for(int i=0;i<w*h/4;i++){
+                    seed=seed*1664525u+1013904223u;
+                    CopyMemory(pixels+(i/w)*pitch+(i%w)*bpp,&seed,bpp);
+                }
+            }
         }else{
             if(copyFrom(src,a,SRCCOPY|CAPTUREBLT))return true;
             // Retry with the standard layout for incompatible display drivers.
@@ -115,10 +121,16 @@ HRESULT type(IMFMediaType* t,GUID format,int w,int h,int fps){
     CHECK(MFSetAttributeRatio(t,MF_MT_FRAME_RATE,fps,1));
     return MFSetAttributeRatio(t,MF_MT_PIXEL_ASPECT_RATIO,1,1);
 }
+int videoBitrate(int w,int h,int fps,int quality){
+    int bitrate=int((int64_t)w*h*(fps+30)*(quality==0?65:quality==1?90:196)/1000);
+    int floorRate=quality==2?2000000:700000,ceiling=quality==2?120000000:80000000;
+    return bitrate<floorRate?floorRate:bitrate>ceiling?ceiling:bitrate;
+}
+#include "CompactEncoder.h"
 // Enabling hardware transforms is a preference. The writer may silently
 // select the synchronous system encoder, which otherwise buffers roughly
 // one input per logical CPU. Leave asynchronous hardware encoders alone.
-void boundSoftwareFrames(IMFSinkWriter* writer,DWORD stream,int w,int h,int fps){
+void configureEncoder(IMFSinkWriter* writer,DWORD stream,int w,int h,int fps){
     Ref<IMFSinkWriterEx> detail;
     if(FAILED(writer->QueryInterface(IID_IMFSinkWriterEx,(void**)&detail.v)))return;
     for(DWORD i=0;i<8;i++){
@@ -127,15 +139,14 @@ void boundSoftwareFrames(IMFSinkWriter* writer,DWORD stream,int w,int h,int fps)
         if(FAILED(detail->GetTransformForStream(stream,i,&category,&transform.v)))return;
         if(category!=MFT_CATEGORY_VIDEO_ENCODER)continue;
         Ref<IMFAttributes> attrs;UINT32 async=0;
-        if(FAILED(transform->GetAttributes(&attrs.v))||
-           (SUCCEEDED(attrs->GetUINT32(MF_TRANSFORM_ASYNC,&async))&&async))return;
+        if(FAILED(transform->GetAttributes(&attrs.v)))return;
+        if(SUCCEEDED(attrs->GetUINT32(MF_TRANSFORM_ASYNC,&async))&&async)return;
         Ref<ICodecAPI> codec;
         if(FAILED(writer->GetServiceForStream(stream,GUID_NULL,IID_ICodecAPI,(void**)&codec.v)))return;
-        VARIANT value{};value.vt=VT_BOOL;value.boolVal=VARIANT_TRUE;
-        if(FAILED(codec->SetValue(&MF_LOW_LATENCY,&value)))return;
-        // Slice mode no longer needs a full picture queue per worker. Avoid
-        // oversubscribing small recordings. Keep the system's thread choice
-        // for high pixel rates and machines with fewer processors.
+        // Do not change latency after negotiating the media types.
+        // Some software encoders then emit slices inconsistent with
+        // the MP4 parameter sets, even when WriteSample returns S_OK.
+        VARIANT value{};
         const DWORD workers=(int64_t(w)*h*fps<=1280LL*720*30)?3:4;
         if(int64_t(w)*h*fps<=1920LL*1080*60&&GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)>workers){
             constexpr GUID worker={STATIC_CODECAPI_AVEncNumWorkerThreads};
@@ -145,10 +156,11 @@ void boundSoftwareFrames(IMFSinkWriter* writer,DWORD stream,int w,int h,int fps)
         return;
     }
 }
-HRESULT start(Ref<IMFSinkWriter>& writer,DWORD& stream,const WCHAR* file,int w,int h,int fps,int quality,bool hw,bool high,bool compact){
+HRESULT start(Ref<IMFSinkWriter>& writer,DWORD& stream,const WCHAR* file,int w,int h,int fps,int quality,bool hw,bool high,bool compact,bool lowDelay){
     Ref<IMFAttributes> opts;
-    CHECK(MFCreateAttributes(&opts.v,2));
+    CHECK(MFCreateAttributes(&opts.v,3));
     CHECK(opts->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,hw));
+    if(lowDelay)CHECK(opts->SetUINT32(MF_LOW_LATENCY,TRUE));
     CHECK(MFCreateSinkWriterFromURL(file,nullptr,opts.v,&writer.v));
     Ref<IMFMediaType> output,input;
     CHECK(MFCreateMediaType(&output.v));
@@ -163,30 +175,31 @@ HRESULT start(Ref<IMFSinkWriter>& writer,DWORD& stream,const WCHAR* file,int w,i
     if(compact)describe(output.v);
     if(high)CHECK(output->SetUINT32(MF_MT_MPEG2_PROFILE,eAVEncH264VProfile_High));
     // Give small regions and dense text a larger bit budget at native size.
-    int bitrate=int((int64_t)w*h*(fps+30)*(quality==0?65:quality==1?90:196)/1000);
-    int floorRate=quality==2?2000000:700000,ceiling=quality==2?120000000:80000000;
-    CHECK(output->SetUINT32(MF_MT_AVG_BITRATE,bitrate<floorRate?floorRate:bitrate>ceiling?ceiling:bitrate));
+    CHECK(output->SetUINT32(MF_MT_AVG_BITRATE,videoBitrate(w,h,fps,quality)));
     CHECK(writer->AddStream(output.v,&stream));
     CHECK(MFCreateMediaType(&input.v));
     CHECK(type(input.v,compact?MFVideoFormat_NV12:MFVideoFormat_RGB32,w,h,fps));
     if(compact)describe(input.v);
     CHECK(input->SetUINT32(MF_MT_DEFAULT_STRIDE,(UINT32)(compact?w:-4*w)));
     CHECK(writer->SetInputMediaType(stream,input.v,nullptr));
-    boundSoftwareFrames(writer.v,stream,w,h,fps);
+    configureEncoder(writer.v,stream,w,h,fps);
     return writer->BeginWriting();
 }
 HRESULT write(IMFSinkWriter* writer,DWORD stream,Capture& frame,LONGLONG index,int fps,bool gap,bool compact){
+    if(!compact&&frame.bpp!=4)return E_UNEXPECTED;
     const DWORD bytes=compact?frame.w*frame.h*3/2:frame.w*frame.h*4;
     Ref<IMFMediaBuffer> buffer;
     Ref<IMFSample> sample;
-    CHECK(MFCreateMemoryBuffer(bytes,&buffer.v));
-    BYTE* p=nullptr;CHECK(buffer->Lock(&p,nullptr,nullptr));
-    if(compact){
-        const auto& matrix=frame.w>=1280||frame.h>576?VideoPixels::hd:VideoPixels::sd;
-        if(frame.bpp==3)VideoPixels::convert<3>(p,frame.pixels,frame.w,frame.h,matrix);
-        else VideoPixels::convert<4>(p,frame.pixels,frame.w,frame.h,matrix);
-    }else CopyMemory(p,frame.pixels,bytes);
-    CHECK(buffer->Unlock());CHECK(buffer->SetCurrentLength(bytes));
+    {
+        CHECK(MFCreateMemoryBuffer(bytes,&buffer.v));
+        BYTE* p=nullptr;CHECK(buffer->Lock(&p,nullptr,nullptr));
+        if(compact){
+            const auto& matrix=frame.w>=1280||frame.h>576?VideoPixels::hd:VideoPixels::sd;
+            if(frame.bpp==3)VideoPixels::convert<3>(p,frame.pixels,frame.w,frame.h,matrix);
+            else VideoPixels::convert<4>(p,frame.pixels,frame.w,frame.h,matrix);
+        }else CopyMemory(p,frame.pixels,bytes);
+        CHECK(buffer->Unlock());CHECK(buffer->SetCurrentLength(bytes));
+    }
     CHECK(MFCreateSample(&sample.v));CHECK(sample->AddBuffer(buffer.v));
     LONGLONG t=index*10000000/fps;
     CHECK(sample->SetSampleTime(t));CHECK(sample->SetSampleDuration((index+1)*10000000/fps-t));
@@ -219,30 +232,36 @@ struct Deadline {
         return true;
     }
 };
-HRESULT run(VideoJob& job,const WCHAR* file){
+HRESULT run(VideoJob& job,const WCHAR* file,bool cpu,bool& rejected){
     Capture frame;
     if(!frame.setup(job))return E_INVALIDARG;
+    CompactEncoder software;
     Ref<IMFSinkWriter> writer;DWORD stream=0;
     GifWriter gif;
     bool compact=false;
     HRESULT result=E_FAIL;
     if(job.gif)result=gif.open(file,frame.w,frame.h);
-    else{
-        auto open=[&](bool hw,bool high,bool nv12){
+    else if(!cpu&&CompactEncoder::supports(job,frame.w,frame.h)){
+        result=software.open(writer,stream,file,frame,job);
+        compact=SUCCEEDED(result);
+        if(!compact){writer.clear();software.close();}
+    }
+    if(!job.gif&&FAILED(result)){
+        auto open=[&](bool hw,bool high,bool nv12,bool lowDelay){
             writer.clear();stream=0;compact=nv12;
-            return start(writer,stream,file,frame.w,frame.h,job.fps,job.quality,hw,high,nv12);
+            return start(writer,stream,file,frame.w,frame.h,job.fps,job.quality,hw,high,nv12,lowDelay);
         };
-        // Keep the previous RGB input available for drivers that reject NV12.
-        for(int attempt=0;attempt<2&&FAILED(result);attempt++){
+        for(int attempt=cpu?1:0;attempt<2&&FAILED(result);attempt++){
             const bool hw=attempt==0;
-            for(int mode=0;mode<2&&FAILED(result);mode++){
-                result=open(hw,job.quality==2,mode==0);
-                if(job.quality==2&&FAILED(result))result=open(hw,false,mode==0);
+            for(int mode=0;mode<2&&FAILED(result);mode++){ /* NV12, then RGB32 */
+                if(!mode)result=open(hw,job.quality==2,true,true);
+                if(FAILED(result))result=open(hw,job.quality==2,mode==0,false);
+                if(job.quality==2&&FAILED(result))result=open(hw,false,mode==0,false);
             }
         }
     }
     if(FAILED(result))return result;
-    const bool packed=compact&&frame.w*frame.h>=1600*900;
+    const bool packed=(job.gif||compact)&&(job.lowMemory||frame.w*frame.h>=1600*900);
     if(!(packed&&frame.surface(3))&&!frame.surface(4))return E_OUTOFMEMORY;
     Deadline pacing;
     const DWORD bytes=compact?frame.w*frame.h*3/2:frame.w*frame.h*4;
@@ -274,7 +293,7 @@ HRESULT run(VideoJob& job,const WCHAR* file){
             LONGLONG end=((due+1)*100+job.fps/2)/job.fps;
             int delay=int(end-centis);
             if(delay>65535)delay=65535;
-            result=gif.frame(frame.pixels,delay<2?2:delay,!job.written);
+            result=gif.frame(frame.pixels,delay<2?2:delay,!job.written,frame.bpp);
             centis=end;
         }else{
             // The next frame's scheduled start is a hard limit for queue
@@ -289,7 +308,17 @@ HRESULT run(VideoJob& job,const WCHAR* file){
                 if(InterlockedCompareExchange(&job.paused,0,0))continue;
             }
             LONGLONG started=ticks();
-            result=write(writer.v,stream,frame,due,job.fps,due!=next,compact);
+            if(software.started){
+                // The encoder may consume the DIB in place. The preview
+                // callback finishes reading the original pixels first.
+                if(job.preview&&due>=nextPreview){
+                    job.preview(frame.pixels,frame.w,frame.h,int(due/job.fps),frame.bpp);
+                    nextPreview=due+(job.fps+9)/10;
+                }
+                result=software.submit(writer.v,stream,frame,due,due!=next);
+            }else result=write(writer.v,stream,frame,due,job.fps,due!=next,compact);
+            if(FAILED(result)&&!job.written&&result!=STG_E_MEDIUMFULL&&
+               result!=HRESULT_FROM_WIN32(ERROR_DISK_FULL))rejected=true;
             LONGLONG elapsed=ticks()-started;
             pacing.cost=elapsed>pacing.cost?elapsed:(pacing.cost*3+elapsed)/4;
         }
@@ -300,8 +329,8 @@ HRESULT run(VideoJob& job,const WCHAR* file){
         }
         job.missed+=(DWORD)(due-next);job.written++;next=due+1;
     }
-    frame.release();
-    if(job.finalizing)job.finalizing();
+    frame.release();software.close();
+    if((!rejected||cpu)&&job.finalizing)job.finalizing();
     LONGLONG finish=ticks();
     HRESULT closed=job.gif?gif.finish():writer->Finalize();
     writer.clear();
@@ -321,7 +350,16 @@ extern "C" __declspec(dllexport) HRESULT WINAPI RecordVideo(VideoJob* job){
         HANDLE file=CreateFileW(tmp,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
         if(file==INVALID_HANDLE_VALUE)result=HRESULT_FROM_WIN32(GetLastError());
         else{
-            CloseHandle(file);result=run(*job,tmp);
+            CloseHandle(file);
+            bool rejected=false;
+            result=run(*job,tmp,job->syntheticFrames&&job->cpuTest,rejected);
+            // A codec can accept the format but reject its first sample.
+            // Reopen once, after releasing the old writer. Never splice
+            // two encoders into a file or replace an accepted recording.
+            if(rejected&&!job->written&&!(job->syntheticFrames&&job->cpuTest)&&WaitForSingleObject(job->stop,0)==WAIT_TIMEOUT){
+                rejected=false;
+                result=run(*job,tmp,true,rejected);
+            }
             if(SUCCEEDED(result)){
                 if(!MoveFileExW(tmp,job->path,MOVEFILE_WRITE_THROUGH|(job->replace?MOVEFILE_REPLACE_EXISTING:0)))
                     result=HRESULT_FROM_WIN32(GetLastError());

@@ -5,7 +5,7 @@ struct VideoJob {
     int fps,quality;
     HANDLE stop;
     volatile LONG paused;
-    bool replace,gif;
+    bool replace,gif,lowMemory,cpuTest;
     WCHAR path[1024];
     DWORD syntheticFrames;
     DWORD written,missed,finishMs;

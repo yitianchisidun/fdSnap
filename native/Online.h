@@ -11,6 +11,7 @@ constexpr WCHAR repo[]=L"/yitianchisidun/fdSnap/releases";
 enum State { Idle,Checking,Current,Available,Fetching,Ready,CheckError,FetchError,Invalid };
 State state=Idle;
 ULONGLONG offered=0;
+WCHAR lastCheck[96]{};
 void refresh();
 bool onPage();
 void versionText(ULONGLONG v,WCHAR (&s)[24]){
@@ -209,7 +210,11 @@ void start(bool manual,bool download=false){
     job.manual=manual;job.found=0;job.cancel=0;
     state=download?Fetching:Checking;
     job.thread=CreateThread(nullptr,0,worker,nullptr,0,nullptr);
-    if(!job.thread){state=download?FetchError:CheckError;schedule(5*60000);}
+    if(!job.thread){
+        state=download?FetchError:CheckError;
+        if(!manual)StringCchCopyW(lastCheck,ARRAYSIZE(lastCheck),L"自动检查未能启动，稍后重试");
+        schedule(5*60000);
+    }
     refresh();
 }
 void install(){
@@ -223,10 +228,23 @@ void install(){
     Update::apply(package,offered);
     installing=false;
 }
+// This session's last completed background check. A manual download or
+// cancelled request must never make a failed automatic check look healthy.
+LPCWSTR automaticStatus(){
+    if(!autoUpdates)return L"已关闭，可手动检查更新";
+    return *lastCheck?lastCheck:L"等待自动检查，发现新版时通知并显示红点";
+}
 void resolve(bool cancelled){
     if(cancelled)state=offered?Available:Idle;
     else{
         state=job.result;
+        if(!job.manual&&!job.request){
+            SYSTEMTIME time{};GetLocalTime(&time);
+            LPCWSTR result=state==CheckError?L"连接失败，稍后重试":
+                state==Available?(job.found==skipped?L"已跳过此版本":L"发现新版本"):L"已是最新版本";
+            StringCchPrintfW(lastCheck,ARRAYSIZE(lastCheck),L"上次自动检查  %02u/%02u %02u:%02u  ·  %s",
+                unsigned(time.wMonth),unsigned(time.wDay),unsigned(time.wHour),unsigned(time.wMinute),result);
+        }
         if(job.found)offered=state==Available&&(job.manual||job.found!=skipped)?job.found:0;
         if(state==Available&&!offered)state=Idle;
     }

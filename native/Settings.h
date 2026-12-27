@@ -9,7 +9,7 @@ Bitmap* glyph[7]{};
 int page=0,over=-1,pressed=-1,focus=-1,count=0,dpi=96;
 bool autoStart=false,keyboard=false,navHover=false;
 
-bool switchState(int id){return id==20?autoStart:id==21?glass:id==23?autoUpdates:id==24?softDim:id==25?automaticText:ask;}
+bool switchState(int id){return id==20?autoStart:id==21?glass:id==23?autoUpdates:id==24?softDim:id==25?automaticText:id==27?lowMemoryVideo:ask;}
 struct Hit{RECT box;int id;} hits[60];
 int px(int a){return MulDiv(a,dpi,96);}
 #include "SettingsGlass.h"
@@ -507,11 +507,11 @@ void drawPrefs(HDC dc){
         }
     }else if(page==3){
         const WCHAR* rates[]={L"15",L"24",L"30",L"60"};const WCHAR* levels[]={L"720p",L"1080p",L"原尺寸"};
-        title(L"视频",88);group(119,2);segment(40,119,L"帧率 (fps)",4,rates,rate,62);segment(44,187,L"清晰度",3,levels,quality,83);
-        note(L"录制时可选 MP4 或 GIF。GIF 最高为 30 fps，原尺寸最高为 4K。",267);
-        title(L"录制快捷键",310);group(341,2);
-        row(341,L"暂停或继续",L"录制时可右击托盘图标");label(dc,Keys::Label(Keys::Pause).text,568,341,171,68,14,0x505966,false,DT_RIGHT);
-        row(409,L"停止并保存",L"也可单击托盘图标停止。仅录制画面");label(dc,Keys::Label(Keys::Stop).text,568,409,171,68,14,0x505966,false,DT_RIGHT);
+        title(L"视频",88);group(119,3);segment(40,119,L"帧率 (fps)",4,rates,rate,62);segment(44,187,L"清晰度",3,levels,quality,83);
+        row(255,L"优先节省内存",L"视频使用 CPU 编码，文件可能更大。也适用于 GIF");toggle(27,255);
+        title(L"录制快捷键",336);group(365,2);
+        row(365,L"暂停或继续",L"录制时可右击托盘图标");label(dc,Keys::Label(Keys::Pause).text,568,365,171,68,14,0x505966,false,DT_RIGHT);
+        row(433,L"停止并保存",L"也可单击托盘图标停止。仅录制画面");label(dc,Keys::Label(Keys::Stop).text,568,433,171,68,14,0x505966,false,DT_RIGHT);
     }else if(page==4){
         title(L"图片和视频",88);group(119,2);
         row(119,L"每次保存时询问位置",L"关闭后将自动保存到默认位置");toggle(26,119);
@@ -523,7 +523,7 @@ void drawPrefs(HDC dc){
         title(L"软件更新",88);group(119,4);
         row(119,L"当前版本",L"Windows x64   ·   预览版");
         label(dc,L"" FDSNAP_VERSION_TEXT,595,119,143,68,16,0x303641,true,DT_RIGHT);
-        row(187,L"自动检查更新",L"发现新版时发送系统通知，在托盘和设置中显示红点");toggle(23,187);
+        row(187,L"自动检查更新",Online::automaticStatus());toggle(23,187);
         WCHAR status[144];Online::status(status);
         row(255,L"在线更新",status);button(Online::buttonId(),Online::button(),607,272,135,34);
         row(323,L"本地更新",L"选择 .fdsnap 更新包，验证签名和版本");
@@ -694,6 +694,7 @@ void useSetting(int action){
         if(action==24)softDim=!softDim;
         if(action==25){automaticText=!automaticText;Pins::refreshText();}
         if(action==26)ask=!ask;
+        if(action==27)lowMemoryVideo=!lowMemoryVideo;
         int sign=action%2?1:-1;
         if(action==30||action==31)thickness=limit(thickness+sign,1,16);
         if(action==32||action==33)txtSize=limit(txtSize+sign,12,96);
@@ -1121,6 +1122,7 @@ int settingsSample(){
         if(!writePng(&row))return 68;
         if(i==6){
             Online::offered=FDSNAP_VERSION_WORD+65536;Online::state=Online::Available;
+            StringCchCopyW(Online::lastCheck,ARRAYSIZE(Online::lastCheck),L"上次自动检查  08/16 14:35  ·  发现新版本");
             drawPrefs(row.pixels.dc);GdiFlush();
             if(hit({px(675),px(289)})!=109||hit({px(675),px(427)})!=105)return 764;
             StringCchCopyW(row.path,kMax,L"fdSnap-update-sample.png");
@@ -1128,7 +1130,7 @@ int settingsSample(){
             page=0;drawPrefs(row.pixels.dc);GdiFlush();
             StringCchCopyW(row.path,kMax,L"fdSnap-update-nav.png");
             if(!writePng(&row))return 68;
-            page=6;Online::state=Online::Idle;Online::offered=0;
+            page=6;Online::state=Online::Idle;Online::offered=0;Online::lastCheck[0]=0;
         }
         row.pixels.clear();
     }

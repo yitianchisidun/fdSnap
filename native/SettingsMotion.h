@@ -2,7 +2,7 @@
 // Times are absolute, so a slow paint skips stale samples, never queues them.
 constexpr UINT_PTR motionTimer=81;
 int segStart(int id){return id>=40&&id<=43?40:id>=44&&id<=46?44:id>=200&&id<=205?200:-1;}
-bool toggleId(int id){return id>=20&&id<=26&&id!=22;}
+bool toggleId(int id){return id>=20&&id<=27&&id!=22;}
 bool brushTrack(int id){return id>=60&&id<=64;}
 int brushLimit(int id,bool upper){
     const int mins[]={1,12,6,4,1},maxs[]={16,96,160,48,60};

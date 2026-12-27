@@ -8,6 +8,13 @@ bool checkVideoPixels(){
     DWORD seed=314159;
     for(auto& value:rgb){seed=1664525*seed+1013904223;value=BYTE(seed>>24);}
     for(int hd=0;hd<2;hd++)for(int w=32;w<=46;w+=2){
+        // Alternate identical pairs with one different pixel. Exercise
+        // the first and last byte of each row, including non-SIMD widths.
+        for(int y=0;y<12;y+=2){
+            if(y)CopyMemory(rgb+y*w*4,rgb+(y-2)*w*4,2*w*4);
+            if(y==4)rgb[(y+1)*w*4-2]^=0xff;
+            if(y==8)rgb[(y+1)*w*4]^=0xff;
+        }
         double kr=hd?.2126:.299,kb=hd?.0722:.114;
         FillMemory(output,sizeof output,0xa5);
         VideoPixels::convert(output,rgb,w,12,hd?VideoPixels::hd:VideoPixels::sd);
@@ -18,6 +25,32 @@ bool checkVideoPixels(){
             CopyMemory(packed+y*pitch+x*3,rgb+4*(y*w+x),3);
         VideoPixels::convert<3>(check,packed,w,12,hd?VideoPixels::hd:VideoPixels::sd);
         if(memcmp(check,output,sizeof output))return false;
+        BYTE mapped[64*18];
+        for(int channels=3;channels<=4;channels++){
+            FillMemory(mapped,sizeof mapped,0x5e);
+            auto& matrix=hd?VideoPixels::hd:VideoPixels::sd;
+            if(channels==3)VideoPixels::convert<3,true>(mapped,packed,w,12,matrix,64);
+            else VideoPixels::convert<4,true>(mapped,rgb,w,12,matrix,64);
+            BYTE planes[64*18];
+            FillMemory(planes,sizeof planes,0x5e);
+            if(channels==3)VideoPixels::convert<3,true,true>(planes,packed,w,12,matrix,64);
+            else VideoPixels::convert<4,true,true>(planes,rgb,w,12,matrix,64);
+            if(w%16==0){
+                alignas(16) BYTE inplace[46*12*4];
+                CopyMemory(inplace,channels==3?packed:rgb,w*channels*12);
+                if(channels==3)VideoPixels::convert<3,true,true,true>(inplace,inplace,w,12,matrix);
+                else VideoPixels::convert<4,true,true,true>(inplace,inplace,w,12,matrix);
+                for(int y=0;y<12;y++)if(memcmp(inplace+y*w,planes+y*64,w))return false;
+                for(int y=0;y<12;y++)if(memcmp(inplace+12*w+y*w/2,planes+12*64+y*32,w/2))return false;
+            }
+            for(int y=0;y<12;y++)if(memcmp(planes+y*64,mapped+y*64,64))return false;
+            for(int y=0;y<6;y++)for(int x=0;x<64;x++)
+                if(planes[12*64+(x%2)*6*32+y*32+x/2]!=mapped[(12+y)*64+x])return false;
+            for(int y=0;y<18;y++){
+                if(memcmp(mapped+y*64,output+y*w,w))return false;
+                for(int i=w;i<64;i++)if(mapped[y*64+i]!=0x5e)return false;
+            }
+        }
         for(int y=0;y<12;y+=2)for(int x=0;x<w;x+=2){
             double u=128,v=128;
             for(int i=0;i<4;i++){
@@ -38,6 +71,18 @@ bool checkVideoPixels(){
 // Deterministic capture fixtures. These paths do not read the desktop, clipboard, or preferences.
 int featureChecks(){
     if(!checkVideoPixels())return 911;
+    {
+        Words* words=makeWords();
+        if(!words||!words->items.reserve(0))return 920;
+        words->count=1;
+        auto& token=words->items[0];token.r={0,0,77,12};token.n=7;
+        StringCchCopyW(token.text,257,L"选择一段文字，");
+        int last=TextRange::locate(words,{67,6},false);
+        int mark=TextRange::locate(words,{76,6},false);
+        WCHAR piece[4]{};
+        bool ok=last==5&&mark==6&&TextRange::extract(words,last,4,piece)==2&&!lstrcmpW(piece,L"文字");
+        discardWords(words);if(!ok)return 921;
+    }
     testing=true;glass=true;snap=false;
     GetModuleFileNameW(nullptr,root,kMax);wcsrchr(root,L'\\')[1]=0;loadIcons(true);
     WCHAR dest[kMax]{},exePath[kMax]{};

@@ -7,6 +7,7 @@
 #include <imm.h>
 #include <commdlg.h>
 #include <objidl.h>
+#include <wincodec.h>
 #include <gdiplus.h>
 #include <d2d1.h>
 #include <dwrite_3.h>
@@ -31,7 +32,7 @@ HINSTANCE instance;HWND host,screen,prefs,editor;
 HFONT font;NOTIFYICONDATAW tray{};UINT taskbar;bool hot=false,testing=false;
 WCHAR root[kMax],cfg[kMax],folder[kMax],startLink[kMax];
 int rate=2,quality=1;
-bool gifMode=false;
+bool gifMode=false,lowMemoryVideo=false;
 int markInk=0,markKind=2;
 int delaySeconds=3;
 bool autoUpdates=true;
@@ -77,6 +78,7 @@ void paths(){
     GetPrivateProfileStringW(L"ui",L"notifiedUpdate",L"0",skip,ARRAYSIZE(skip),cfg);
     notifiedUpdate=_wcstoui64(skip,nullptr,10);
     gifMode=option(L"gif",0,0,1);
+    lowMemoryVideo=option(L"lowMemoryVideo",0,0,1);
     markInk=option(L"ink",0,0,5);markKind=option(L"geometry",2,0,9);
     automaticText=option(L"ocr",1,0,1);softDim=option(L"shadeOutside",1,0,1);
     Keys::read(cfg);Ink::read(cfg);Theme::read(cfg);
@@ -126,7 +128,7 @@ namespace PreferenceIO {
     HANDLE worker=nullptr;
     WCHAR buf[6144];
     bool snapshot(){
-        HRESULT hr=StringCchPrintfW(buf,6144,L"\xfeff[ui]\r\nfolder=%s\r\nglassOptIn=%d\r\nask=%d\r\npen=%d\r\nbrush=%d\r\ngrain=%d\r\nstyle=%d\r\nsize=%d\r\nrate=%d\r\nquality=%d\r\nocr=%d\r\nshadeOutside=%d\r\nink=%d\r\ngeometry=%d\r\ngif=%d\r\ndelaySeconds=%d\r\nautoUpdates=%d\r\nskipped=%llu\r\nseenUpdate=%llu\r\nnotifiedUpdate=%llu\r\n",folder,glass&&!GlassHealth::pending,ask,thickness,diam,grain,style,txtSize,rate,quality,automaticText,softDim,markInk,markKind,gifMode,delaySeconds,autoUpdates,skipped,seenUpdate,notifiedUpdate);
+        HRESULT hr=StringCchPrintfW(buf,6144,L"\xfeff[ui]\r\nfolder=%s\r\nglassOptIn=%d\r\nask=%d\r\npen=%d\r\nbrush=%d\r\ngrain=%d\r\nstyle=%d\r\nsize=%d\r\nrate=%d\r\nquality=%d\r\nocr=%d\r\nshadeOutside=%d\r\nink=%d\r\ngeometry=%d\r\ngif=%d\r\nlowMemoryVideo=%d\r\ndelaySeconds=%d\r\nautoUpdates=%d\r\nskipped=%llu\r\nseenUpdate=%llu\r\nnotifiedUpdate=%llu\r\n",folder,glass&&!GlassHealth::pending,ask,thickness,diam,grain,style,txtSize,rate,quality,automaticText,softDim,markInk,markKind,gifMode,lowMemoryVideo,delaySeconds,autoUpdates,skipped,seenUpdate,notifiedUpdate);
         if(FAILED(hr)||!Keys::write(buf,6144)||!Ink::write(buf,6144)||!Theme::write(buf,6144))return false;
         return true;
     }
@@ -325,7 +327,7 @@ void freeText(){
     KillTimer(screen,1);pendingFormula=false;generation++;first=last=-1;
     discardWords(words);
 }
-void queueText(){freeText();if(selected&&!editor&&!changed&&!imageEdit.any()&&automaticText)SetTimer(screen,1,285,nullptr);}
+void queueText(){freeText();if(selected&&!editor&&!changed&&!imageEdit.any()&&automaticText)SetTimer(screen,1,int64_t(wid(region))*hgt(region)<=1200000?95:210,nullptr);}
 VOID CALLBACK expireWorker(PVOID handle,BOOLEAN){TerminateProcess((HANDLE)handle,124);}
 struct Job{bool formula;int id,w,h;U data[1];};
 bool exact(HANDLE h,void* p,DWORD bytes){
@@ -458,13 +460,15 @@ bool copyOut(){
     if(!ok)GlobalFree(mem);return ok;
 }
 
-struct SaveTask{Surface pixels;WCHAR path[kMax];bool replace,alpha=false,ensureDir=false;int stride=0;ImageOptions options{};};
+struct SaveTask{Surface pixels;WCHAR path[kMax];bool replace,alpha=false,ensureDir=false;int stride=0;ImageOptions options{};bool scroll=false;volatile LONG* progress=nullptr;};
+#include "ScrollPng.h"
 void borrowCrop(SaveTask& t,Surface& source,RECT r){
     // The editor holds the frozen DIB and rejects edits/close until Saved.
     t.pixels.w=wid(r);t.pixels.h=hgt(r);t.stride=source.w*4;
     t.pixels.pixels=source.pixels+source.w*r.top+r.left;
 }
 bool writePng(SaveTask* t){
+    if(t->scroll)return ScrollPng::save(*t);
     if(t->ensureDir){
         WCHAR dir[kMax];StringCchCopyW(dir,kMax,t->path);
         auto slash=wcsrchr(dir,L'\\');if(!slash)return false;
@@ -2176,6 +2180,13 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,LPWSTR args,int){
     if(!lstrcmpW(args,L"--test-720"))return movieTest(1);
     if(!lstrcmpW(args,L"--test-native"))return movieTest(2);
     if(!lstrcmpW(args,L"--test-60s"))return movieTest(3);
+    if(!lstrcmpW(args,L"--test-compact"))return movieTest(5);
+    if(!lstrcmpW(args,L"--test-compact-odd"))return movieTest(6);
+    if(!lstrcmpW(args,L"--test-compact-gif"))return movieTest(7);
+    if(!lstrcmpW(args,L"--test-compact-fast"))return movieTest(8);
+    if(!lstrcmpW(args,L"--test-compact-4k"))return movieTest(9);
+    if(!lstrcmpW(args,L"--test-cpu"))return movieTest(10);
+    if(!lstrcmpW(args,L"--test-cpu-odd"))return movieTest(11);
     if(!lstrcmpW(args,L"--video-sample")||!lstrcmpW(args,L"--glass-sample")||!lstrcmpW(args,L"--menu-sample")){
         GetModuleFileNameW(nullptr,root,kMax);wcsrchr(root,L'\\')[1]=0;
         font=CreateFontW(-15,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Microsoft YaHei UI");
