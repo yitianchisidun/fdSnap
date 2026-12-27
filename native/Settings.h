@@ -9,7 +9,7 @@ Bitmap* glyph[7]{};
 int page=0,over=-1,pressed=-1,focus=-1,count=0,dpi=96;
 bool autoStart=false,keyboard=false;
 
-bool switchState(int id){return id==20?autoStart:id==21?glass:id==24?softDim:id==25?automaticText:ask;}
+bool switchState(int id){return id==20?autoStart:id==21?glass:id==23?autoUpdates:id==24?softDim:id==25?automaticText:ask;}
 struct Hit{RECT box;int id;} hits[60];
 int px(int a){return MulDiv(a,dpi,96);}
 #include "SettingsGlass.h"
@@ -96,7 +96,9 @@ void resources(bool load){
 
 
 RECT box(int x,int y,int w,int h){return {px(x),px(y),px(x+w),px(y+h)};}
+namespace Find {int indexAt(POINT p);}
 int hit(POINT p){
+    int item=Find::indexAt(p);if(item>=0)return item;
     // Match the frame on screen, even if another timer tick is pending.
     if(paintedShift){
         RECT body=pageBody();
@@ -187,11 +189,12 @@ void scrollKeys(int step){
     stopListening();keyboard=false;over=-1;partial=false;
     InvalidateRect(prefs,nullptr,FALSE);
 }
+#include "SettingsSearch.h"
 }
 void drawPrefs(HDC dc){
     using namespace Pref;
     Liquid::Flow refraction;
-    bool animatedFrame=dc==canvas.dc&&partial&&frosted==glassAllowed()&&!keyboard;
+    bool animatedFrame=!Find::active&&dc==canvas.dc&&partial&&frosted==glassAllowed()&&!keyboard;
     // An expose event can reuse a settled private DIB with no re-rasterization.
     static bool settled=false;
     bool stable=dc==canvas.dc&&!slide.active&&gesture.id<0&&!keyboard;
@@ -312,7 +315,7 @@ void drawPrefs(HDC dc){
         else segment(44,187,L"",3,levels,quality,83);
         textCache.draw(dc,a);refraction.apply(dc,true);return;
     }
-    RECT navArea=box(0,65,198,326);
+    RECT navArea=box(0,76,198,315);
     if(rail){
         if(frosted)BitBlt(dc,0,navArea.top,wid(navArea),hgt(navArea),backdrop.dc,0,navArea.top,SRCCOPY);
         else{SetDCBrushColor(dc,RGB(242,242,245));FillRect(dc,&navArea,(HBRUSH)GetStockObject(DC_BRUSH));}
@@ -320,51 +323,57 @@ void drawPrefs(HDC dc){
         Graphics g(dc);g.Clear(Color(255,255,255,255));
         SolidBrush flat(Color(255,242,242,245));g.FillRectangle(&flat,0,0,px(198),px(H));
     }
-    if(!rail){icon(6,28,26,28);label(dc,L"fdSnap",66,19,112,40,18,0x22242a,true);}
-    float nav=navPosition(now);
-    float pressure=tabId(gesture.id)?gesture.force(now):0;
-    float travel=slide.active?sinf(slide.phase(now)*3.141593f):0;
-    float cy=98.5f+nav*44;
-    if(frosted){
-        float h=36+pressure*6+travel*7;
-        float lensForce=Liquid::unit(pressure+travel*.86f);
-        refraction.follow(99*k,cy*k,(162+pressure*6)*k,h*k,k,lensForce,0,
-            slide.active?(page>slide.previous?travel:-travel):gesture.lean);
-        // The navigation rail is already diffused. Draw the thin shell once,
-        // then pass its background, icon and label through the same moving lens.
-        float w=(162+pressure*6)*k;
-        Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
-        float left=99*k-w*.5f,top=(cy-h*.5f)*k,d=(22+14*lensForce)*k;
-        float right=left+w,bottom=top+h*k;
-        GraphicsPath pill;
-        pill.AddArc(left,top,d,d,180.f,90.f);pill.AddArc(right-d,top,d,d,270.f,90.f);
-        pill.AddArc(right-d,bottom-d,d,d,0.f,90.f);pill.AddArc(left,bottom-d,d,d,90.f,90.f);pill.CloseFigure();
-        SolidBrush shade(Color(7,31,36,46));
-        g.TranslateTransform(0.f,1.45f*k);g.FillPath(&shade,&pill);g.ResetTransform();
-        SolidBrush body(Theme::paint(Theme::tint(0x444447,105),int(23+6*lensForce)));g.FillPath(&body,&pill);
-        {
-            LinearGradientBrush rim(PointF(left,top),PointF(left+w,top+d),
-                Color(int(118+96*lensForce),255,255,255),Color(int(46+56*lensForce),255,255,255));
-            Pen edge(&rim,k*.95f);g.DrawPath(&edge,&pill);
-        }
-    }else roundBox(dc,18,int(cy-18),162,36,10,MenuStyle::selection());
-    // Only the traveling selector bends ink. At rest all glyphs remain on their native grid.
-    Liquid::Flow navLens=refraction;refraction={};
-    for(int i=0;i<7;i++){
-        int y=79+i*44;
-        target(10+i,13,y,166,39);
-        if(over==10+i&&fabsf(nav-i)>.85f&&!gesture.down)
-            MenuStyle::focusLight(dc,99*k,(y+19.5f)*k,162*k,35*k,11*k,false,frosted);
-        if(i<6)icon(i,32,y+10,18);
-        else{
+    if(!rail){
+        icon(6,24,14,22);label(dc,L"fdSnap",54,9,113,31,17,0x22242a,true);
+        Find::draw(dc,now);
+    }
+    Liquid::Flow navLens{};
+    if(!Find::active){
+        float nav=navPosition(now);
+        float pressure=tabId(gesture.id)?gesture.force(now):0;
+        float travel=slide.active?sinf(slide.phase(now)*3.141593f):0;
+        float cy=98.5f+nav*44;
+        if(frosted){
+            float h=36+pressure*6+travel*7;
+            float lensForce=Liquid::unit(pressure+travel*.86f);
+            refraction.follow(99*k,cy*k,(162+pressure*6)*k,h*k,k,lensForce,0,
+                slide.active?(page>slide.previous?travel:-travel):gesture.lean);
+            // The navigation rail is already diffused. Draw the thin shell once,
+            // then pass its background, icon and label through the same moving lens.
+            float w=(162+pressure*6)*k;
             Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
-            Pen ink(Color(48,54,65),1.5f*dpi/96.f);
-            ink.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
-            g.DrawEllipse(&ink,px(34),px(y+12),px(15),px(15));
-            g.DrawLine(&ink,px(41),px(y+19),px(41),px(y+23));
-            g.DrawLine(&ink,px(41),px(y+16),px(41)+1,px(y+16));
+            float left=99*k-w*.5f,top=(cy-h*.5f)*k,d=(22+14*lensForce)*k;
+            float right=left+w,bottom=top+h*k;
+            GraphicsPath pill;
+            pill.AddArc(left,top,d,d,180.f,90.f);pill.AddArc(right-d,top,d,d,270.f,90.f);
+            pill.AddArc(right-d,bottom-d,d,d,0.f,90.f);pill.AddArc(left,bottom-d,d,d,90.f,90.f);pill.CloseFigure();
+            SolidBrush shade(Color(7,31,36,46));
+            g.TranslateTransform(0.f,1.45f*k);g.FillPath(&shade,&pill);g.ResetTransform();
+            SolidBrush body(Theme::paint(Theme::tint(0x444447,105),int(23+6*lensForce)));g.FillPath(&body,&pill);
+            {
+                LinearGradientBrush rim(PointF(left,top),PointF(left+w,top+d),
+                    Color(int(118+96*lensForce),255,255,255),Color(int(46+56*lensForce),255,255,255));
+                Pen edge(&rim,k*.95f);g.DrawPath(&edge,&pill);
+            }
+        }else roundBox(dc,18,int(cy-18),162,36,10,MenuStyle::selection());
+        // Only the traveling selector bends ink. At rest all glyphs remain on their native grid.
+        navLens=refraction;refraction={};
+        for(int i=0;i<7;i++){
+            int y=79+i*44;
+            target(10+i,13,y,166,39);
+            if(over==10+i&&fabsf(nav-i)>.85f&&!gesture.down)
+                MenuStyle::focusLight(dc,99*k,(y+19.5f)*k,162*k,35*k,11*k,false,frosted);
+            if(i<6)icon(i,32,y+10,18);
+            else{
+                Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
+                Pen ink(Color(48,54,65),1.5f*dpi/96.f);
+                ink.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
+                g.DrawEllipse(&ink,px(34),px(y+12),px(15),px(15));
+                g.DrawLine(&ink,px(41),px(y+19),px(41),px(y+23));
+                g.DrawLine(&ink,px(41),px(y+16),px(41)+1,px(y+16));
+            }
+            label(dc,names[i],62,y-1,114,39,15,page==i?Theme::ink(0x202126):0x202126,page==i);
         }
-        label(dc,names[i],62,y-1,114,39,15,page==i?Theme::ink(0x202126):0x202126,page==i);
     }
     if(rail){textCache.draw(dc,navArea);navLens.apply(dc,true);transition(dc,now,true);return;}
     button(100,L"开始截图",24,405,150,34,true);
@@ -391,6 +400,24 @@ void drawPrefs(HDC dc){
         toggleFace(dc,id,y);
     };
     auto note=[&](LPCWSTR msg,int y){label(dc,msg,224,y,540,24,13,mutedInk);};
+    auto adjust=[&](int id,int y,LPCWSTR name,int v){
+        int code=60+(id-30)/2;
+        bool live=gesture.id==code;
+        float at=live?gesture.value(now):current(code),power=live?gesture.force(now):0;
+        if(live)v=brushReading(code,at);
+        target(code,391,y+14,176,40);
+        int mid=y+34,end=408+int(roundf(143*at));
+        roundBox(dc,408,mid-2,143,4,2,0xd3d3da);
+        if(end-408>3)roundBox(dc,408,mid-2,end-408,4,2,Theme::primary(0x37373d));
+        if(frosted){
+            float width=(22+12*power)*k,height=(15+10*power)*k;
+            Liquid::lens(dc,end*k,mid*k,width,height,height*.5f,k,Liquid::Thumb,power,gesture.lean);
+            refraction.follow(end*k,mid*k,width,height,k,power,gesture.lean);
+        }else roundBox(dc,end-9,mid-9,18,18,9,0xffffff,0xb1b9c3);
+        label(dc,name,237,y,158,68);WCHAR txt[24];StringCchPrintfW(txt,24,code==64?L"%d 秒":L"%d px",v);
+        label(dc,txt,613,y,88,68,15,0x262b35,false,DT_CENTER);
+        button(id,L"−",580,y+19,32,30);button(id+1,L"+",706,y+19,32,30);
+    };
     if(page==0){
         title(L"启动与外观",88);group(119,3);
         row(119,L"登录时启动 fdSnap",L"启动后在系统托盘中运行");toggle(20,119);
@@ -441,43 +468,22 @@ void drawPrefs(HDC dc){
         label(dc,folder,366,426,275,55,13,mutedInk,false,DT_RIGHT);
         button(22,L"更改…",659,438,85,32);
     }else if(page==1){
-        title(L"选区",88);group(119,2);
+        title(L"选区",88);group(119,3);
         WCHAR desc[232];
         row(119,L"调暗选区外的画面",L"自动预选窗口、控件、段落或文字行");toggle(24,119);
         row(187,L"直接选择文字",L"识别完成后，拖选文字即可复制");toggle(25,187);
-        title(L"选区操作",287);
-        label(dc,L"悬停预选段落，滚轮下滑选单行，上滑扩大。单击确认，拖动框选。",224,319,538,23,13,mutedInk);
-        if(Keys::items[Keys::Snap].value){
-            StringCchPrintfW(desc,232,L"%s  切换窗口和内容",Keys::Label(Keys::Snap).text);
-            label(dc,desc,224,346,258,23,13,mutedInk);
-        }
-        if(Keys::items[Keys::Recall].value){
-            StringCchPrintfW(desc,232,L"%s  预选上次选区",Keys::Label(Keys::Recall).text);
-            label(dc,desc,490,346,272,23,13,mutedInk);
-        }
-        StringCchPrintfW(desc,232,L"复制所选  %s      复制全部  %s",Keys::Label(Keys::Copy).text,Keys::Label(Keys::Text).text);
-        label(dc,desc,224,373,538,23,13,mutedInk);
-        note(L"文字仅在本机识别。添加遮盖后，已识别的文字会被清除。",410);
+        adjust(38,255,L"延时截图",delaySeconds);
+        StringCchPrintfW(desc,232,L"%s  开始或取消倒计时，也可单击托盘图标取消",Keys::Label(Keys::DelayShot).text);
+        label(dc,desc,224,338,390,32,13,mutedInk);
+        button(106,L"开始倒计时",619,337,135,34);
+        title(L"选区操作",387);
+        StringCchPrintfW(desc,232,L"滚轮切换段落和单行     %s  切换吸附     %s  上次选区",Keys::Label(Keys::Snap).text,Keys::Label(Keys::Recall).text);
+        note(desc,414);
+        StringCchPrintfW(desc,232,L"复制所选  %s     复制为单行  %s     复制全部  %s",Keys::Label(Keys::Copy).text,Keys::Label(Keys::Single).text,Keys::Label(Keys::Text).text);
+        note(desc,440);
+        note(L"文字仅在本机识别。添加遮盖后，已识别的文字会被清除。",466);
     }else if(page==2){
         title(L"笔画和文字",88);group(119,5);
-        auto adjust=[&](int id,int y,LPCWSTR name,int v){
-            int code=60+(id-30)/2;
-            bool live=gesture.id==code;
-            float at=live?gesture.value(now):current(code),power=live?gesture.force(now):0;
-            if(live)v=brushReading(code,at);
-            target(code,391,y+14,176,40);
-            int mid=y+34,end=408+int(roundf(143*at));
-            roundBox(dc,408,mid-2,143,4,2,0xd3d3da);
-            if(end-408>3)roundBox(dc,408,mid-2,end-408,4,2,Theme::primary(0x37373d));
-            if(frosted){
-                float width=(22+12*power)*k,height=(15+10*power)*k;
-                Liquid::lens(dc,end*k,mid*k,width,height,height*.5f,k,Liquid::Thumb,power,gesture.lean);
-                refraction.follow(end*k,mid*k,width,height,k,power,gesture.lean);
-            }else roundBox(dc,end-9,mid-9,18,18,9,0xffffff,0xb1b9c3);
-            label(dc,name,237,y,158,68);WCHAR txt[24];StringCchPrintfW(txt,24,L"%d px",v);
-            label(dc,txt,613,y,88,68,15,0x262b35,false,DT_CENTER);
-            button(id,L"−",580,y+19,32,30);button(id+1,L"+",706,y+19,32,30);
-        };
         adjust(30,119,L"画笔线宽",thickness);adjust(32,187,L"文字大小",txtSize);
         adjust(34,255,L"马赛克笔刷大小",diam);adjust(36,323,L"马赛克粒度",grain);
         label(dc,L"常用颜色",237,391,147,68);
@@ -506,14 +512,18 @@ void drawPrefs(HDC dc){
         button(55,L"打开目录",538,204,97,34);button(22,L"更改…",645,204,97,34);
         note(L"支持 PNG、MP4 和 GIF。自动保存不会覆盖同名文件。",273);
     }else if(page==6){
-        title(L"软件更新",88);group(119,2);
+        title(L"软件更新",88);group(119,4);
         row(119,L"当前版本",L"Windows x64   ·   预览版");
         label(dc,L"" FDSNAP_VERSION_TEXT,595,119,143,68,16,0x303641,true,DT_RIGHT);
-        row(187,L"本地更新",L"选择 .fdsnap 更新包，验证签名和版本");
-        button(102,L"选择更新包…",607,204,135,34);
-        title(L"安装位置",287);roundBox(dc,220,317,546,56,14,groupColor);
-        label(dc,testing?L"D:\\Apps\\fdSnap":root,237,317,505,56,14,0x303033);
-        note(L"也可以运行新版安装程序，保留安装位置和偏好设置。",384);
+        row(187,L"自动检查更新",L"从 GitHub 获取版本信息，确认后才下载");toggle(23,187);
+        WCHAR status[144];Online::status(status);
+        row(255,L"在线更新",status);button(Online::buttonId(),Online::button(),607,272,135,34);
+        row(323,L"本地更新",L"选择 .fdsnap 更新包，验证签名和版本");
+        button(102,L"选择更新包…",607,340,135,34);
+        button(104,L"查看发布记录",224,409,135,34);
+        if(Online::offer()&&!Online::running())button(105,L"跳过此版本",607,409,135,34);
+        label(dc,L"安装位置",224,454,75,30,13,mutedInk);
+        label(dc,testing?L"D:\\Apps\\fdSnap":root,302,454,455,30,13,mutedInk);
     }else{
         shortcutTabs();
         int n=keyCount(),firstRow=keyRows*Keys::offset,rows=lo(n-firstRow,keyRows);
@@ -525,7 +535,7 @@ void drawPrefs(HDC dc){
             int y=124+40*r;
             if(r){RECT line=box(237,y,512,1);line.bottom=line.top+1;fillSolid(dc,line,0xe2e2e6);}
             bool active=listening&&Keys::target==i;
-            bool blocked=Keys::duplicate(i,b.value)>=0||(i<3&&b.value&&!Keys::globals[i].active&&!testing);
+            bool blocked=Keys::duplicate(i,b.value)>=0||(i<Keys::Stop&&b.value&&!Keys::globals[i].active&&!testing);
             label(dc,b.title,237,y,218,40,14,0x1d1d22);
             if(blocked)label(dc,L"冲突",430,y,57,40,13,0xb53027,true,DT_RIGHT);
             if(b.initial!=b.value){
@@ -565,10 +575,16 @@ void drawPrefs(HDC dc){
             g.DrawLine(&line,px(x+23),px(33),px(x+13),px(43));
         }
     }
+    target(Find::field,17,43,164,32);
+    if(Find::destination>=0){
+        for(int i=0;i<count;i++)if(hits[i].id==Find::destination){focus=i;break;}
+        Find::destination=-1;
+    }
     bool movingSelection=segStart(gesture.id)>=0;
     if(!movingSelection)refraction.apply(dc);
     textCache.draw(dc,box(0,0,W,H));
     navLens.apply(dc,true);
+    if(Find::active)Find::movingLens.apply(dc,true);
     if(movingSelection)refraction.apply(dc,true);
     if(slide.active&&dc==canvas.dc&&page!=slide.previous){
         RECT body=pageBody();
@@ -579,13 +595,16 @@ void drawPrefs(HDC dc){
     transition(dc,now);
     if(keyboard&&focus>=0&&focus<count){
         auto rect=hits[focus].box;
+        if(rect.left>=px(205)&&rect.top>=px(63))OffsetRect(&rect,0,paintedShift);
         Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
         float x=rect.left+k,y=rect.top+k,w=wid(rect)-2*k,h=hgt(rect)-2*k;
         float d=Liquid::lesser(18*k,Liquid::lesser(w,h));
         GraphicsPath path;
         path.AddArc(x,y,d,d,180,90);path.AddArc(x+w-d,y,d,d,270,90);
         path.AddArc(x+w-d,y+h-d,d,d,0,90);path.AddArc(x,y+h-d,d,d,90,90);path.CloseFigure();
-        Pen edge(Theme::paint(Theme::ink(0x57575c),202),1.55f*k);
+        Pen glow(Theme::paint(Theme::ink(0x595f73),36),4.f*k);
+        g.DrawPath(&glow,&path);
+        Pen edge(Theme::paint(Theme::ink(0x555c69),163),1.3f*k);
         g.DrawPath(&edge,&path);
     }
 }
@@ -605,6 +624,10 @@ void useSetting(int action){
         InvalidateRect(prefs,nullptr,FALSE);return;
     }
     stopListening();
+    if(action==Find::field){Find::open();return;}
+    if(action==Find::clear){Find::reset();return;}
+    if(action>=Find::result){Find::choose(action-Find::result);return;}
+    Find::visited(action);
     if(action==51){Keys::tab=Keys::offset=0;action=15;}
     if(action>=200&&action<=205){Keys::tab=action-200;Keys::offset=0;keyboard=false;}
     else if(action==211||action==212){scrollKeys(action==211?-1:1);return;}
@@ -620,7 +643,15 @@ void useSetting(int action){
     if(action==55){openSaveFolder(prefs);return;}
     if(action==110){ShowWindow(prefs,SW_MINIMIZE);return;}
     if(action==111){ShowWindow(prefs,SW_HIDE);return;}
-    if(action==102){Update::launch();return;}
+    if(action==102){if(!Online::running()&&!Online::installing)Update::launch();else say(prefs,L"请先结束在线更新。");return;}
+    if(action==103||(action>=107&&action<=109)){if(action==Online::buttonId())Online::action();return;}
+    if(action==104){
+        if(!testing&&INT_PTR(ShellExecuteW(prefs,L"open",L"https://github.com/yitianchisidun/fdSnap/releases",nullptr,nullptr,SW_SHOWNORMAL))<=32)
+            say(prefs,L"无法打开发布页，请检查默认浏览器。");
+        return;
+    }
+    if(action==105){Online::skip();return;}
+    if(action==106){if(host&&!testing)PostMessageW(host,WM_COMMAND,kDelay,0);return;}
     if(action>=10&&action<=16){changePage(action-10);}
     else if(action==100){ShowWindow(prefs,SW_HIDE);DwmFlush();PostMessageW(host,WM_COMMAND,kStart,0);}
     else if(action==101)PostMessageW(host,WM_CLOSE,0,0);
@@ -633,6 +664,7 @@ void useSetting(int action){
         if(swatch(action))Theme::select(action-swatchFirst-1);
         if(action==21)glass=!glass;
         if(action==22)chooseFolder();
+        if(action==23)Online::toggle();
         if(action==24)softDim=!softDim;
         if(action==25){automaticText=!automaticText;Pins::refreshText();}
         if(action==26)ask=!ask;
@@ -641,6 +673,7 @@ void useSetting(int action){
         if(action==32||action==33)txtSize=limit(txtSize+sign,12,96);
         if(action==34||action==35)diam=limit(diam+sign*2,6,160);
         if(action==36||action==37)grain=limit(grain+sign,4,48);
+        if(action==38||action==39)delaySeconds=limit(delaySeconds+sign,1,60);
         if(action>=40&&action<=43)rate=action-40;
         if(action>=44&&action<=46)quality=action-44;
         if(!remember())say(prefs,L"偏好未能写入，本次仍然有效。");
@@ -667,7 +700,7 @@ void resizeSettings(HWND w,int requested,int x,int y){
     InvalidateRect(w,nullptr,FALSE);
 }
 HWND createPreferences(LPCWSTR cls){
-    return CreateWindowExW(WS_EX_APPWINDOW,cls,L"fdSnap 设置",WS_POPUP|WS_SYSMENU|WS_MINIMIZEBOX,0,0,Pref::W,Pref::H,nullptr,nullptr,instance,nullptr);
+    return CreateWindowExW(WS_EX_APPWINDOW,cls,L"fdSnap 设置",WS_POPUP|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN,0,0,Pref::W,Pref::H,nullptr,nullptr,instance,nullptr);
 }
 namespace Pref {
 // Use the same temporary body surface as tab transitions. The
@@ -692,13 +725,13 @@ void stepArrival(ULONGLONG now){
     }
     // Only the brand mark scales. Text stays on its native pixel grid.
     if(glyph[6]){
-        RECT a=box(22,20,40,40);
+        RECT a=box(20,11,30,31);
         if(frosted&&backdrop.dc)BitBlt(canvas.dc,a.left,a.top,wid(a),hgt(a),backdrop.dc,a.left,a.top,SRCCOPY);
         else fillSolid(canvas.dc,a,0xf2f2f5);
         float scale=.8f+.20f*p+.048f*sinf(3.14159f*Liquid::unit(t));
-        int n=(!shift&&opacity==255)?px(28):int(roundf(px(28)*scale));
-        int x=px(28)+(px(28)-n)/2,y=px(26)+(px(28)-n)/2+shift/4;
-        if(n!=px(28)||!scaledGlyph[6].draw(6,x,y,n)){
+        int n=(!shift&&opacity==255)?px(22):int(roundf(px(22)*scale));
+        int x=px(24)+(px(22)-n)/2,y=px(14)+(px(22)-n)/2+shift/4;
+        if(n!=px(22)||!scaledGlyph[6].draw(6,x,y,n)){
             Graphics g(canvas.dc);g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
             g.SetPixelOffsetMode(PixelOffsetModeHalf);g.DrawImage(glyph[6],x,y,n,n);
         }
@@ -729,6 +762,7 @@ void interruptArrival(){
 }
 }
 void showSettings(bool launch=false){
+    Delay::cancel();
     static bool firstPresentation=true;
     if(IsWindowVisible(screen)||recording)return;
     if(!prefs){
@@ -738,7 +772,7 @@ void showSettings(bool launch=false){
         HDC dc=GetDC(prefs);int dpi=query?query(prefs):GetDeviceCaps(dc,LOGPIXELSX);ReleaseDC(prefs,dc);
         resizeSettings(prefs,dpi,CW_USEDEFAULT,0);
     }
-    Pref::endMotion();Pref::resources(true);Pref::autoStart=exists(startLink);
+    Pref::Find::close();Pref::endMotion();Pref::resources(true);Pref::autoStart=exists(startLink);
     Pref::pressed=Pref::over=-1;Pref::stopListening();
     Pref::arrival.pending=launch&&firstPresentation&&!IsWindowVisible(prefs)&&motion()&&!MenuStyle::needsSystemUI();
     firstPresentation=false;
@@ -756,8 +790,23 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     }
     if(m==WM_NCLBUTTONDBLCLK&&wp==HTCAPTION)return 0;
     if(m==WM_ERASEBKGND)return TRUE;
-    if(m==WM_SHOWWINDOW&&!wp){typeLayer.release();resources(false);listening=false;}
-    if(m==WM_DPICHANGED){textCache.clear();lensCache.clear();endMotion();canvas.clear();auto r=(RECT*)lp;resizeSettings(w,HIWORD(wp),r->left,r->top);return 0;}
+    if(m==WM_CTLCOLOREDIT&&Find::edit&&(HWND)lp==Find::edit){
+        auto dc=(HDC)wp;
+        SetTextColor(dc,RGB(34,36,42));SetBkColor(dc,RGB(250,250,250));SetDCBrushColor(dc,RGB(250,250,250));
+        return (LRESULT)GetStockObject(DC_BRUSH);
+    }
+    if(m==WM_COMMAND&&Find::active&&(HWND)lp==Find::edit&&HIWORD(wp)==EN_CHANGE){
+        GetWindowTextW(Find::edit,Find::query,ARRAYSIZE(Find::query));
+        Find::filter();Find::refresh();return 0;
+    }
+    if(m==WM_TIMER&&wp==Find::timer){
+        if(!Find::moving(clockMs()))KillTimer(w,Find::timer);
+        Find::refresh();return 0;
+    }
+    if(m==WM_SETFOCUS&&Find::active&&Find::edit){SetFocus(Find::edit);return 0;}
+    if(m==WM_DESTROY&&w==prefs)Find::teardown();
+    if(m==WM_SHOWWINDOW&&!wp){Find::teardown();typeLayer.release();resources(false);listening=false;}
+    if(m==WM_DPICHANGED){textCache.clear();lensCache.clear();endMotion();canvas.clear();auto r=(RECT*)lp;resizeSettings(w,HIWORD(wp),r->left,r->top);Find::position();return 0;}
     if(m==WM_TIMER&&wp==motionTimer){
         if(arrival.active){stepArrival(clockMs());return 0;}
         if(!ticking)return 0;
@@ -767,7 +816,15 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     if(m==WM_PAINT){
         PAINTSTRUCT ps;HDC dc=BeginPaint(w,&ps);RECT r;GetClientRect(w,&r);
         if(wid(r)>0&&hgt(r)>0&&((canvas.dc&&canvas.w==wid(r)&&canvas.h==hgt(r))||canvas.create(wid(r),hgt(r)))){
-            if(!arrival.active){
+            RECT rail=box(8,40,180,357);
+            bool searchOnly=Find::active&&!arrival.active&&ps.rcPaint.left>=rail.left&&ps.rcPaint.right<=rail.right&&
+                            ps.rcPaint.top>=rail.top&&ps.rcPaint.bottom<=rail.bottom&&glassAllowed()==frosted;
+            if(searchOnly){
+                if(frosted)BitBlt(canvas.dc,rail.left,rail.top,wid(rail),hgt(rail),backdrop.dc,rail.left,rail.top,SRCCOPY);
+                else fillSolid(canvas.dc,rail,0xf2f2f5);
+                Find::draw(canvas.dc,clockMs());textCache.draw(canvas.dc,rail);
+                Find::movingLens.apply(canvas.dc,true);
+            }else if(!arrival.active){
                 drawPrefs(canvas.dc);partial=true;
                 if(arrival.pending)beginArrival();
             }
@@ -782,6 +839,7 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         partial=false;InvalidateRect(w,nullptr,FALSE);
     }
     if(m==WM_CLOSE){ShowWindow(w,SW_HIDE);return 0;}
+    if(m==WM_MOUSEWHEEL&&Find::active){Find::move(GET_WHEEL_DELTA_WPARAM(wp)>0?-1:1);return 0;}
     if(m==WM_MOUSEWHEEL&&page==5&&!listening&&pressed<0){scrollKeys(GET_WHEEL_DELTA_WPARAM(wp)>0?-1:1);return 0;}
     if(m==WM_MOUSEMOVE){
         if(pressed>=0){
@@ -800,13 +858,16 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     if(m==WM_MOUSELEAVE){partial=false;over=-1;InvalidateRect(w,nullptr,FALSE);return 0;}
     if(m==WM_LBUTTONDOWN){
         int targetId=hit(pt);
+        if(Find::active&&targetId<Find::result&&targetId!=Find::clear&&targetId!=Find::field){
+            Find::close();if(pt.x<px(198)&&pt.y<px(397))return 0;
+        }
         bool interrupted=arrival.active&&paintedShift!=0;
         interruptArrival();
         keyboard=false;partial=false;pressed=targetId;
         if(pressed>=0){
             over=pressed;startGesture(pressed,pt);
             gesture.caughtOpening=interrupted;gesture.pressPoint=pt;
-            if(!simulated){SetCapture(w);SetFocus(w);}
+            if(!simulated){SetCapture(w);if(!Find::active)SetFocus(w);}
             InvalidateRect(w,nullptr,FALSE);
         }
         return 0;
@@ -844,7 +905,8 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
             if(!(lp&(1LL<<30)))acceptKey(UINT(wp),Keys::mods());
             return 0;
         }
-        if(wp==VK_ESCAPE){ShowWindow(w,SW_HIDE);return 0;}
+        if(Keys::event(Keys::Settings,wp)==Keys::Search){interruptArrival();Find::open();return 0;}
+        if(wp==VK_ESCAPE){if(Find::active)Find::close();else ShowWindow(w,SW_HIDE);return 0;}
         if(page==5&&(wp==VK_PRIOR||wp==VK_NEXT)){scrollKeys(wp==VK_PRIOR?-1:1);return 0;}
         if(keyboard&&focus>=0&&focus<count&&segStart(hits[focus].id)>=0&&
            (wp==VK_LEFT||wp==VK_RIGHT||wp==VK_HOME||wp==VK_END)){
@@ -901,8 +963,18 @@ int settingsSample(){
         if(!row.pixels.create(px(W),px(H)))return 63;
         drawPrefs(row.pixels.dc);GdiFlush();
         StringCchPrintfW(row.path,kMax,L"fdSnap-page-%d.png",i);
+        if(i==1&&(hit({px(490),px(289)})!=64||hit({px(722),px(289)})!=39||hit({px(681),px(352)})!=106))return 758;
+        if(i==6&&(hit({px(702),px(219)})!=23||hit({px(674),px(288)})!=103||hit({px(674),px(357)})!=102))return 759;
         if(i==4&&(hit({px(586),px(221)})!=55||hit({px(694),px(221)})!=22))return 634;
         if(!writePng(&row))return 68;
+        if(i==6){
+            Online::offered=FDSNAP_VERSION_WORD+65536;Online::state=Online::Available;
+            drawPrefs(row.pixels.dc);GdiFlush();
+            if(hit({px(675),px(289)})!=109||hit({px(675),px(427)})!=105)return 764;
+            StringCchCopyW(row.path,kMax,L"fdSnap-update-sample.png");
+            if(!writePng(&row))return 68;
+            Online::state=Online::Idle;Online::offered=0;
+        }
         row.pixels.clear();
     }
     page=0;

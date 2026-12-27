@@ -2,14 +2,14 @@
 // Times are absolute, so a slow paint skips stale samples, never queues them.
 constexpr UINT_PTR motionTimer=81;
 int segStart(int id){return id>=40&&id<=43?40:id>=44&&id<=46?44:id>=200&&id<=205?200:-1;}
-bool toggleId(int id){return id>=20&&id<=26&&id!=22&&id!=23;}
-bool brushTrack(int id){return id>=60&&id<64;}
+bool toggleId(int id){return id>=20&&id<=26&&id!=22;}
+bool brushTrack(int id){return id>=60&&id<=64;}
 int brushLimit(int id,bool upper){
-    const int mins[]={1,12,6,4},maxs[]={16,96,160,48};
+    const int mins[]={1,12,6,4,1},maxs[]={16,96,160,48,60};
     return upper?maxs[id-60]:mins[id-60];
 }
 int& brushValue(int id){
-    return id==60?thickness:id==61?txtSize:id==62?diam:grain;
+    return id==60?thickness:id==61?txtSize:id==62?diam:id==63?grain:delaySeconds;
 }
 int brushReading(int id,float v){
     int a=brushLimit(id,false),b=brushLimit(id,true);
@@ -86,7 +86,7 @@ RECT motionArea(){
     int id=gesture.id;
     if(slide.active)return {0,0,px(W),px(H)};
     if(segStart(id)==200)return {px(204),px(65),px(782),px(122)};
-    if(tabId(id))return {0,px(65),px(198),px(391)};
+    if(tabId(id))return {0,px(76),px(198),px(391)};
     for(int i=0;i<count;i++)if(hits[i].id==id){
         auto a=hits[i].box;
         if(toggleId(id)){a.left=px(668);a.right=px(757);}

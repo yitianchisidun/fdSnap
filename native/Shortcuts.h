@@ -5,12 +5,13 @@ namespace Keys {
 // Contexts are masks. A shared shortcut is legal only if the commands
 // cannot be active at the same time. Stable names are the on-disk keys.
 enum Context {Before=1,Edit=2,Video=4,After=Edit|Video,Capture=Before|After,
-              Pinned=8,Long=16,Typing=32,During=64|Pinned,Sampling=128,Any=255};
+              Pinned=8,Long=16,Typing=32,During=64|Pinned,Sampling=128,Settings=256,Any=511};
 constexpr UINT chord(UINT key,UINT mods=0){return key|(mods<<8);}
 #define FDSNAP_COMMANDS(X) \
     X(Start,L"开始截图",0,Any,'A',1) \
     X(Paste,L"贴出剪贴板内容",0,Any,0,0) \
     X(ShowPins,L"显示或隐藏全部贴图",0,Any,0,0) \
+    X(DelayShot,L"开始或取消延时截图",0,Any,'D',5) \
     X(Stop,L"录屏时停止并保存",0,During,'R',1) \
     X(Pause,L"录屏时暂停或继续",0,During,'R',5) \
     X(All,L"选择整个屏幕",1,Capture,'A',2) \
@@ -19,6 +20,7 @@ constexpr UINT chord(UINT key,UINT mods=0){return key|(mods<<8);}
     X(Leave,L"返回上一步或退出截图",1,Capture,VK_ESCAPE,0) \
     X(Copy,L"复制所选内容",1,After,'C',2) \
     X(Confirm,L"确认并复制",1,Edit,VK_RETURN,0) \
+    X(Single,L"选中文字复制为单行",1,After,'C',6) \
     X(Text,L"复制全部文字",1,After,'C',4) \
     X(Save,L"保存截图",1,After,'S',2) \
     X(Pin,L"贴到屏幕",1,After,'T',2) \
@@ -42,6 +44,7 @@ constexpr UINT chord(UINT key,UINT mods=0){return key|(mods<<8);}
     X(NewLine,L"输入时换行",2,Typing,VK_RETURN,0) \
     X(ExtraLine,L"输入时换行（备用）",2,Typing,VK_RETURN,4) \
     X(PinCopy,L"复制图片或选中文字",3,Pinned,'C',2) \
+    X(PinSingle,L"选中文字复制为单行",3,Pinned,'C',6) \
     X(PinText,L"复制全部文字",3,Pinned,'C',4) \
     X(PinSave,L"保存贴图",3,Pinned,'S',2) \
     X(PinShrink,L"收起或展开贴图",3,Pinned,'R',0) \
@@ -90,6 +93,7 @@ constexpr UINT chord(UINT key,UINT mods=0){return key|(mods<<8);}
     X(PinZoomIn,L"放大贴图",3,Pinned,VK_OEM_PLUS,2) \
     X(PinZoomOut,L"缩小贴图",3,Pinned,VK_OEM_MINUS,2) \
     X(PinReset,L"重置大小和透明度",3,Pinned,'0',2) \
+    X(Search,L"搜索设置",0,Settings,'F',2) \
     X(Bypass,L"按住临时关闭吸附",1,Before,VK_MENU,0) \
     X(Carry,L"按住拖动选区，跳过文字",1,After,VK_SPACE,0) \
     X(SelectMore,L"按住单击扩展文字选择",1,After,VK_SHIFT,0) \
@@ -111,7 +115,7 @@ Entry items[]={FDSNAP_COMMANDS(KEY_ITEM)};
 #undef KEY_WIDE
 #undef FDSNAP_COMMANDS
 static_assert(sizeof(items)/sizeof(items[0])==Count);
-struct Registration {int id=0;bool active=false;} globals[3];
+struct Registration {int id=0;bool active=false;} globals[Stop];
 constexpr int rowsPerPage=7;
 int tab=0,offset=0,target=0;
 UINT heldMods=0;
@@ -158,6 +162,7 @@ bool valid(int index,UINT value){
     if((m&MOD_ALT)&&(key==VK_TAB||key==VK_ESCAPE||key==VK_F4||key==VK_SPACE))return false;
     if((m&MOD_CONTROL)&&(key==VK_ESCAPE||(key==VK_DELETE&&(m&MOD_ALT))))return false;
     bool fn=key>=VK_F1&&key<=VK_F24;
+    if(index==Search&&!fn&&!(m&(MOD_CONTROL|MOD_ALT)))return false;
     if(index<=Pause&&((!(m&(MOD_CONTROL|MOD_ALT))&&!fn&&key!=VK_SNAPSHOT)||key==VK_F12))return false;
     if(items[index].context==Typing&&key!=VK_RETURN&&key!=VK_ESCAPE&&!fn&&!(m&(MOD_CONTROL|MOD_ALT)))return false;
     return true;
@@ -227,7 +232,7 @@ void read(LPCWSTR filename){
     }
     // An older profile can already use one of the new chords. Keep the
     // existing binding, even if it belongs to a global command.
-    const int added[]={PinZoomIn,PinZoomOut,PinReset,Recall};
+    const int added[]={PinZoomIn,PinZoomOut,PinReset,Recall,DelayShot,Single,PinSingle,Search};
     for(int i:added){
         auto& b=items[i];
         if(b.value==b.initial&&duplicate(i,b.value)!=None&&
@@ -248,7 +253,7 @@ bool bind(int id,UINT value){
 }
 bool start(){
     bool ok=true;
-    for(int i=0;i<3;i++){
+    for(int i=0;i<Stop;i++){
         auto& g=globals[i];g.id=1000+i;
         if(items[i].value){
             g.active=bind(g.id,items[i].value);ok&=g.active;
@@ -256,7 +261,7 @@ bool start(){
     }
     hot=globals[0].active;
     for(int i=0;i<Count;i++){
-        if((i<3&&items[i].value&&!globals[i].active)||duplicate(i,items[i].value)!=None){
+        if((i<Stop&&items[i].value&&!globals[i].active)||duplicate(i,items[i].value)!=None){
             tab=items[i].tab;
             int row=0;
             for(int j=0;j<i;j++)if(items[j].tab==tab)row++;
@@ -278,7 +283,7 @@ bool assign(int i,UINT value){
         StringCchPrintfW(hint,160,L"与「%s · %s」冲突，原快捷键已保留。",groups[other.tab],other.title);return false;
     }
     auto& item=items[i];UINT old=item.value;
-    auto active=i<3?&globals[i]:nullptr;
+    auto active=i<Stop?&globals[i]:nullptr;
     if(value==old&&(!active||!value||active->active)){error=false;hint[0]=0;return true;}
     int next=active?(active->id==1000+i?1010+i:1000+i):1020;
     bool probe=value&&(i<=Pause||value>>8||((value&255)>=VK_F1&&(value&255)<=VK_F24));

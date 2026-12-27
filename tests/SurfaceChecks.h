@@ -320,6 +320,11 @@ int surfaceChecks(bool movie){
     auto fail=[&](int code){menuFailure=code;return false;};
     Surface lineup;
     int col=0,offset=0;
+    const int slot=MenuStyle::bodyWidth+18;
+    Popup::Sheet traySize;
+    HMENU layoutMenu=trayMenu();
+    bool sized=traySize.layout(layoutMenu,96);DestroyMenu(layoutMenu);
+    if(!sized||traySize.width<slot)return 545;
     auto menuTest=[&](HMENU menu,LPCWSTR file,bool optical,int focus,int scale=96,bool tray=false){
         Popup::Sheet s;s.glassy=optical;
         bool ok=s.layout(menu,scale);DestroyMenu(menu);
@@ -390,8 +395,9 @@ int surfaceChecks(bool movie){
             atlas.pixels[i]=(v&0xffffff)+blend(0xd5dce6,0,alpha+(alpha==255));
         }
         if(lineup.dc){
-            if(atlas.w*3!=lineup.w||atlas.h+offset>lineup.h)return fail(543+col);
-            BitBlt(lineup.dc,col*atlas.w,offset,atlas.w,atlas.h,atlas.dc,0,0,SRCCOPY);
+            int space=col==2?traySize.width:slot;
+            if((!offset&&atlas.w!=space)||atlas.w>space||atlas.h+offset>lineup.h)return fail(543+col);
+            BitBlt(lineup.dc,col*slot,offset,atlas.w,atlas.h,atlas.dc,0,0,SRCCOPY);
             GdiFlush();
         }
         ok=!file||shot(atlas,file);
@@ -402,7 +408,7 @@ int surfaceChecks(bool movie){
     if(!menuTest(Pins::contextMenu(&samplePin),L"fdSnap-popup.png",true,4))return menuFailure;
     // Compare the same menus at the same scale and with the same accent.
     for(int mode=0;mode<=1;mode++){
-        if(!lineup.create((MenuStyle::bodyWidth+18)*3,446))return 546;
+        if(!lineup.create(slot*2+traySize.width,hi(446,traySize.height+158)))return 546;
         for(int i=0;i<lineup.w*lineup.h;i++)lineup.pixels[i]=0xd5dce6;
         col=0;offset=0;
         if(!menuTest(Pins::contextMenu(&samplePin),nullptr,mode,1))return menuFailure;
@@ -410,7 +416,7 @@ int surfaceChecks(bool movie){
         if(!menuTest(toolCommands(),nullptr,mode,1))return menuFailure;
         col=2;
         if(!menuTest(trayMenu(),nullptr,mode,1,96,true))return menuFailure;
-        recording=true;offset=238;
+        recording=true;offset=traySize.height+4;
         bool captured=menuTest(trayMenu(),nullptr,mode,1,96,true);
         recording=false;
         if(!captured)return menuFailure;
@@ -496,7 +502,7 @@ int surfaceChecks(bool movie){
     tool=Mask;
     // Real controls and WM_DRAWITEM in a hidden modeless instance. No installer or user interaction.
     for(int k=0;k<2;k++){
-        Notice::State dialog{k?L"更新到 fdSnap 0.3.7？":L"fdSnap",
+        Notice::State dialog{k?L"更新到 fdSnap " FDSNAP_VERSION_TEXT L"？":L"fdSnap",
             k?L"安装前会请你退出应用。现有设置将保留。":L"剪贴板正忙，请重试。",k?L"开始更新":nullptr,k==1};
         alignas(4) Notice::Template layout{};layout.dlg.style=WS_POPUP|WS_CLIPCHILDREN|DS_NOIDLEMSG;
         HWND win=CreateDialogIndirectParamW(instance,&layout.dlg,nullptr,Notice::handle,(LPARAM)&dialog);

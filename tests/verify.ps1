@@ -24,6 +24,7 @@ Invoke-SnapCheck '--settings-sample' $out
 Invoke-SnapCheck '--border-sample' $out
 Invoke-SnapCheck '--selection-test' $out
 Invoke-SnapCheck '--snap-test' $out
+Invoke-SnapCheck '--delivery-test' $out
 Invoke-SnapCheck '--motion-test' $out
 Invoke-SnapCheck '--features-test' $out
 Invoke-SnapCheck '--shortcut-test' $out

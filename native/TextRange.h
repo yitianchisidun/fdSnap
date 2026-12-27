@@ -125,6 +125,22 @@ bool separator(const Word& a,const Word& b){
     if(wcschr(L"-/'@_.",prev)||wcschr(L"-/'@_",cur))return gap>hi(2,hgt(a.r)/5);
     return true;
 }
+// Operate only on the already-selected UTF-16 range. Keep literal hyphens,
+// spelling, and whitespace inside a line. Clear the unused clipboard tail.
+int flatten(WCHAR* s,int n){
+    int w=0;
+    for(int i=0;i<n;){
+        WCHAR ch=s[i++];
+        if(ch!='\r'&&ch!='\n'&&ch!=0x2028&&ch!=0x2029){s[w++]=ch;continue;}
+        while(w&&(s[w-1]==' '||s[w-1]=='\t'))--w;
+        while(i<n&&wcschr(L" \t\r\n\u2028\u2029",s[i]))++i;
+        if(!w||i==n)continue;
+        WCHAR prev=s[w-1],cur=s[i];
+        if(!wide(prev)&&!wide(cur)&&!wcschr(L"-/([{（【《",prev)&&
+           !wcschr(L".,;:!?%)]}，。！？、：；）】》",cur))s[w++]=L' ';
+    }
+    SecureZeroMemory(s+w,(n-w+1)*sizeof(WCHAR));return w;
+}
 // Measure and copy use the same ranges. A newline or space belongs only
 // between two included words, never at either end of a partial selection.
 int extract(const Words* text,int start,int end,WCHAR* dst=nullptr){

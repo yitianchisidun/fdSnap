@@ -47,17 +47,13 @@ ULONGLONG version(const WCHAR* path){
     if(info)HeapFree(GetProcessHeap(),0,info);
     return result;
 }
-bool busy(){return saving||pendingExports||Stitch::control||Pins::count||recording||IsWindowVisible(screen)||workerBusy||editor||(prefs&&!IsWindowEnabled(prefs));}
-void launch(){
-    if(busy()){say(prefs,L"请先关闭贴图并结束截图、录制或保存任务。");return;}
-    WCHAR source[kMax]{};
-    OPENFILENAMEW file{};file.lStructSize=sizeof file;file.hwndOwner=prefs;
-    file.lpstrFile=source;file.nMaxFile=kMax;file.lpstrTitle=L"选择 fdSnap 离线更新包";
-    file.lpstrFilter=L"fdSnap 签名更新包\0*.fdsnap\0";
-    file.Flags=OFN_FILEMUSTEXIST|OFN_NOCHANGEDIR|OFN_DONTADDTORECENT;
-    if(!GetOpenFileNameW(&file))return;
-    Package p;
-    if(!p.read(source)){say(prefs,L"无法验证更新包签名。请检查文件是否完整，或从原发布方重新获取。");return;}
+bool busy(){return Delay::deadline||saving||pendingExports||Stitch::control||Pins::count||recording||IsWindowVisible(screen)||workerBusy||editor||(prefs&&!IsWindowEnabled(prefs));}
+bool acceptable(ULONGLONG next,ULONGLONG expected){
+    return next>FDSNAP_VERSION_WORD&&(!expected||next==expected);
+}
+void apply(Package& p,ULONGLONG expected){
+    if(busy()){say(prefs,L"请先结束截图、倒计时或录制，保存工作并关闭贴图。");return;}
+    if(!p.data||!verify(p.data,p.length)){say(prefs,L"无法验证更新包签名。");return;}
     WCHAR folder[MAX_PATH],path[kMax];
     if(FAILED(SHGetFolderPathW(nullptr,CSIDL_LOCAL_APPDATA,nullptr,0,folder))||
        FAILED(StringCchPrintfW(path,kMax,L"%s\\fdSnap\\Update",folder))||
@@ -78,7 +74,8 @@ void launch(){
     auto next=version(path);
     bool started=false;
     if(!next)say(prefs,L"更新包缺少有效的版本信息。");
-    else if(next<=FDSNAP_VERSION_WORD)say(prefs,L"所选版本与当前版本相同或更早，已取消更新。");
+    else if(expected&&next!=expected)say(prefs,L"更新包版本与发布信息不符，已取消更新。");
+    else if(!acceptable(next,expected))say(prefs,L"所选版本与当前版本相同或更早，已取消更新。");
     else{
         WCHAR prompt[96];
         StringCchPrintfW(prompt,96,L"更新到 fdSnap %u.%u.%u？",
@@ -91,6 +88,18 @@ void launch(){
         }
     }
     CloseHandle(h);if(!started)DeleteFileW(path);
+}
+void launch(){
+    if(busy()){say(prefs,L"请先关闭贴图并结束截图、倒计时、录制或保存任务。");return;}
+    WCHAR source[kMax]{};
+    OPENFILENAMEW file{};file.lStructSize=sizeof file;file.hwndOwner=prefs;
+    file.lpstrFile=source;file.nMaxFile=kMax;file.lpstrTitle=L"选择 fdSnap 离线更新包";
+    file.lpstrFilter=L"fdSnap 签名更新包\0*.fdsnap\0";
+    file.Flags=OFN_FILEMUSTEXIST|OFN_NOCHANGEDIR|OFN_DONTADDTORECENT;
+    if(!GetOpenFileNameW(&file))return;
+    Package p;
+    if(!p.read(source)){say(prefs,L"无法验证更新包签名。请检查文件是否完整，或从原发布方重新获取。");return;}
+    apply(p,0);
 }
 int test(){
     Package p;

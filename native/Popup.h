@@ -159,13 +159,17 @@ struct Sheet {
         if(typeLayer.prepare())typeLayer.writer->CreateTextFormat(typeLayer.local?L"fd Sans":L"Microsoft YaHei UI",
             typeLayer.local,DWRITE_FONT_WEIGHT_NORMAL,DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,
             float(px(MenuStyle::font)),L"zh-CN",&format);
-        auto extent=[&](LPCWSTR text){
+        auto extent=[&](LPCWSTR text,bool title=false){
             if(!text||!*text)return 0;
             int n=lstrlenW(text),w=n*px(MenuStyle::font);
             IDWriteTextLayout* layout=nullptr;
             if(format&&SUCCEEDED(typeLayer.writer->CreateTextLayout(text,n,format,4096,128,&layout))){
                 DWRITE_TEXT_METRICS info{};
                 if(SUCCEEDED(layout->GetMetrics(&info)))w=int(ceilf(info.widthIncludingTrailingWhitespace));
+                // Hover and checked rows use the heavier face. Reserve both
+                // advances so a highlighted row never gains an ellipsis.
+                if(title&&SUCCEEDED(layout->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD,{0,UINT32(n)}))&&
+                   SUCCEEDED(layout->GetMetrics(&info)))w=hi(w,int(ceilf(info.widthIncludingTrailingWhitespace)));
                 layout->Release();
             }
             return w;
@@ -180,7 +184,7 @@ struct Sheet {
             if(!mi.cch||!mi.wID||(mi.fState&MFS_DISABLED)){ok=false;break;}
             a.id=int(mi.wID);a.checked=(mi.fState&MFS_CHECKED)!=0;
             if(auto key=wcschr(a.title,L'\t')){*key++=0;a.key=key;a.accel=extent(key)+px(2);}
-            content=hi(content,extent(a.title)+(a.key?a.accel+px(MenuStyle::shortcutGap):0));
+            content=hi(content,extent(a.title,true)+px(2)+(a.key?a.accel+px(MenuStyle::shortcutGap):0));
             a.bottom=height+=px(MenuStyle::row);
         }
         if(format)format->Release();

@@ -25,7 +25,7 @@ void* operator new(size_t n){void* p=HeapAlloc(GetProcessHeap(),HEAP_GENERATE_EX
 void operator delete(void* p) noexcept {if(p)HeapFree(GetProcessHeap(),0,p);}
 void operator delete(void* p,size_t) noexcept {if(p)HeapFree(GetProcessHeap(),0,p);}
 constexpr UINT Tray=WM_APP+2, Result=WM_APP+3, Saved=WM_APP+4;
-constexpr int kStart=501,kSetup=502,kExit=503,kChoose=504,kAuto=505,kAsk=506,kSnap=507,kGlass=508,kOk=509,kOpenFolder=515,kRecall=516;
+constexpr int kStart=501,kSetup=502,kExit=503,kChoose=504,kAuto=505,kAsk=506,kSnap=507,kGlass=508,kOk=509,kOpenFolder=515,kRecall=516,kDelay=517,kCancelDelay=518;
 constexpr int kMax=1024;
 HINSTANCE instance;HWND host,screen,prefs,editor;
 HFONT font;NOTIFYICONDATAW tray{};UINT taskbar;bool hot=false,testing=false;
@@ -33,6 +33,9 @@ WCHAR root[kMax],cfg[kMax],folder[kMax],startLink[kMax];
 int rate=2,quality=1;
 bool gifMode=false;
 int markInk=0,markKind=2;
+int delaySeconds=3;
+bool autoUpdates=true;
+ULONGLONG skipped=0;
 bool automaticText=true,softDim=true;
 #include "Shortcuts.h"
 constexpr int fpsList[]={15,24,30,60};
@@ -64,6 +67,11 @@ void paths(){
     StringCchCatW(p,MAX_PATH,L"\\fdSnap");
     GetPrivateProfileStringW(L"ui",L"folder",p,folder,kMax,cfg);
     auto option=[](LPCWSTR key,int d,int a,int b){return limit(GetPrivateProfileIntW(L"ui",key,d,cfg),a,b);};
+    delaySeconds=option(L"delaySeconds",3,1,60);
+    autoUpdates=option(L"autoUpdates",1,0,1);
+    WCHAR skip[32]{};
+    GetPrivateProfileStringW(L"ui",L"skipped",L"0",skip,ARRAYSIZE(skip),cfg);
+    skipped=_wcstoui64(skip,nullptr,10);
     gifMode=option(L"gif",0,0,1);
     markInk=option(L"ink",0,0,5);markKind=option(L"geometry",2,0,9);
     automaticText=option(L"ocr",1,0,1);softDim=option(L"shadeOutside",1,0,1);
@@ -79,7 +87,7 @@ bool remember(){
 #endif
     if(testing)return true;
     WCHAR tmp[kMax],buf[6144];StringCchPrintfW(tmp,kMax,L"%s.new",cfg);
-    HRESULT hr=StringCchPrintfW(buf,6144,L"\xfeff[ui]\r\nfolder=%s\r\nglassOptIn=%d\r\nask=%d\r\npen=%d\r\nbrush=%d\r\ngrain=%d\r\nstyle=%d\r\nsize=%d\r\nrate=%d\r\nquality=%d\r\nocr=%d\r\nshadeOutside=%d\r\nink=%d\r\ngeometry=%d\r\ngif=%d\r\n",folder,glass,ask,thickness,diam,grain,style,txtSize,rate,quality,automaticText,softDim,markInk,markKind,gifMode);
+    HRESULT hr=StringCchPrintfW(buf,6144,L"\xfeff[ui]\r\nfolder=%s\r\nglassOptIn=%d\r\nask=%d\r\npen=%d\r\nbrush=%d\r\ngrain=%d\r\nstyle=%d\r\nsize=%d\r\nrate=%d\r\nquality=%d\r\nocr=%d\r\nshadeOutside=%d\r\nink=%d\r\ngeometry=%d\r\ngif=%d\r\ndelaySeconds=%d\r\nautoUpdates=%d\r\nskipped=%llu\r\n",folder,glass,ask,thickness,diam,grain,style,txtSize,rate,quality,automaticText,softDim,markInk,markKind,gifMode,delaySeconds,autoUpdates,skipped);
     if(FAILED(hr)||!Keys::write(buf,6144)||!Ink::write(buf,6144)||!Theme::write(buf,6144))return false;
     HANDLE h=CreateFileW(tmp,GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(h==INVALID_HANDLE_VALUE)return false;
@@ -298,7 +306,8 @@ int wordAt(POINT p,bool closest=false){
     return TextRange::locate(words,{p.x-region.left,p.y-region.top},closest);
 }
 #include "ImageEdit.h"
-bool copyWords(HWND owner,Words* source,int start,int end){
+bool copyWords(HWND owner,Words* source,int start,int end,bool single=false){
+    if(single&&(!source||source->formula))return false;
     int n=TextRange::extract(source,start,end);
     if(!n)return false;
     HGLOBAL mem=GlobalAlloc(GMEM_MOVEABLE|GMEM_ZEROINIT,sizeof(WCHAR)*(n+1));
@@ -306,6 +315,7 @@ bool copyWords(HWND owner,Words* source,int start,int end){
     auto out=(WCHAR*)GlobalLock(mem);
     if(!out){GlobalFree(mem);return false;}
     TextRange::extract(source,start,end,out);
+    if(single&&!TextRange::flatten(out,n)){GlobalUnlock(mem);GlobalFree(mem);return false;}
     GlobalUnlock(mem);bool ok=false;
     if(OpenClipboard(owner)){if(EmptyClipboard())ok=SetClipboardData(CF_UNICODETEXT,mem)!=nullptr;CloseClipboard();}
     if(!ok)GlobalFree(mem);return ok;
@@ -1094,7 +1104,9 @@ void recallArea(HWND w){
     borderDpi=displayFor(pointerPx,region).dpi;
     InvalidateRect(w,nullptr,FALSE);
 }
+namespace Delay {void cancel();}
 void capture(bool fromHotkey=false,bool recall=false){
+    Delay::cancel();
     if(recording)return;
     if(IsWindowVisible(screen)||saving)return;
     if(IsWindowVisible(prefs)){ShowWindow(prefs,SW_HIDE);DwmFlush();}
@@ -1222,6 +1234,23 @@ void command(int cmd,POINT p){
     else if(cmd==Cancel){closeCapture();return;}
     if(prior!=tool&&motion()){panelMotion.moveTime=opticsNow();panelMotion.toolFrom=prior;animate();}
     InvalidateRect(screen,nullptr,FALSE);
+}
+void copySingle(){
+    if(!copyingText()||words->formula)return;
+    if(copyWords(screen,words,first,last,true))closeCapture();
+    else say(screen,L"无法复制所选文字，请重试。");
+}
+void selectionMenu(POINT p){
+    if(tool!=Move||!copyingText()){toolMenu(p);return;}
+    HMENU menu=CreatePopupMenu();if(!menu)return;
+    Keys::menu(menu,MF_STRING,1,L"复制选中文字",Keys::Copy);
+    if(!words->formula)Keys::menu(menu,MF_STRING,2,L"复制为单行",Keys::Single);
+    POINT at=p;ClientToScreen(screen,&at);
+    int action=Popup::show(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,at.x,at.y,screen,&frame);
+    DestroyMenu(menu);
+    if(!copyingText())return;
+    if(action==1)command(Copy,p);
+    if(action==2)copySingle();
 }
 int edgeAt(POINT p){
     if(!selected||changed||tool!=Move)return 0;
@@ -1362,7 +1391,8 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
         }
         if(!selected)return 0;
         switch(id){
-        case Keys::Menu:case Keys::Apps:hidePanel();toolMenu({bar.left,bar.bottom});break;
+        case Keys::Menu:case Keys::Apps:hidePanel();selectionMenu({bar.left,bar.bottom});break;
+        case Keys::Single:copySingle();break;
         case Keys::Text:
             if(!changed&&words&&words->count&&!imageEdit.any()){
                 first=0;last=TextRange::tail(*words);command(Copy,p);
@@ -1403,7 +1433,7 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
         }
         return 0;
     }
-    if(m==WM_RBUTTONUP){if(editor){toolMenu(p);if(!Ink::dialog)SetFocus(editor);return 0;}if(panel.dc&&(tool==Record||tool==Adjust)){dismissPanel();redrawPart(bar);return 0;}hidePanel();if(selected&&tool!=Move)toolMenu(p);else closeCapture();return 0;}
+    if(m==WM_RBUTTONUP){if(editor){toolMenu(p);if(!Ink::dialog)SetFocus(editor);return 0;}if(panel.dc&&(tool==Record||tool==Adjust)){dismissPanel();redrawPart(bar);return 0;}hidePanel();if(selected&&(tool!=Move||copyingText()))selectionMenu(p);else closeCapture();return 0;}
     if(m==WM_LBUTTONDOWN){
         if(onGrip(p)||(selected&&PtInRect(&bar,p)&&Keys::down(Keys::BarGrab,key))){
             grabAt={p.x-bar.left,p.y-bar.top};barBefore=bar;savedButtonWidth=buttonWidth;savedToolDpi=toolDpi;barMoving=true;hover=-1;
@@ -1582,7 +1612,9 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
     return DefWindowProcW(w,m,key,lp);
 }
 
+#include "Delay.h"
 #include "Update.h"
+#include "Online.h"
 bool resolveSaveFolder(LPCWSTR path,WCHAR (&dest)[kMax]){
     if(!path||!*path)return false;
     DWORD n=GetFullPathNameW(path,kMax,dest,nullptr);
@@ -1598,23 +1630,39 @@ void openSaveFolder(HWND owner){
         say(owner,L"无法打开保存目录，请检查是否有访问权限。");
 }
 #include "Settings.h"
+bool Online::onPage(){return Pref::page==6;}
+void Online::refresh(){
+    if(prefs&&onPage()){Pref::partial=false;InvalidateRect(prefs,nullptr,FALSE);}
+}
 HMENU trayMenu(){
     HMENU menu=CreatePopupMenu();
     if(recording){
         Keys::menu(menu,MF_STRING,stopVideo,L"停止并保存",Keys::Stop);
         Keys::menu(menu,MF_STRING,pauseVideo,movie.paused?L"继续录制":L"暂停录制",Keys::Pause);
     }else{Keys::menu(menu,MF_STRING,kStart,L"截图",Keys::Start);
+        WCHAR delayed[48];StringCchPrintfW(delayed,48,L"延时截图 · %d 秒",delaySeconds);
+        Keys::menu(menu,MF_STRING,Delay::deadline?kCancelDelay:kDelay,Delay::deadline?L"取消延时截图":delayed,Keys::DelayShot);
         if(lastArea.count)AppendMenuW(menu,MF_STRING,kRecall,L"按上次选区截图");
         Keys::menu(menu,MF_STRING,511,L"贴出剪贴板内容",Keys::Paste);
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
         if(Pins::count){Keys::menu(menu,MF_STRING,512,L"显示或隐藏贴图",Keys::ShowPins);AppendMenuW(menu,MF_STRING,514,L"找回贴图并取消穿透");AppendMenuW(menu,MF_STRING,513,L"关闭所有贴图");AppendMenuW(menu,MF_SEPARATOR,0,nullptr);}
         AppendMenuW(menu,MF_STRING,kOpenFolder,L"打开保存目录");
-        AppendMenuW(menu,MF_STRING,kSetup,L"设置");AppendMenuW(menu,MF_STRING,510,L"版本与更新");}
+        AppendMenuW(menu,MF_STRING,kSetup,L"设置");AppendMenuW(menu,MF_STRING,510,Online::offer()?L"有新版本 · 查看更新":L"版本与更新");}
     AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
     AppendMenuW(menu,MF_STRING,kExit,L"退出");
     return menu;
 }
 LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
+    if(m==Online::completed||(m==WM_TIMER&&wp==Online::completed)){Online::finish();return 0;}
+    if(m==WM_TIMER&&wp==Online::poll){
+        if(Online::quiet()||Online::running()||Online::state==Online::Ready||Online::installing)Online::schedule(60000);
+        else Online::start(false);
+        return 0;
+    }
+    if(m==WM_TIMER&&wp==Online::expire){Online::forget();Online::refresh();return 0;}
+    if(m==WM_TIMER&&wp==Delay::timer){Delay::tick();return 0;}
+    if(m==WM_DISPLAYCHANGE||m==WM_WTSSESSION_CHANGE||m==WM_ENDSESSION||
+       (m==WM_POWERBROADCAST&&wp==PBT_APMSUSPEND))Delay::cancel();
     if(m==WM_DISPLAYCHANGE)lastArea={};
     if(m==WM_APP+0x61){
         if(Update::busy())return 2;
@@ -1651,10 +1699,11 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         if(m==WM_COMMAND&&wp==kExit){quitting=true;SetEvent(movie.stop);}
         return 0;
     }
-    if(Stitch::control&&(m==WM_HOTKEY||(m==WM_COMMAND&&(wp==kStart||wp==kRecall||wp==kSetup||wp==510)))){SetForegroundWindow(Stitch::control);return 0;}
+    if(Stitch::control&&(m==WM_HOTKEY||(m==WM_COMMAND&&(wp==kStart||wp==kRecall||wp==kDelay||wp==kSetup||wp==510)))){SetForegroundWindow(Stitch::control);return 0;}
     if(m==WM_HOTKEY){
-        for(int i=0;i<3;i++)if(Keys::globals[i].active&&wp==UINT(Keys::globals[i].id)){
+        for(int i=0;i<Keys::Stop;i++)if(Keys::globals[i].active&&wp==UINT(Keys::globals[i].id)){
             if(i==Keys::Start)capture(true);
+            else if(i==Keys::DelayShot)Delay::toggle();
             else if(!IsWindowVisible(screen)){
                 if(i==Keys::Paste)Pins::paste();else Pins::toggle();
             }
@@ -1663,18 +1712,23 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         return 0;
     }
     if(m==WM_COMMAND){
+        if(wp==kCancelDelay)Delay::cancel();
+        if(wp==kDelay&&!Delay::deadline)Delay::toggle();
         if(wp==kStart||wp==kRecall)capture(false,wp==kRecall);if(wp==kSetup)showSettings(true);if(wp==kOpenFolder)openSaveFolder(w);
         if(wp==511)Pins::paste();if(wp==512)Pins::toggle();if(wp==513)Pins::clear();if(wp==514)Pins::recall();
         if(wp==510){Pref::page=6;showSettings();}if(wp==kExit)PostMessageW(w,WM_CLOSE,0,0);return 0;
     }
     if(m==Tray){
-        if(lp==WM_LBUTTONUP){if(Stitch::control)SetForegroundWindow(Stitch::control);else if(recording)SetEvent(movie.stop);else capture();}
+        if(lp==NIN_BALLOONUSERCLICK){PostMessageW(w,WM_COMMAND,510,0);return 0;}
+        if(lp==WM_LBUTTONUP){if(Delay::deadline)Delay::cancel();else if(Stitch::control)SetForegroundWindow(Stitch::control);else if(recording)SetEvent(movie.stop);else capture();}
         if(lp==WM_RBUTTONUP){
             HMENU menu=trayMenu();POINT p;GetCursorPos(&p);SetForegroundWindow(w);
+            Delay::menuOpen=true;
             Popup::show(menu,TPM_RIGHTBUTTON,p.x,p.y,w);DestroyMenu(menu);
+            Delay::menuOpen=false;
         }return 0;
     }
-    if(m==WM_CLOSE){if(recording){quitting=true;SetEvent(movie.stop);return 0;}if(saving||pendingExports)return 0;Stitch::stop();Pins::clear();closeCapture();PostQuitMessage(0);return 0;}
+    if(m==WM_CLOSE){Delay::cancel();if(recording){quitting=true;SetEvent(movie.stop);return 0;}if(saving||pendingExports)return 0;Stitch::stop();Pins::clear();closeCapture();PostQuitMessage(0);return 0;}
     return DefWindowProcW(w,m,wp,lp);
 }
 // Reproducible visual test, with no desktop access or OS preferences.
@@ -1786,6 +1840,7 @@ int benchPng(){
     DeleteFileW(t.path);frame.clear();
     return ok?int((b.QuadPart-a.QuadPart)*1000000LL/f.QuadPart):3;
 }
+#include "../tests/DeliveryChecks.h"
 #include "../tests/SelectionChecks.h"
 #include "../tests/SnapChecks.h"
 #include "../tests/MotionChecks.h"
@@ -1904,6 +1959,8 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,LPWSTR args,int){
         int code=!lstrcmpW(args,L"--features-test")?featureChecks():surfaceChecks(!lstrcmpW(args,L"--surfaces-demo"));DeleteObject(font);typeLayer.release();GdiplusShutdown(token);return code;
     }
     if(!lstrcmpW(args,L"--self-test")){int code=selfCheck();typeLayer.release();GdiplusShutdown(token);return code;}
+    if(!lstrcmpW(args,L"--delivery-test"))return deliveryChecks();
+    if(!lstrcmpW(args,L"--feed-live-test"))return feedLiveCheck();
     if(!lstrcmpW(args,L"--update-test"))return Update::test();
     HANDLE maintenance=OpenMutexW(SYNCHRONIZE,FALSE,L"Local\\fdSnap.Maintenance");
     if(maintenance){CloseHandle(maintenance);return 0;}
@@ -1927,6 +1984,8 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,LPWSTR args,int){
     HICON small=(HICON)LoadImageW(app,MAKEINTRESOURCEW(1),IMAGE_ICON,
         GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),0);
     normalIcon=small?small:wc.hIcon;recIcon=LoadIconW(app,MAKEINTRESOURCEW(2));tray.hIcon=normalIcon;StringCchCopyW(tray.szTip,128,L"fdSnap");bool trayOk=Shell_NotifyIconW(NIM_ADD,&tray);
+    WTSRegisterSessionNotification(host,NOTIFY_FOR_THIS_SESSION);
+    Online::schedule(12000);
     bool keysOK=Keys::start();
     if(lstrcmpW(args,L"--tray")||!trayOk||!keysOK){
         if(!keysOK)Pref::page=5;showSettings(lstrcmpW(args,L"--tray")!=0&&keysOK);
@@ -1935,12 +1994,17 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,LPWSTR args,int){
     MSG msg;
     while(GetMessageW(&msg,nullptr,0,0)>0){
         if(prefs&&IsWindowVisible(prefs)&&(msg.message==WM_KEYDOWN||msg.message==WM_SYSKEYDOWN)&&msg.hwnd==prefs){DispatchMessageW(&msg);continue;}
+        if(Pref::Find::edit&&msg.hwnd==Pref::Find::edit){
+            TranslateMessage(&msg);DispatchMessageW(&msg);continue;
+        }
         if(prefs&&IsWindowVisible(prefs)&&IsDialogMessageW(prefs,&msg))continue;
         if(msg.hwnd==editor&&(msg.message==WM_KEYDOWN||msg.message==WM_SYSKEYDOWN)&&
            !Draft::composing&&Keys::event(Keys::Typing,msg.wParam)!=Keys::None){DispatchMessageW(&msg);continue;}
         TranslateMessage(&msg);DispatchMessageW(&msg);
     }
+    Delay::cancel();WTSUnRegisterSessionNotification(host);
     Keys::stop();Shell_NotifyIconW(NIM_DELETE,&tray);if(small)DestroyIcon(small);if(prefs)DestroyWindow(prefs);
+    Online::shutdown();
     DestroyWindow(screen);DestroyWindow(host);DeleteObject(font);
     typeLayer.release();CoUninitialize();CloseHandle(single);GdiplusShutdown(token);return 0;
 }

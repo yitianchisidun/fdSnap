@@ -16,7 +16,7 @@ if($LASTEXITCODE){throw "OCR worker build failed."}
 if($LASTEXITCODE){throw "Video module build failed."}
 & $zigPath rc /fo $res fdSnap.rc
 if($LASTEXITCODE){throw "Native build failed."}
-& $zigPath cc -std=c++20 -O2 -s -fno-exceptions -fno-rtti -municode '-Wl,--subsystem,windows' fdSnap.cpp $res -o ../fdSnap.exe -lgdiplus -ld2d1 -ldwrite -lshell32 -lole32 -luuid -ldwmapi -luser32 -lgdi32 -lcomdlg32 -ladvapi32 -lbcrypt -lversion
+& $zigPath cc -std=c++20 -O2 -s -fno-exceptions -fno-rtti -municode '-Wl,--subsystem,windows' fdSnap.cpp $res -o ../fdSnap.exe -lgdiplus -ld2d1 -ldwrite -lshell32 -lole32 -luuid -ldwmapi -luser32 -lgdi32 -lcomdlg32 -ladvapi32 -lbcrypt -lversion -lwinhttp -lwtsapi32
 if($LASTEXITCODE){throw "Native build failed."}
 $p=Start-Process -FilePath "$root\fdSnap.exe" -ArgumentList '--self-test' -WindowStyle Hidden -PassThru -Wait
 "self-test: $($p.ExitCode)"

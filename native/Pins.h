@@ -158,6 +158,10 @@ struct Pin {
         corners(w,h);
         InvalidateRect(window,nullptr,FALSE);
     }
+    bool canJoin()const{return text&&!text->formula&&start>=0&&end>=0;}
+    void singleLine(){
+        if(canJoin()&&!copyWords(window,text,start,end,true))say(window,L"无法复制所选文字，请重试。");
+    }
     void copy(){
         bool ok=text&&start>=0&&end>=0?copyWords(window,text,start,end):copySurface(window,image);
         if(!ok)say(window,L"剪贴板正忙，请重试。");
@@ -272,6 +276,7 @@ void toggle(){
 HMENU contextMenu(const Pin* pin){
     HMENU menu=CreatePopupMenu();
     Keys::menu(menu,MF_STRING,1,pin->start>=0?L"复制选中文字":L"复制图片",Keys::PinCopy);
+    if(pin->canJoin())Keys::menu(menu,MF_STRING,15,L"复制为单行",Keys::PinSingle);
     Keys::menu(menu,MF_STRING,2,L"保存图片",Keys::PinSave);
     AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
     Keys::menu(menu,MF_STRING|(pin->mode==1?MF_CHECKED:0),10,L"画笔",Keys::PinPen);
@@ -370,6 +375,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
         switch(id){
         case Keys::PinPalette:{POINT at;GetCursorPos(&at);Ink::show(w,at,false,pin->mode==2);return 0;}
         case Keys::PinUndo:case Keys::PinRedo:pin->undoLine(id==Keys::PinRedo);return 0;
+        case Keys::PinSingle:pin->singleLine();return 0;
         case Keys::PinText:
             if(pin->text&&pin->text->count){
                 pin->start=0;pin->end=TextRange::tail(*pin->text);
@@ -408,6 +414,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
         DestroyMenu(menu);
         if(!IsWindow(w))return 0;
         if(action==1)pin->copy();
+        if(action==15)pin->singleLine();
         if(action==2)saveStill(w,pin->image);
         if(action==3)pin->zoomKey(Keys::PinReset);
         if(action==4)DestroyWindow(w);
