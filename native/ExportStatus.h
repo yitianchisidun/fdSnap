@@ -2,12 +2,53 @@
 // Only the shell transmits light. Preview pixels and dark text stay opaque.
 // Pass freshly drawn rows only, never premultiply the same row twice.
 namespace FloatingPanel {
-void mask(Surface& s,int dpi,bool clear,RECT opaque={},int first=0){
+// Keep only the four small patches underneath an inset preview. Movie
+// frames reuse the original shell, so the edge never accumulates old pixels.
+template<int maxRadius> struct InsetCorners {
+    struct Patch { BYTE x,y; WORD weight; U shell[4]; };
+    Patch patches[maxRadius*maxRadius];
+    int count=0,left=0,top=0,right=0,bottom=0;
+    void remember(const Surface& s,RECT box,int dpi,int inset,bool layered){
+        count=0;
+        int w=wid(box),h=hgt(box);
+        if(w<4||h<4||box.left<0||box.top<0||box.right>s.w||box.bottom>s.h)return;
+        int r=lo(lo(w,h)/4,lo(maxRadius,MulDiv(MenuStyle::radius-inset,dpi,96)));
+        right=box.right-1;bottom=(box.bottom-1)*s.w;
+        left=box.left;top=box.top*s.w;
+        GdiFlush();
+        for(int y=0;y<r;y++)for(int x=0;x<r;x++){
+            float u=r-x-.5f,v=r-y-.5f;
+            float a=Liquid::unit(r+.5f-sqrtf(u*u+v*v));
+            if(a>=1)continue;
+            auto& p=patches[count++];
+            p.x=BYTE(x);p.y=BYTE(y);p.weight=WORD(a*256+.5f);
+            U opaque=layered?0:0xff000000u;
+            p.shell[0]=s.pixels[top+y*s.w+left+x]|opaque;
+            p.shell[1]=s.pixels[top+y*s.w+right-x]|opaque;
+            p.shell[2]=s.pixels[bottom-y*s.w+left+x]|opaque;
+            p.shell[3]=s.pixels[bottom-y*s.w+right-x]|opaque;
+        }
+    }
+    void apply(Surface& s)const{
+        // Both inputs are premultiplied. The new image itself is opaque.
+        for(int i=0;i<count;i++){
+            auto& p=patches[i];int dy=p.y*s.w;
+            int l=left+p.x,t=top+dy,r=right-p.x,b=bottom-dy;
+            auto cover=[&](int offset,U shell){
+                auto& pixel=s.pixels[offset];
+                int alpha=((shell>>24)*(256-p.weight)+255*p.weight+128)>>8;
+                pixel=blend(shell,pixel,p.weight)|(U(alpha)<<24);
+            };
+            cover(t+l,p.shell[0]);cover(t+r,p.shell[1]);
+            cover(b+l,p.shell[2]);cover(b+r,p.shell[3]);
+        }
+    }
+};
+void mask(Surface& s,int dpi,bool clear,int first=0){
     GdiFlush();
     float r=MenuStyle::radius*dpi/96.f;
     for(int y=first;y<s.h;y++)for(int x=0;x<s.w;x++){
         U& c=s.pixels[y*s.w+x];
-        if(y>=opaque.top&&y<opaque.bottom&&x>=opaque.left&&x<opaque.right){c|=0xff000000;continue;}
         int a=clear?MenuStyle::shellAlpha(c):255;
         float u=r-lo(x,s.w-1-x)-.5f,v=r-lo(y,s.h-1-y)-.5f;
         if(u>0&&v>0)a=int(a*Liquid::unit(r+.5f-sqrtf(u*u+v*v))+.5f);

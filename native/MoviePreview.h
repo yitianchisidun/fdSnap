@@ -51,6 +51,7 @@ constexpr int W=228,H=128;
 CaptureEdge::Outline edge;
 HWND view=nullptr;
 Surface face,stripBase;
+FloatingPanel::InsetCorners<16> pictureCorners;
 bool clear=false,draining=false;
 int dpi=96,hot=0,pressed=0;
 bool pauseOnly=false,excluded=false,layered=false;
@@ -142,7 +143,7 @@ void footer(){
         typeLayer.add(a,i?L"停止":movie.paused?L"继续":L"暂停",px(14),i?0xc22f30:MenuStyle::ink,true,DT_CENTER);
     }
     typeLayer.flush(face.dc,area);
-    if(layered)FloatingPanel::mask(face,dpi,clear,picture,top);
+    if(layered)FloatingPanel::mask(face,dpi,clear,top);
 }
 void accept(){
     if(InterlockedCompareExchange(&thumb.busy,2,2)!=2)return;
@@ -156,6 +157,7 @@ void accept(){
         auto line=face.pixels+y*face.w;
         for(int x=picture.left;x<picture.right;x++)line[x]|=0xff000000u;
     }
+    pictureCorners.apply(face);
     if(!draining&&!pauseOnly&&!testing){
         if(present()&&!IsWindowVisible(view))ShowWindow(view,SW_SHOWNOACTIVATE);
     }
@@ -251,7 +253,8 @@ void open(const MONITORINFO& mi,int scale){
     buttons[1]={px(181),px(140),px(236),px(176)};
     // Layered windows cannot reliably request compositor exclusion.
     layered=!pauseOnly;
-    if(layered)FloatingPanel::mask(face,dpi,clear,picture);
+    if(layered)FloatingPanel::mask(face,dpi,clear);
+    pictureCorners.remember(face,picture,dpi,8,layered);
     thumb.pixels=(DWORD*)HeapAlloc(GetProcessHeap(),0,size_t(cw)*ch*4);
     if(!thumb.pixels){stripBase.clear();face.clear();return;}
     SetStretchBltMode(face.dc,HALFTONE);SetBrushOrgEx(face.dc,0,0,nullptr);footer();

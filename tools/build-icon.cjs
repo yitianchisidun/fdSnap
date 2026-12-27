@@ -9,10 +9,12 @@ const sizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
 
 async function build() {
   const svg = fs.readFileSync(path.join(design, 'fdSnap.svg'), 'utf8')
-  // At 16 px the four arms need a little more weight and a full 5 x 4 px center.
-  const small = svg.replace('stroke-width="7.5"', 'stroke-width="8.5"')
-    .replace('x="34" y="36" width="28"', 'x="33" y="36" width="30"')
-  if (!small.includes('stroke-width="8.5"') || !small.includes('width="30"')) {
+  // Keep the capture window open at tray sizes. Replace fine reflections
+  // with a single slab of colour so the gaps stay distinct at 16 px.
+  const small = svg.replace('stroke-width="7.2"', 'stroke-width="8.4"')
+    .replace(/<g id="picture">[\s\S]*?<\/g>/,
+      '<rect x="31" y="34" width="34" height="28" rx="7" fill="url(#tide)"/>')
+  if (!small.includes('stroke-width="8.4"') || small.includes('id="picture"')) {
     throw Error('Review small icon geometry')
   }
   const normalIcon = await loadImage(Buffer.from(svg))

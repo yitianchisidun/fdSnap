@@ -116,19 +116,35 @@ int featureChecks(){
         auto pump=[](){
             MSG m;while(PeekMessageW(&m,MoviePreview::view,MoviePreview::ready,MoviePreview::held,PM_REMOVE))DispatchMessageW(&m);
         };
-        int scales[]={96,144,192};for(int scale:scales){
+        int scales[]={96,120,144,168,192};for(int scale:scales){
             movie.gif=scale==144;
             MoviePreview::open(mi,scale);
             HWND view=MoviePreview::view;
             if(!view||MoviePreview::pauseOnly||!movie.preview)return 826;
+            auto pic=MoviePreview::picture;
+            auto& panel=MoviePreview::face;
+            int edges[]={pic.top*panel.w+pic.left,pic.top*panel.w+pic.right-1,
+                (pic.bottom-1)*panel.w+pic.left,(pic.bottom-1)*panel.w+pic.right-1};
+            U shell[4];for(int k=0;k<4;k++)shell[k]=panel.pixels[edges[k]];
             movie.preview((BYTE*)photo.pixels,640,360,9,4);
             movie.preview((BYTE*)photo.pixels,640,360,10,4);pump();
             if(MoviePreview::thumb.busy||MoviePreview::lastSecond!=9)return 827;
             movie.preview((BYTE*)photo.pixels,640,360,61,4);pump();
             if(MoviePreview::lastSecond!=61||!FloatingPanel::present(view,MoviePreview::face))return 828;
-            auto pic=MoviePreview::picture;
-            auto& panel=MoviePreview::face;
-            if((panel.pixels[(pic.top+1)*panel.w+pic.left]>>24)!=255||panel.pixels[0]!=0)return 829;
+            if((panel.pixels[pic.top*panel.w+pic.left+MoviePreview::px(12)]>>24)!=255||panel.pixels[0]!=0)return 829;
+            for(int k=0;k<4;k++)if(panel.pixels[edges[k]]!=shell[k])return 971;
+            auto& corners=MoviePreview::pictureCorners;
+            bool partial=false;
+            for(int k=0;k<corners.count;k++){
+                auto& patch=corners.patches[k];
+                if(patch.weight<15||patch.weight>240)continue;
+                auto at=edges[0]+patch.y*panel.w+patch.x;
+                U color=panel.pixels[at];
+                movie.preview((BYTE*)photo.pixels,640,360,61,4);pump();
+                if(panel.pixels[at]!=color||color==patch.shell[0])return 972;
+                partial=true;break;
+            }
+            if(!partial)return 973;
             POINT p{MoviePreview::px(153),MoviePreview::px(157)};
             SendMessageW(view,WM_MOUSEMOVE,0,MAKELPARAM(p.x,p.y));
             if(MoviePreview::hot!=1||MoviePreview::hit({MoviePreview::px(206),p.y})!=2)return 830;
@@ -228,6 +244,12 @@ int featureChecks(){
             Stitch::expanded=true;Stitch::previewPixels(mini,a);Stitch::expanded=false;
             for(int i=0;i<expectedView.w*expectedView.h;i++)
                 if((mini.pixels[i]&0xffffff)!=(expectedView.pixels[i]&0xffffff))return 818;
+            U paper=0xff14243b;
+            for(int i=0;i<mini.w*mini.h;i++)mini.pixels[i]=paper;
+            Stitch::expanded=true;Stitch::framedPreview(mini,a,8);Stitch::expanded=false;
+            int middle=(mini.h/2)*mini.w+mini.w/2;
+            if(mini.pixels[0]!=paper||mini.pixels[mini.w*mini.h-1]!=paper||
+               (mini.pixels[middle]&0xffffff)!=(expectedView.pixels[middle]&0xffffff))return 974;
             mini.clear();
             if(!axis&&!back){
                 Surface bar;if(!bar.create(Stitch::panelWidth,Stitch::panelHeight))return 847;

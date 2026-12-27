@@ -320,7 +320,7 @@ void paint(HDC out){
     RECT top{12,5,146,30},bottom{12,29,146,52};
     bool compact=buffer.data&&(!overview||!IsWindowVisible(overview));
     if(compact){
-        previewPixels(body,{px(9),px(9),px(45),px(49)});top.left=bottom.left=51;
+        framedPreview(body,{px(9),px(9),px(45),px(49)},9);top.left=bottom.left=51;
     }
     label(top,size,compact?12:14,MenuStyle::ink,true);
     LPCWSTR hint=blocked?L"已停止采集":bad>=3?L"请回滚至重叠区":paused?L"已暂停":automatic?L"自动滚动中":buffer.n?L"已拼接，继续滚动":horizontal?(reverse?L"请向左滚动":L"请向右滚动"):(reverse?L"请向上滚动":L"请向下滚动");

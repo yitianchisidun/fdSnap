@@ -1,20 +1,52 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="512" height="512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="1024" height="1024">
   <defs>
-    <linearGradient id="graphite" x1="0.32" y1="0" x2="0.68" y2="1">
-      <stop stop-color="#485368"/>
-      <stop offset="0.54" stop-color="#2A3242"/>
-      <stop offset="1" stop-color="#151B27"/>
+    <linearGradient id="body" x1="0.18" y1="0" x2="0.67" y2="1">
+      <stop stop-color="#465264"/>
+      <stop offset=".36" stop-color="#212B3B"/>
+      <stop offset=".77" stop-color="#101926"/>
+      <stop offset="1" stop-color="#080F1D"/>
     </linearGradient>
-    <linearGradient id="ink" x1="0" y1="0" x2="0.28" y2="1">
+    <linearGradient id="edge" x1=".15" y1="0" x2=".65" y2="1">
+      <stop stop-color="#A9B4C3"/>
+      <stop offset=".22" stop-color="#475465"/>
+      <stop offset=".7" stop-color="#111B2F"/>
+      <stop offset="1" stop-color="#34475D"/>
+    </linearGradient>
+    <linearGradient id="porcelain" x1="0" y1="0" x2=".25" y2="1">
+      <stop stop-color="#FFFEFC"/>
+      <stop offset=".65" stop-color="#F9FBFF"/>
+      <stop offset="1" stop-color="#DCE6F7"/>
+    </linearGradient>
+    <linearGradient id="tide" x1=".12" y1=".04" x2=".84" y2="1">
+      <stop stop-color="#E6FCFF"/>
+      <stop offset=".28" stop-color="#6DE4FF"/>
+      <stop offset=".68" stop-color="#2688FA"/>
+      <stop offset="1" stop-color="#214EED"/>
+    </linearGradient>
+    <linearGradient id="wave" x1=".04" y1=".78" x2=".94" y2=".18">
+      <stop stop-color="#2365F5"/>
+      <stop offset=".56" stop-color="#3597FF"/>
+      <stop offset="1" stop-color="#BAF6FF"/>
+    </linearGradient>
+    <linearGradient id="rim" x1=".2" y1="0" x2=".78" y2="1">
       <stop stop-color="#FFFFFF"/>
-      <stop offset="1" stop-color="#E8ECF3"/>
+      <stop offset=".38" stop-color="#A5E8FF"/>
+      <stop offset=".74" stop-color="#357FFF"/>
+      <stop offset="1" stop-color="#759EFF"/>
     </linearGradient>
-    <linearGradient id="azure" x1="0.25" y1="0.1" x2="0.75" y2="1">
-      <stop stop-color="#A2EDFF"/>
-      <stop offset="1" stop-color="#5192FF"/>
-    </linearGradient>
+    <radialGradient id="bounce" cx=".53" cy=".59" r=".49">
+      <stop stop-color="#128AFF" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#0065EF" stop-opacity="0"/>
+    </radialGradient>
   </defs>
-  <path fill="url(#graphite)" d="M48 3C68 3 78 3 85.5 10.5S93 28 93 48 93 78 85.5 85.5 68 93 48 93 18 93 10.5 85.5 3 68 3 48 3 18 10.5 10.5 28 3 48 3Z"/>
-  <path d="M20 36V29Q20 20 29 20H36M60 20H67Q76 20 76 29V36M20 60V67Q20 76 29 76H36M60 76H67Q76 76 76 67V60" fill="none" stroke="url(#ink)" stroke-linecap="round" stroke-width="7.5"/>
-  <rect x="34" y="36" width="28" height="24" rx="6" fill="url(#azure)"/>
+  <path fill="url(#body)" stroke="url(#edge)" stroke-width="1.1" d="M48 3C69 3 78 3 85.5 10.5S93 27 93 48 93 78 85.5 85.5 69 93 48 93 18 93 10.5 85.5 3 69 3 48 3 18 10.5 10.5 27 3 48 3Z"/>
+  <ellipse cx="48" cy="48" rx="38" ry="35" fill="url(#bounce)"/>
+  <path d="M18.8 36V29C18.8 22.2 22.2 18.8 29 18.8H36M60 18.8H67C73.8 18.8 77.2 22.2 77.2 29V36M18.8 60V67C18.8 73.8 22.2 77.2 29 77.2H36M60 77.2H67C73.8 77.2 77.2 73.8 77.2 67V60" fill="none" stroke="url(#porcelain)" stroke-linecap="round" stroke-width="7.2"/>
+  <g id="picture">
+    <rect x="29.5" y="32.5" width="37" height="31" rx="8.3" fill="url(#tide)"/>
+    <path fill="url(#wave)" d="M29.5 54.2C43.6 54.1 48 38.7 66.5 41V55.2Q66.5 63.5 58.2 63.5H37.8Q29.5 63.5 29.5 55.2Z"/>
+    <path fill="#1860EB" fill-opacity=".78" d="M31.5 60.9C44.6 59 50.3 47 66.5 49.8V55.2Q66.5 63.5 58.2 63.5H37.8Q33.5 63.5 31.5 60.9Z"/>
+    <path d="M30 54.1C43.6 54.1 48 38.7 66 41" fill="none" stroke="#EDFFFF" stroke-opacity=".72" stroke-width=".82"/>
+    <rect x="29.5" y="32.5" width="37" height="31" rx="8.3" fill="none" stroke="url(#rim)" stroke-width="1"/>
+  </g>
 </svg>

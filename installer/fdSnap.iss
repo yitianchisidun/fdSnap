@@ -1,4 +1,4 @@
-#define AppVersion "0.3.19"
+#define AppVersion "0.3.20"
 #define AppKey "fdSnap.CurrentUser"
 [Setup]
 AppId={#AppKey}
@@ -69,6 +69,14 @@ var
 
 function EnumMsi(Code: String; Flags, Index: Cardinal; Product: String): Cardinal;
   external 'MsiEnumRelatedProductsW@msi.dll stdcall';
+procedure NotifyShellItem(Event, Flags: Cardinal; Path: String; Unused: Integer);
+  external 'SHChangeNotify@shell32.dll stdcall';
+procedure RefreshIcon(Path: String);
+begin
+  // SHCNE_UPDATEITEM, SHCNF_PATHW. Invalidate just our own icons after upgrades.
+  if FileExists(Path) then NotifyShellItem($2000, $0005, Path, 0);
+end;
+
 function SendBounded(Window: HWND; Msg, WParam, LParam, Flags, Delay: Cardinal; var Reply: Cardinal): Integer;
   external 'SendMessageTimeoutW@user32.dll stdcall';
 function WindowPID(Window: HWND; var Pid: Cardinal): Cardinal;
@@ -485,6 +493,10 @@ begin
     FinishStage(True);
     if not WizardIsTaskSelected('startup') and OwnLink(LoginLink,ExpandConstant('{app}')) then DeleteFile(LoginLink);
     if not WizardIsTaskSelected('desktop') and OwnLink(DesktopLink,ExpandConstant('{app}')) then DeleteFile(DesktopLink);
+    RefreshIcon(ExpandConstant('{app}\fdSnap.exe'));
+    RefreshIcon(MenuLink);
+    RefreshIcon(DesktopLink);
+    RefreshIcon(LoginLink);
     ReleaseGuard;
   end;
 #endif

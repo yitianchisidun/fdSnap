@@ -88,6 +88,14 @@ void previewPixels(Surface& target,RECT area){
     Pen outline(Theme::paint(Theme::primary(0x4778b7),230),float(hi(1,px(2))));
     g.DrawRectangle(&outline,int(view.left+1),int(view.top+1),hi(1,wid(view)-2),hi(1,hgt(view)-2));
 }
+void framedPreview(Surface& target,RECT area,int inset){
+    if(!buffer.data||wid(area)<1||hgt(area)<1)return;
+    FloatingPanel::InsetCorners<32> corners;
+    auto box=fitPreview(area);
+    corners.remember(target,box,panelDpi,inset,false);
+    previewPixels(target,area);
+    GdiFlush();corners.apply(target);
+}
 void toggleOverview();
 LRESULT CALLBACK overviewProc(HWND w,UINT msg,WPARAM key,LPARAM lp){
     if(msg==WM_ERASEBKGND)return 1;
@@ -101,7 +109,7 @@ LRESULT CALLBACK overviewProc(HWND w,UINT msg,WPARAM key,LPARAM lp){
             bool clear=glass&&Popup::allowed();
             Popup::background(plate,0,plate.h,clear);
             if(clear)Popup::rim(plate,0,panelDpi);
-            InflateRect(&bounds,-px(8),-px(8));previewPixels(plate,bounds);
+            InflateRect(&bounds,-px(8),-px(8));framedPreview(plate,bounds,8);
             BitBlt(out,0,0,plate.w,plate.h,plate.dc,0,0,SRCCOPY);plate.clear();
         }
         EndPaint(w,&ps);return 0;
@@ -126,7 +134,8 @@ void updateOverview(){
     RECT old{};GetWindowRect(overview,&old);
     if(!EqualRect(&old,&box)||!IsWindowVisible(overview)){
         SetWindowPos(overview,HWND_TOPMOST,box.left,box.top,wid(box),hgt(box),SWP_NOACTIVATE|SWP_NOCOPYBITS);
-        auto shape=CreateRoundRectRgn(0,0,wid(box)+1,hgt(box)+1,px(22),px(22));
+        int diameter=px(2*MenuStyle::radius);
+        auto shape=CreateRoundRectRgn(0,0,wid(box)+1,hgt(box)+1,diameter,diameter);
         if(shape&&!SetWindowRgn(overview,shape,FALSE))DeleteObject(shape);
         ShowWindow(overview,SW_SHOWNOACTIVATE);
     }
