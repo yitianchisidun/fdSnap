@@ -10,26 +10,32 @@ struct Probe {
     int dpi;
     U bg=0;
     int budget=900000;
+    int threshold=30;
     int px(int n)const{return MulDiv(n,dpi,96);}
     bool paper(POINT p){
         // Sample a neighborhood so a pointer on the stroke still finds the paper.
-        int step=px(2),winner=0,n=0;
         U samples[17*13];
-        for(int y=p.y-6*step;y<=p.y+6*step;y+=step)for(int x=p.x-8*step;x<=p.x+8*step;x+=step){
-            if(x<clip.left||x>=clip.right||y<clip.top||y>=clip.bottom)continue;
-            U c=frame.pixels[y*frame.w+x]&0xffffff;
-            samples[n++]=c;
-            if(!winner)bg=c;
-            winner+=((bg^c)&0xf8f8f8)?-1:1;
+        for(int pass=0;pass<2;pass++){
+            int step=px(2)*(pass+1),winner=0,n=0,agree=0;
+            for(int y=p.y-6*step;y<=p.y+6*step;y+=step)for(int x=p.x-8*step;x<=p.x+8*step;x+=step){
+                if(x<clip.left||x>=clip.right||y<clip.top||y>=clip.bottom)continue;
+                U c=frame.pixels[y*frame.w+x]&0xffffff;
+                samples[n++]=c;
+                if(!winner)bg=c;
+                winner+=((bg^c)&0xf8f8f8)?-1:1;
+            }
+            for(int i=0;i<n;i++)if(!different(samples[i]))agree++;
+            if(n<30||agree*10<n*3)return false;
+            if(agree*10>=n*6)return true;
+            // Large headings can fill the small sample. Vote once more
+            // with wider margins before abandoning the text candidate.
         }
-        int agree=0;
-        for(int i=0;i<n;i++)if(!different(samples[i]))agree++;
-        return n>=30&&agree*10>=n*6;
+        return false;
     }
     bool different(U c)const{
-        return abs(int(c&255)-int(bg&255))>30||
-               abs(int((c>>8)&255)-int((bg>>8)&255))>30||
-               abs(int((c>>16)&255)-int(bg>>16))>30;
+        return abs(int(c&255)-int(bg&255))>threshold||
+               abs(int((c>>8)&255)-int((bg>>8)&255))>threshold||
+               abs(int((c>>16)&255)-int(bg>>16))>threshold;
     }
     bool ink(int x,int y)const{return different(frame.pixels[y*frame.w+x]);}
     bool row(int y,int left,int right){
@@ -45,12 +51,12 @@ struct Probe {
     void columns(Counts& result,int x,int top,int bottom)const{
 #if defined(__SSE2__) || defined(_M_X64)
         auto zero=_mm_setzero_si128(),paper=_mm_set1_epi32(int(bg));
-        auto threshold=_mm_set1_epi32(int(0xff1e1e1eu));
+        auto limits=_mm_set1_epi32(int(0xff000000u+threshold*0x10101));
         auto marks=zero,runs=zero,lastBlank=_mm_set1_epi32(-1);
         for(int j=top;j<bottom;j++){
             auto v=_mm_loadu_si128((const __m128i*)(frame.pixels+j*frame.w+x));
             auto diff=_mm_or_si128(_mm_subs_epu8(v,paper),_mm_subs_epu8(paper,v));
-            auto blank=_mm_cmpeq_epi32(_mm_subs_epu8(diff,threshold),zero);
+            auto blank=_mm_cmpeq_epi32(_mm_subs_epu8(diff,limits),zero);
             marks=_mm_sub_epi32(marks,blank);
             runs=_mm_sub_epi32(runs,_mm_andnot_si128(blank,lastBlank));
             lastBlank=blank;
@@ -165,7 +171,13 @@ void append(SnapPath& path,POINT p,RECT host){
     RECT area{},bounds=frame.bounds(),block{},single{};
     if(!IntersectRect(&area,&host,&bounds)||!PtInRect(&area,p))return;
     Probe probe{area,borderDpi};
-    if(!probe.find(p,block,single))return;
+    if(!probe.find(p,block,single)){
+        // Faint document ink is a fallback. On a compact control a slow
+        // colour ramp must not turn into a second paragraph.
+        if((hgt(area)<=probe.px(52)&&wid(area)<=probe.px(380))||probe.budget<450000)return;
+        probe.threshold=16;
+        if(!probe.find(p,block,single))return;
+    }
     auto add=[&](RECT box,int& index){
         int n=path.count;path.add(box);
         if(path.count>n)index=n;
@@ -174,7 +186,10 @@ void append(SnapPath& path,POINT p,RECT host){
     if(!IsRectEmpty(&single))add(single,path.line);
     // A button or compact labeled control remains the default, but the inner
     // text is reachable by wheel. Document text prefers a complete paragraph.
-    if(path.paragraph<0&&path.line>0&&hgt(host)<=probe.px(50)&&wid(host)<=probe.px(380))
-        path.compact=true;
+    if(path.paragraph<0&&path.line>0&&wid(host)<=probe.px(380)){
+        bool centered=abs(single.top+single.bottom-host.top-host.bottom)<=probe.px(16);
+        bool padded=single.left-host.left>=probe.px(8)&&host.right-single.right>=probe.px(8);
+        if(hgt(host)<=probe.px(50)||(padded&&centered&&hgt(host)<=probe.px(86)))path.compact=true;
+    }
 }
 }

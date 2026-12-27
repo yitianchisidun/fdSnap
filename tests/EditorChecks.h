@@ -47,6 +47,10 @@ int editorChecks(bool interactive=false,bool demo=false){
             typeLayer.add({162,341,683,368},L"单击确认，拖动自由框选。",17,0x242833);
             typeLayer.flush(frame.dc,frame.bounds());GdiFlush();
             POINT origin{};ClientToScreen(screen,&origin);originX=origin.x;originY=origin.y;
+            // In the isolated editor F7 also simulates completing the last
+            // capture. Exercise reuse without touching the system clipboard.
+            displays[0]={frame.bounds(),96};displayCount=1;
+            lastArea.record();
             POINT pos{};GetCursorPos(&pos);ScreenToClient(screen,&pos);
             beginSelection(pos);waitingPreview=true;SetTimer(screen,previewTimer,85,nullptr);
             InvalidateRect(screen,nullptr,FALSE);
@@ -60,7 +64,7 @@ int editorChecks(bool interactive=false,bool demo=false){
             }
             if(msg.hwnd==screen&&msg.message==WM_KEYDOWN&&msg.wParam==VK_F7&&!editor){preview();continue;}
             if(msg.message==WM_KEYDOWN&&msg.wParam==VK_F8&&!editor){
-                ShowWindow(screen,SW_HIDE);showSettings();ShowWindow(screen,SW_SHOWNOACTIVATE);continue;
+                ShowWindow(screen,SW_HIDE);showSettings(true);ShowWindow(screen,SW_SHOWNOACTIVATE);continue;
             }
             if(prefs&&msg.hwnd==prefs&&(msg.message==WM_KEYDOWN||msg.message==WM_SYSKEYDOWN)){
                 DispatchMessageW(&msg);continue;

@@ -61,7 +61,7 @@ RECT sizeBox(){
     POINT anchor=selected&&!dragKind?POINT{region.left,region.top}:pointerPx;
     RECT a=displayFor(anchor,region).area;
     int unit=MulDiv(13,borderDpi,96),height=2*unit;
-    int width=unit*(fullMode==2?16:fullMode?15:preview?14:11);
+    int width=unit*(fullMode==recalledRegion?17:fullMode==2?16:fullMode?15:preview?14:11);
     int x=limit(region.left,a.left+8,a.right-width-8);
     int y=region.top-height-9;
     if(y<a.top+4){
@@ -105,7 +105,7 @@ void drawSize(HDC dc,RECT dirty){
     WCHAR label[80];
     const auto& path=pathUnderMouse;
     LPCWSTR scope=path.at==path.paragraph?L"段落   ":path.at==path.line?L"文字行   ":path.at?L"控件   ":L"窗口   ";
-    StringCchPrintfW(label,80,L"%s%d × %d px",fullMode==2?L"全部屏幕   ":fullMode?L"当前屏   ":preview?scope:L"",wid(region),hgt(region));
+    StringCchPrintfW(label,80,L"%s%d × %d px",fullMode==recalledRegion?L"上次选区   ":fullMode==2?L"全部屏幕   ":fullMode?L"当前屏   ":preview?scope:L"",wid(region),hgt(region));
     {
         Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);GraphicsPath path;
         path.AddArc(x,y,height,height,90,180);path.AddArc(x+width-height,y,height,height,270,180);path.CloseFigure();

@@ -61,6 +61,27 @@ U frost(U sample,bool night,bool menu=true){
 // Selection and hover use the same light material. Reserve the filled accent
 // for explicit primary actions, never for a row under the pointer.
 U selection(bool down=false){return Theme::tint(down?0xd5d8df:0xe1e1e6,38);}
+// High-frequency hover targets stay still. Only the light on their
+// background changes. No timer, scaling or second backdrop sample.
+void focusLight(HDC dc,float cx,float cy,float w,float h,float radius,bool night,bool optical){
+    if(w<2||h<2)return;
+    Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
+    float l=cx-w*.5f,t=cy-h*.5f,d=Liquid::lesser(2*radius,Liquid::lesser(w,h));
+    GraphicsPath path;
+    if(d==w&&w==h)path.AddEllipse(l,t,w,h);
+    else{
+        path.AddArc(l,t,d,d,180.f,90.f);path.AddArc(l+w-d,t,d,d,270.f,90.f);
+        path.AddArc(l+w-d,t+h-d,d,d,0.f,90.f);path.AddArc(l,t+h-d,d,d,90.f,90.f);path.CloseFigure();
+    }
+    U hue=night?0xffffff:Theme::tint(0x262832,46);
+    if(optical){
+        LinearGradientBrush light(PointF(cx,t),PointF(cx,t+h),
+            Theme::paint(hue,night?45:15),Theme::paint(hue,night?27:26));
+        g.FillPath(&light,&path);
+    }else{
+        SolidBrush light(Theme::paint(hue,night?36:20));g.FillPath(&light,&path);
+    }
+}
 void highlight(HDC dc,float cx,float cy,float w,float h,float r,float k,bool optical,bool night,float force,float lean=0){
     if(optical){
         if(Liquid::lens(dc,cx,cy,w,h,r,k,night?Liquid::Dark:Liquid::Hover,force,lean)){

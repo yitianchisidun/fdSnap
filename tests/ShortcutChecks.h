@@ -94,6 +94,12 @@ int shortcutChecks(){
         if(Keys::items[Keys::PinReset].value||Keys::match(Keys::Pinned,Keys::chord('0',MOD_CONTROL))!=Keys::PinCopy)return 617;
         if(!WritePrivateProfileStringW(L"shortcuts",L"PinCopy",nullptr,cfg))return 618;
         Keys::read(cfg);
+        if(!WritePrivateProfileStringW(L"shortcuts",L"Snap",L"594",cfg))return 715;
+        Keys::read(cfg);
+        if(Keys::items[Keys::Recall].value||Keys::match(Keys::Before,Keys::chord('R',MOD_CONTROL))!=Keys::Snap)return 716;
+        if(!WritePrivateProfileStringW(L"shortcuts",L"Snap",nullptr,cfg))return 717;
+        Keys::read(cfg);
+        if(Keys::match(Keys::Before,Keys::chord('R',MOD_CONTROL))!=Keys::Recall)return 718;
         UINT busy=Keys::chord(VK_F23,7),first=Keys::chord(VK_F22,7),second=Keys::chord(VK_F21,7);
         if(!Keys::bind(1041,busy))return 324;
         if(Keys::assign(Keys::Start,busy)||!Keys::error)return 325;

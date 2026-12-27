@@ -18,6 +18,28 @@ int main(){
     glass=hot=true;resources(true);
     drawPrefs(canvas.dc);partial=true;
     bool enabled=motion();
+    for(int mode=0;mode<=1;mode++){
+        endMotion();glass=mode!=0;
+        auto render=clockMs();
+        drawPrefs(canvas.dc);GdiFlush();partial=true;
+        auto before=clockMs();beginArrival();GdiFlush();
+        auto ready=clockMs();
+        int frames=0;
+        MSG incoming{};
+        while(ticking&&clockMs()-before<1200){
+            MsgWaitForMultipleObjects(0,nullptr,FALSE,50,QS_TIMER);
+            while(PeekMessageW(&incoming,prefs,WM_TIMER,WM_TIMER,PM_REMOVE)){
+                DispatchMessageW(&incoming);GdiFlush();frames++;
+            }
+        }
+        auto elapsed=clockMs()-before;
+        MsgWaitForMultipleObjects(0,nullptr,FALSE,80,QS_TIMER);
+        bool stopped=!ticking&&!arrival.active&&!arriving.dc&&!paintedShift&&
+            !PeekMessageW(&incoming,prefs,WM_TIMER,WM_TIMER,PM_REMOVE);
+        printf("entry glass=%d draw_ms=%llu first_step_ms=%llu duration_ms=%llu ticks=%d idle=%d\n",
+            mode,before-render,ready-before,elapsed,frames,stopped);
+        if(!stopped||(enabled?frames<3:frames!=0))return 7;
+    }
     auto begin=clockMs();useSetting(11);
     int events=0,between=0;bool redirected=false;
     ULONGLONG last=0;

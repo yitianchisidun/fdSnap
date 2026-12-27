@@ -353,7 +353,8 @@ void drawPrefs(HDC dc){
     for(int i=0;i<7;i++){
         int y=79+i*44;
         target(10+i,13,y,166,39);
-        if(over==10+i&&fabsf(nav-i)>.85f&&!gesture.down)roundBox(dc,18,y+2,162,35,10,0x465269,0,14);
+        if(over==10+i&&fabsf(nav-i)>.85f&&!gesture.down)
+            MenuStyle::focusLight(dc,99*k,(y+19.5f)*k,162*k,35*k,11*k,false,frosted);
         if(i<6)icon(i,32,y+10,18);
         else{
             Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
@@ -448,7 +449,11 @@ void drawPrefs(HDC dc){
         label(dc,L"悬停预选段落，滚轮下滑选单行，上滑扩大。单击确认，拖动框选。",224,319,538,23,13,mutedInk);
         if(Keys::items[Keys::Snap].value){
             StringCchPrintfW(desc,232,L"%s  切换窗口和内容",Keys::Label(Keys::Snap).text);
-            label(dc,desc,224,346,538,23,13,mutedInk);
+            label(dc,desc,224,346,258,23,13,mutedInk);
+        }
+        if(Keys::items[Keys::Recall].value){
+            StringCchPrintfW(desc,232,L"%s  预选上次选区",Keys::Label(Keys::Recall).text);
+            label(dc,desc,490,346,272,23,13,mutedInk);
         }
         StringCchPrintfW(desc,232,L"复制所选  %s      复制全部  %s",Keys::Label(Keys::Copy).text,Keys::Label(Keys::Text).text);
         label(dc,desc,224,373,538,23,13,mutedInk);
@@ -664,7 +669,67 @@ void resizeSettings(HWND w,int requested,int x,int y){
 HWND createPreferences(LPCWSTR cls){
     return CreateWindowExW(WS_EX_APPWINDOW,cls,L"fdSnap 设置",WS_POPUP|WS_SYSMENU|WS_MINIMIZEBOX,0,0,Pref::W,Pref::H,nullptr,nullptr,instance,nullptr);
 }
-void showSettings(){
+namespace Pref {
+// Use the same temporary body surface as tab transitions. The
+// permanent DIB holds the composited frame, never a white intermediate.
+void stepArrival(ULONGLONG now){
+    if(!arrival.active)return;
+    float t=float(now-arrival.start)/Arrival::duration;
+    float p=Arrival::progress(t);
+    int shift=int(roundf(px(12)*(1-p)));
+    int opacity=255-int(roundf(34*(1-p)));
+    if(t<1&&shift==arrival.shift&&opacity==arrival.opacity)return;
+    RECT body=pageBody();
+    if(shift!=arrival.shift||opacity!=arrival.opacity){
+        fillSolid(canvas.dc,body,paperColor);
+        int h=hgt(body)-shift;
+        BLENDFUNCTION mix{AC_SRC_OVER,0,BYTE(opacity),0};
+        if(opacity==255||!GdiAlphaBlend(canvas.dc,body.left,body.top+shift,wid(body),h,
+                                       arriving.dc,0,0,wid(body),h,mix))
+            BitBlt(canvas.dc,body.left,body.top+shift,wid(body),h,arriving.dc,0,0,SRCCOPY);
+        paintedShift=arrival.shift=shift;arrival.opacity=opacity;
+        InvalidateRect(prefs,&body,FALSE);
+    }
+    // Only the brand mark scales. Text stays on its native pixel grid.
+    if(glyph[6]){
+        RECT a=box(22,20,40,40);
+        if(frosted&&backdrop.dc)BitBlt(canvas.dc,a.left,a.top,wid(a),hgt(a),backdrop.dc,a.left,a.top,SRCCOPY);
+        else fillSolid(canvas.dc,a,0xf2f2f5);
+        float scale=.8f+.20f*p+.048f*sinf(3.14159f*Liquid::unit(t));
+        int n=(!shift&&opacity==255)?px(28):int(roundf(px(28)*scale));
+        int x=px(28)+(px(28)-n)/2,y=px(26)+(px(28)-n)/2+shift/4;
+        if(n!=px(28)||!scaledGlyph[6].draw(6,x,y,n)){
+            Graphics g(canvas.dc);g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+            g.SetPixelOffsetMode(PixelOffsetModeHalf);g.DrawImage(glyph[6],x,y,n,n);
+        }
+        InvalidateRect(prefs,&a,FALSE);
+    }
+    if(t>=1||(!shift&&opacity==255)){
+        if(ticking)KillTimer(prefs,motionTimer);
+        ticking=false;arrival={};arriving.clear();paintedShift=0;
+    }
+}
+void beginArrival(){
+    arrival.pending=false;
+    RECT a=pageBody();
+    if(!animated()||gesture.id>=0||slide.active||keyboard||
+       canvas.w<a.right||canvas.h<a.bottom)return;
+    if(!arriving.create(wid(a),hgt(a))||
+       !BitBlt(arriving.dc,0,0,wid(a),hgt(a),canvas.dc,a.left,a.top,SRCCOPY)){
+        arriving.clear();return;
+    }
+    schedule();
+    if(!ticking&&!simulated){arriving.clear();return;}
+    arrival.active=true;arrival.start=clockMs();
+    stepArrival(arrival.start);
+}
+void interruptArrival(){
+    if(!arrival.active&&!arrival.pending)return;
+    endMotion();InvalidateRect(prefs,nullptr,FALSE);
+}
+}
+void showSettings(bool launch=false){
+    static bool firstPresentation=true;
     if(IsWindowVisible(screen)||recording)return;
     if(!prefs){
         prefs=createPreferences(L"fdPrefs");
@@ -675,6 +740,8 @@ void showSettings(){
     }
     Pref::endMotion();Pref::resources(true);Pref::autoStart=exists(startLink);
     Pref::pressed=Pref::over=-1;Pref::stopListening();
+    Pref::arrival.pending=launch&&firstPresentation&&!IsWindowVisible(prefs)&&motion()&&!MenuStyle::needsSystemUI();
+    firstPresentation=false;
     ShowWindow(prefs,SW_RESTORE);SetForegroundWindow(prefs);SetFocus(prefs);
     InvalidateRect(prefs,nullptr,FALSE);
 }
@@ -692,18 +759,25 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     if(m==WM_SHOWWINDOW&&!wp){typeLayer.release();resources(false);listening=false;}
     if(m==WM_DPICHANGED){textCache.clear();lensCache.clear();endMotion();canvas.clear();auto r=(RECT*)lp;resizeSettings(w,HIWORD(wp),r->left,r->top);return 0;}
     if(m==WM_TIMER&&wp==motionTimer){
+        if(arrival.active){stepArrival(clockMs());return 0;}
+        if(!ticking)return 0;
         tick(clockMs());refreshMotion(w);return 0;
     }
     if(m==WM_SIZE&&wp==SIZE_MINIMIZED){endMotion();canvas.clear();return 0;}
     if(m==WM_PAINT){
         PAINTSTRUCT ps;HDC dc=BeginPaint(w,&ps);RECT r;GetClientRect(w,&r);
         if(wid(r)>0&&hgt(r)>0&&((canvas.dc&&canvas.w==wid(r)&&canvas.h==hgt(r))||canvas.create(wid(r),hgt(r)))){
-            drawPrefs(canvas.dc);partial=true;
+            if(!arrival.active){
+                drawPrefs(canvas.dc);partial=true;
+                if(arrival.pending)beginArrival();
+            }
             auto a=ps.rcPaint;
             BitBlt(dc,a.left,a.top,wid(a),hgt(a),canvas.dc,a.left,a.top,SRCCOPY);
         }
         EndPaint(w,&ps);return 0;
     }
+    if(m==WM_KEYDOWN||m==WM_SYSKEYDOWN||m==WM_MOUSEWHEEL||m==WM_NCLBUTTONDOWN||
+       m==WM_SETTINGCHANGE||m==WM_THEMECHANGED||m==WM_DWMCOLORIZATIONCOLORCHANGED)interruptArrival();
     if(m==WM_SETTINGCHANGE||m==WM_THEMECHANGED||m==WM_DWMCOLORIZATIONCOLORCHANGED){
         partial=false;InvalidateRect(w,nullptr,FALSE);
     }
@@ -717,13 +791,21 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         }
         int id=hit(pt);SetCursor(LoadCursorW(nullptr,id>=0?IDC_HAND:IDC_ARROW));
         TRACKMOUSEEVENT leave{sizeof(leave),TME_LEAVE,w,0};TrackMouseEvent(&leave);
+        if(arrival.active){
+            if(over!=id&&id>=0&&clockMs()-arrival.start>65)interruptArrival();
+            else return 0;
+        }
         if(over!=id){over=id;partial=false;InvalidateRect(w,nullptr,FALSE);}return 0;
     }
     if(m==WM_MOUSELEAVE){partial=false;over=-1;InvalidateRect(w,nullptr,FALSE);return 0;}
     if(m==WM_LBUTTONDOWN){
-        keyboard=false;partial=false;pressed=hit(pt);
+        int targetId=hit(pt);
+        bool interrupted=arrival.active&&paintedShift!=0;
+        interruptArrival();
+        keyboard=false;partial=false;pressed=targetId;
         if(pressed>=0){
             over=pressed;startGesture(pressed,pt);
+            gesture.caughtOpening=interrupted;gesture.pressPoint=pt;
             if(!simulated){SetCapture(w);SetFocus(w);}
             InvalidateRect(w,nullptr,FALSE);
         }
@@ -731,6 +813,10 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     }
     if(m==WM_LBUTTONUP&&pressed>=0){
         int a=pressed,next=hit(pt);track(pt);
+        // A press near the moving bottom of a row must not activate the
+        // neighbour when settling removes the visual offset on mouse-up.
+        if(gesture.caughtOpening&&abs(pt.x-gesture.pressPoint.x)<px(4)&&
+           abs(pt.y-gesture.pressPoint.y)<px(4))next=a;
         int action=next==a?a:-1;
         if(swatch(a)&&swatch(next))action=next;
         else if(brushTrack(a))action=a;

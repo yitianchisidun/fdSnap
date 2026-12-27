@@ -22,8 +22,13 @@ struct SnapPath{
         level[count++]=r;
     }
     bool retains(POINT p)const{
-        int margin=MulDiv(6,borderDpi,96);
-        return count&&abs(anchor.x-p.x)<=margin&&abs(anchor.y-p.y)<=margin&&PtInRect(level+at,p);
+        if(!count||!PtInRect(level+at,p))return false;
+        // Keep an explicitly chosen compact object until its boundary.
+        // A large pane must still let the pointer discover nearby children.
+        if(frozen&&at>0&&wid(level[at])<=MulDiv(380,borderDpi,96)&&
+           hgt(level[at])<=MulDiv(88,borderDpi,96))return true;
+        int margin=MulDiv(frozen?24:6,borderDpi,96);
+        return abs(anchor.x-p.x)<=margin&&abs(anchor.y-p.y)<=margin;
     }
 } pathUnderMouse;
 bool bypassPressed=false,shortcutHeld=false,waitingPreview=false;
@@ -59,14 +64,111 @@ Display displayFor(POINT p,RECT selection={}){
     }
     return best;
 }
+// Session-only geometry. Never retain frame pixels, annotations or OCR.
+constexpr int recalledRegion=3;
+struct RegionMemory {
+    RECT rect{},desktop{};
+    POINT origin{};
+    Display layout[ARRAYSIZE(displays)]{};
+    int count=0;
+    void record(){
+        if(!selected||displayCount<=0||displayCount>=int(ARRAYSIZE(displays))||
+           !frame.dc||wid(region)<4||hgt(region)<4)return;
+        RECT bounds=frame.bounds(),clipped{};
+        if(!IntersectRect(&clipped,&region,&bounds)||!EqualRect(&clipped,&region))return;
+        rect=region;desktop=bounds;origin={originX,originY};count=displayCount;
+        CopyMemory(layout,displays,count*sizeof(Display));
+    }
+    bool fits()const{
+        RECT bounds=frame.bounds();
+        if(!count||count!=displayCount||!EqualRect(&bounds,&desktop)||
+           originX!=origin.x||originY!=origin.y)return false;
+        for(int i=0;i<count;i++){
+            if(layout[i].dpi!=displays[i].dpi||!EqualRect(&layout[i].area,&displays[i].area))return false;
+        }
+        return true;
+    }
+} lastArea;
 void beginSelection(POINT p){
     resetPreview();pointerPx=p;selected=manualDrag=false;explicitScope=windowsOnly=false;fullMode=wheelDelta=0;
     region={};borderDpi=displayFor(p).dpi;imageEdit={};
 }
+// In a custom-drawn view, sample changes between neighbours rather than
+// comparing every pixel against the cursor colour. A gradient has a small
+// local slope. A boundary must recur at independent points on all four sides.
+struct EdgeProbe {
+    RECT clip;
+    int budget=36000;
+    int px(int n)const{return MulDiv(n,borderDpi,96);}
+    static bool edge(U a,U b){
+        if(!((a^b)&0xffffff))return false;
+        return abs(int(a&255)-int(b&255))>3||
+               abs(int(a>>8&255)-int(b>>8&255))>3||
+               abs(int(a>>16&255)-int(b>>16&255))>3;
+    }
+    int reach(int x,int y,int dir,bool vertical){
+        int pos=vertical?y:x;
+        int end=dir<0?(vertical?clip.top:clip.left):(vertical?clip.bottom:clip.right)-1;
+        int count=lo(abs(end-pos),lo(budget,vertical?800:1560));
+        const U* at=frame.pixels+y*frame.w+x;
+        int step=vertical?dir*frame.w:dir;
+        while(count-->0){
+            --budget;
+            if(edge(at[0],at[step]))return pos;
+            pos+=dir;at+=step;
+        }
+        return -1;
+    }
+    bool supported(int x,int y,int stride)const{
+        const U* a=frame.pixels+y*frame.w+x;
+        // The first partially covered pixel of a curved edge can be one
+        // or two pixels outside the solid interior at high DPI.
+        if(edge(a[0],a[-stride])&&!edge(a[0],a[stride]))return true;
+        return edge(a[0],a[stride])&&!edge(a[stride],a[stride*2]);
+    }
+    bool verify(int l,int t,int r,int b)const{
+        if(l<=clip.left||r>=clip.right-1||t<=clip.top||b>=clip.bottom-1)return false;
+        int scores[4]{};
+        for(int i=1;i<=9;i++){
+            int u=l+(r-l)*i/10,v=t+(b-t)*i/10;
+            scores[0]+=supported(u,t,frame.w);scores[1]+=supported(u,b,-frame.w);
+            scores[2]+=supported(l,v,1);scores[3]+=supported(r,v,-1);
+        }
+        // The straight section of a pill can be only a few pixels tall.
+        int side=(r-l>2*(b-t))?2:5;
+        return scores[0]>=6&&scores[1]>=6&&scores[2]>=side&&scores[3]>=side;
+    }
+    RECT find(POINT p){
+        int offsets[]={0,-13,14,-28,29,-42,43,-57,58,-76,77,-107,108};
+        int clearColumns=0;
+        for(int dip:offsets){
+            int x=p.x+px(dip);
+            if(x<=clip.left||x>=clip.right-1||budget<=0)continue;
+            int t=reach(x,p.y,-1,true),b=reach(x,p.y,1,true);
+            if(t<0&&b<0&&++clearColumns>=3)break;
+            if(t<0||b-t<hi(15,px(13)))continue;
+            int inset=limit((b-t)/6,3,px(8)),mid=(b+t)/2;
+            int lines[]={t+inset,b-inset,mid};
+            for(int y:lines){
+                int l=reach(x,y,-1,false),r=reach(x,y,1,false);
+                if(l<0||r-l<hi(22,px(20))||l>p.x||r<p.x)continue;
+                if(y!=mid){
+                    // A rounded corner shortens the padding scan. Find its
+                    // tangent without crossing a label in the middle.
+                    int a=reach(l+1,mid,-1,false),z=reach(r-1,mid,1,false);
+                    if(a>=0&&a<=l&&l-a<=inset*4)l=a;
+                    if(z>=r&&z-r<=inset*4)r=z;
+                }
+                if(budget>0&&verify(l,t,r,b))return {l,t,r+1,b+1};
+            }
+        }
+        return clip;
+    }
+};
 // For controls painted into a single HWND, accept a flat, enclosed rectangle
 // only when independent samples confirm all four edges. Limit probe distance.
 RECT visualElement(POINT p,RECT outer){
-    if(outer.left<0||outer.top<0||outer.bottom>frame.h||outer.right>frame.w)return outer;
+    if(!frame.pixels||!PtInRect(&outer,p)||outer.left<0||outer.top<0||outer.bottom>frame.h||outer.right>frame.w)return outer;
     if(wid(outer)<40||hgt(outer)<22)return outer;
     auto pixel=[](int x,int y){return frame.pixels[y*frame.w+x];};
     auto similar=[](U a,U b){
@@ -102,9 +204,16 @@ RECT visualElement(POINT p,RECT outer){
             edges[2]+=similar(bg,pixel(l+2,v))&&!similar(bg,pixel(l-1,v));
             edges[3]+=similar(bg,pixel(r-3,v))&&!similar(bg,pixel(r,v));
         }
-        if(edges[0]>=6&&edges[1]>=6&&edges[2]>=6&&edges[3]>=6)return {l,t,r,b};
+        if(edges[0]>=6&&edges[1]>=6&&edges[2]>=6&&edges[3]>=6){
+            // A strip of a gradual ramp can fall inside the old tolerance.
+            // Reject strips whose apparent top and bottom are not edges.
+            int mid=l+(r-l)/2;
+            if(!EdgeProbe::edge(pixel(mid,t),pixel(mid,t-1))&&
+               !EdgeProbe::edge(pixel(mid,b-1),pixel(mid,b)))continue;
+            return {l,t,r,b};
+        }
     }
-    return outer;
+    return EdgeProbe{outer}.find(p);
 }
 RECT elementAt(HWND root,POINT p,RECT rootArea,SnapPath* path=nullptr){
     if(path)path->add(rootArea);
@@ -125,6 +234,12 @@ RECT elementAt(HWND root,POINT p,RECT rootArea,SnapPath* path=nullptr){
     // padding for an enclosing card, keeping only strictly nested boxes.
     RECT inner=visualElement(p,rootArea);
     if(!path||EqualRect(&inner,&rootArea))return inner;
+    // An offset on a label can first find the row behind the button.
+    // Check the enclosed area before promoting the row to the default.
+    if(hgt(inner)>MulDiv(52,borderDpi,96)||wid(inner)>MulDiv(380,borderDpi,96)){
+        RECT deep=EdgeProbe{inner}.find(p);
+        if(!EqualRect(&deep,&inner))inner=deep;
+    }
     RECT chain[4]={inner};int count=1;
     while(count<4){
         RECT a=chain[count-1];

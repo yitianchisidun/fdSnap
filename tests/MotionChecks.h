@@ -1,7 +1,49 @@
 #pragma once
 // Exercise native input handling with a deterministic clock. This path never
 // registers hotkeys, writes preferences, reads a user's picture or touches login.
-int motionChecks(bool movie,bool sliders=false){
+int arrivalChecks(bool movie){
+    using namespace Pref;
+    Surface settled;
+    if(!settled.create(canvas.w,canvas.h))return 720;
+    HANDLE stream=INVALID_HANDLE_VALUE;
+    if(movie)stream=CreateFileW(L"arrival.bgra",GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(movie&&stream==INVALID_HANDLE_VALUE)return 721;
+    DWORD bytes=canvas.w*canvas.h*4;
+    for(int mode=0;mode<=1;mode++){
+        glass=mode!=0;endMotion();page=0;sampleClock=1000;
+        drawPrefs(canvas.dc);partial=true;GdiFlush();
+        CopyMemory(settled.pixels,canvas.pixels,bytes);
+        beginArrival();
+        if(!arrival.active||!arriving.dc||paintedShift!=px(12))return 722;
+        int last=paintedShift,frames=0;
+        for(int i=0;i<30;i++){
+            sampleClock=1000+i*1000/60;stepArrival(sampleClock);GdiFlush();
+            if(paintedShift>last||paintedShift<0)return 723;
+            if(last!=paintedShift)frames++;
+            if(hit({px(710),px(221)+paintedShift})!=21)return 724;
+            last=paintedShift;
+            if(movie){
+                DWORD n=0;
+                if(!WriteFile(stream,canvas.pixels,bytes,&n,nullptr)||bytes!=n)return 725;
+            }
+        }
+        if(frames<5||arrival.active||arriving.dc||paintedShift||ticking)return 726;
+        for(int i=0;i<canvas.w*canvas.h;i++)
+            if((settled.pixels[i]^canvas.pixels[i])&0xffffff)return 727;
+        beginArrival();
+        LPARAM nearBottom=MAKELPARAM(px(710),px(250)+paintedShift);
+        SendMessageW(prefs,WM_LBUTTONDOWN,0,nearBottom);
+        if(arrival.active||arriving.dc||pressed!=21)return 728;
+        SendMessageW(prefs,WM_LBUTTONUP,0,nearBottom);
+        if(glass==bool(mode))return 729;
+        endMotion();
+    }
+    glass=true;
+    if(movie)CloseHandle(stream);
+    endMotion();page=0;over=-1;keyboard=false;sampleClock=0;
+    settled.clear();return 0;
+}
+int motionChecks(bool movie,bool sliders=false,bool launchDemo=false){
     using namespace Pref;
     testing=simulated=hot=glass=true;dpi=120;
     GetModuleFileNameW(nullptr,root,kMax);wcsrchr(root,L'\\')[1]=0;
@@ -10,6 +52,11 @@ int motionChecks(bool movie,bool sliders=false){
     if(!RegisterClassW(&spec))return 90;
     prefs=createPreferences(spec.lpszClassName);
     if(!prefs||!canvas.create(px(W),px(H)))return 91;
+    int arrivalResult=arrivalChecks(launchDemo);
+    if(arrivalResult)return arrivalResult;
+    if(launchDemo){
+        resources(false);DestroyWindow(prefs);UnregisterClassW(spec.lpszClassName,instance);return 0;
+    }
     auto mouse=[](UINT message,int x,int y){
         SendMessageW(prefs,message,0,MAKELPARAM(px(x),px(y)));
     };

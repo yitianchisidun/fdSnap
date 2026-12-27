@@ -143,6 +143,27 @@ int selectionChecks(){
     if(!selected||region.top!=70||region.left!=766)return 107;
     captureProc(screen,WM_MOUSEWHEEL,MAKEWPARAM(0,-120),MAKELPARAM(180,86));
     if(wid(region)>=650||hgt(region)>=346)return 108;
+    // The last successful image is geometry only. Neither hovering another
+    // display nor a late preview timer can replace the pending selection.
+    lastArea.record();RECT previousArea=region;
+    if(!lastArea.fits())return 705;
+    originX++;if(lastArea.fits())return 706;originX--;
+    displays[0].dpi=120;if(lastArea.fits())return 707;displays[0].dpi=144;
+    displays[1].area.bottom--;if(lastArea.fits())return 708;displays[1].area.bottom++;
+    displayCount--;if(lastArea.fits())return 709;displayCount++;
+    beginSelection({900,250});waitingPreview=true;
+    recallArea(screen);mouse(WM_MOUSEMOVE,240,272);
+    captureProc(screen,WM_TIMER,previewTimer,0);
+    if(selected||waitingPreview||fullMode!=recalledRegion||!EqualRect(&region,&previousArea))return 710;
+    paint();StringCchCopyW(sample.path,kMax,L"fdSnap-recall.png");if(!writePng(&sample))return 711;
+    captureProc(screen,WM_KEYDOWN,VK_ESCAPE,0);
+    if(selected||fullMode||!frame.dc||!lastArea.fits())return 712;
+    recallArea(screen);click(1020,250);
+    if(!selected||!EqualRect(&region,&previousArea))return 713;
+    beginSelection({980,264});recallArea(screen);
+    mouse(WM_LBUTTONDOWN,800,210);mouse(WM_MOUSEMOVE,1050,330);mouse(WM_LBUTTONUP,1050,330);
+    if(!selected||wid(region)!=250||hgt(region)!=120||!EqualRect(&lastArea.rect,&previousArea))return 714;
+    lastArea={};
     mouse(WM_MOUSEMOVE,240,272);selectAllCandidate();mouse(WM_MOUSEMOVE,1120,240);
     if(selected||!EqualRect(&region,&displays[0].area))return 109;
     selectAllCandidate();RECT bounds=frame.bounds();
@@ -193,7 +214,11 @@ int selectionChecks(){
     wheel(-120,insideChild);if(!EqualRect(&region,&hostBox))return 438;
     wheel(-120,insideChild);if(!EqualRect(&region,&box))return 439;
     wheel(120,insideChild);if(!EqualRect(&region,&hostBox))return 440;
-    click(insideChild.x,insideChild.y);if(!selected||!EqualRect(&region,&hostBox))return 441;
+    // A slight move from the wheel location to the intended click must
+    // not drop a deliberate parent choice back onto its child.
+    mouse(WM_MOUSEMOVE,insideChild.x+14,insideChild.y);
+    if(!EqualRect(&region,&hostBox))return 754;
+    click(insideChild.x+14,insideChild.y);if(!selected||!EqualRect(&region,&hostBox))return 441;
     ShowWindow(child,SW_HIDE);
     SetWindowPos(paneHost,nullptr,20,25,254,164,SWP_NOZORDER|SWP_NOACTIVATE);
     beginSelection(insideChild);updatePreview(screen,insideChild);
@@ -234,6 +259,7 @@ int selectionChecks(){
         if(selected||path.line<0||path.at!=path.line||region.top<y+step-px(6)||
            region.bottom>y+step*2+px(6))return 511+pass;
         if(pass==1&&!previewShot(L"fdSnap-text-line.png"))return 515;
+        wheel(-60,probe);
         wheel(120,probe);if(!EqualRect(&region,&group))return 516;
         wheel(120,probe);if(!EqualRect(&region,&doc))return 517;
         wheel(-120,probe);if(!EqualRect(&region,&group))return 518;

@@ -29,6 +29,8 @@ struct Gesture {
     int id=-1;
     float contact=0,priorForce=0,anchor=0,at=0,to=0,initial=0,lean=0,press=0,displacement=0;
     bool down=false,dragged=false;
+    bool caughtOpening=false;
+    POINT pressPoint{};
     ULONGLONG start=0;
     float age(ULONGLONG now)const{return now>=start?float(now-start):0;}
     float value(ULONGLONG now)const{
@@ -68,6 +70,18 @@ struct PageSlide {
 Surface canvas,arriving;
 int paintedShift=0;
 bool partial=false;
+// The first settings frame is the real interface. Only its content and
+// brand mark move. Keep the title bar and the window hit bounds fixed.
+struct Arrival {
+    bool pending=false,active=false;
+    ULONGLONG start=0;
+    int shift=-1,opacity=-1;
+    static constexpr int duration=285;
+    static float progress(float t){
+        t=Liquid::unit(t);
+        return (1-(1+6*t)*expf(-6*t))/(1-7*expf(-6.f));
+    }
+} arrival;
 RECT motionArea(){
     int id=gesture.id;
     if(slide.active)return {0,0,px(W),px(H)};
@@ -102,7 +116,7 @@ void schedule(){
 void endMotion(){
     if(prefs&&ticking)KillTimer(prefs,motionTimer);
     paintedShift=0;
-    ticking=partial=false;gesture={};slide={};arriving.clear();pressed=-1;
+    arrival={};ticking=partial=false;gesture={};slide={};arriving.clear();pressed=-1;
 }
 void tick(ULONGLONG now){
     if(slide.active&&slide.phase(now)>=1){slide.active=false;arriving.clear();}

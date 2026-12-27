@@ -14,6 +14,7 @@ constexpr UINT chord(UINT key,UINT mods=0){return key|(mods<<8);}
     X(Stop,L"录屏时停止并保存",0,During,'R',1) \
     X(Pause,L"录屏时暂停或继续",0,During,'R',5) \
     X(All,L"选择整个屏幕",1,Capture,'A',2) \
+    X(Recall,L"预选上次截图区域",1,Before,'R',2) \
     X(Snap,L"切换吸附范围",1,Before,VK_TAB,0) \
     X(Leave,L"返回上一步或退出截图",1,Capture,VK_ESCAPE,0) \
     X(Copy,L"复制所选内容",1,After,'C',2) \
@@ -226,7 +227,8 @@ void read(LPCWSTR filename){
     }
     // An older profile can already use one of the new chords. Keep the
     // existing binding, even if it belongs to a global command.
-    for(int i=PinZoomIn;i<=PinReset;i++){
+    const int added[]={PinZoomIn,PinZoomOut,PinReset,Recall};
+    for(int i:added){
         auto& b=items[i];
         if(b.value==b.initial&&duplicate(i,b.value)!=None&&
            GetPrivateProfileIntW(L"shortcuts",b.name,-1,filename)==UINT(-1))b.value=0;

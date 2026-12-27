@@ -25,7 +25,7 @@ void* operator new(size_t n){void* p=HeapAlloc(GetProcessHeap(),HEAP_GENERATE_EX
 void operator delete(void* p) noexcept {if(p)HeapFree(GetProcessHeap(),0,p);}
 void operator delete(void* p,size_t) noexcept {if(p)HeapFree(GetProcessHeap(),0,p);}
 constexpr UINT Tray=WM_APP+2, Result=WM_APP+3, Saved=WM_APP+4;
-constexpr int kStart=501,kSetup=502,kExit=503,kChoose=504,kAuto=505,kAsk=506,kSnap=507,kGlass=508,kOk=509,kOpenFolder=515;
+constexpr int kStart=501,kSetup=502,kExit=503,kChoose=504,kAuto=505,kAsk=506,kSnap=507,kGlass=508,kOk=509,kOpenFolder=515,kRecall=516;
 constexpr int kMax=1024;
 HINSTANCE instance;HWND host,screen,prefs,editor;
 HFONT font;NOTIFYICONDATAW tray{};UINT taskbar;bool hot=false,testing=false;
@@ -325,10 +325,10 @@ bool copySurface(HWND owner,const Surface& s){
     if(OpenClipboard(owner)){if(EmptyClipboard())ok=SetClipboardData(CF_DIBV5,mem)!=nullptr;CloseClipboard();}
     if(!ok)GlobalFree(mem);return ok;
 }
+bool copyingText(){return words&&first>=0&&last>=0&&!changed&&!imageEdit.any();}
 bool copyOut(){
     if(imageEdit.any())return copyTransformed();
-    bool text=words&&first>=0&&last>=0&&!changed;
-    if(text)return copyWords(screen,words,first,last);
+    if(copyingText())return copyWords(screen,words,first,last);
     HGLOBAL mem=GlobalAlloc(GMEM_MOVEABLE|GMEM_ZEROINIT,40+wid(region)*hgt(region)*4);
     if(!mem)return false;
     BYTE* p=(BYTE*)GlobalLock(mem);
@@ -943,13 +943,12 @@ void drawToolbar(HDC dc){
         int x=bar.left+toolPx(5)+i*buttonWidth,y=bar.top+toolPx(4),n=buttonWidth;
         float depth=tracking?heldPressure*Liquid::unit(1-fabsf(heldAt-i)):held==i?heldPressure:bounce==i?pressAmount:0.f;
         if(!tracking&&i!=tool&&(i==hover||depth>0)){
-            SolidBrush active(transparent?Color(int(49+depth*51),255,255,255):Color(255,230,234,240));
+            g.Flush(FlushIntentionSync);
             if(depth>0&&transparent){
-                g.Flush(FlushIntentionSync);
                 refraction.follow(x+n*.5f,y+n*.5f,n-4*k+6*k*depth,n-4*k+5*k*depth,k,depth,heldLean);
                 Liquid::lens(dc,x+n*.5f,y+n*.5f,n-4*k+6*k*depth,n-4*k+5*k*depth,n,k,night?Liquid::Dark:Liquid::Selection,depth,heldLean);
                 refraction.apply(dc);refraction={};
-            }else g.FillEllipse(&active,x+toolPx(3),y+toolPx(3),n-toolPx(6),n-toolPx(6));
+            }else MenuStyle::focusLight(dc,x+n*.5f,y+n*.5f,n-toolPx(6),n-toolPx(6),n,night,transparent);
         }
         int sz=lo(toolPx(20),hi(12,n-toolPx(7)))-int(2.5f*depth*k);
         if((i==Undo||i==PinTool)&&n>=34){
@@ -1079,7 +1078,23 @@ void closeCapture(){
     selected=changed=false;region={};lastSizeBox={};hover=-1;tool=Move;
 }
 #include "Recording.h"
-void capture(bool fromHotkey=false){
+void recallArea(HWND w){
+    if(selected||dragKind||editor||saving||!frame.dc)return;
+    if(fullMode==recalledRegion){
+        fullMode=0;updatePreview(w,pointerPx);InvalidateRect(w,nullptr,FALSE);return;
+    }
+    if(!lastArea.fits()){
+        bool stale=lastArea.count!=0;
+        lastArea={};
+        say(w,stale?L"屏幕布局已变化，请重新框选。":L"本次启动后还没有复制、保存或贴出截图。");
+        return;
+    }
+    resetPreview();wheelDelta=0;
+    fullMode=recalledRegion;region=lastArea.rect;
+    borderDpi=displayFor(pointerPx,region).dpi;
+    InvalidateRect(w,nullptr,FALSE);
+}
+void capture(bool fromHotkey=false,bool recall=false){
     if(recording)return;
     if(IsWindowVisible(screen)||saving)return;
     if(IsWindowVisible(prefs)){ShowWindow(prefs,SW_HIDE);DwmFlush();}
@@ -1107,6 +1122,10 @@ void capture(bool fromHotkey=false){
     SetForegroundWindow(screen);SetFocus(screen);RedrawWindow(screen,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW|RDW_NOERASE);
     // An activation chord may still include the temporary bypass key.
     shortcutHeld=fromHotkey&&Keys::down(Keys::Bypass);
+    if(recall){
+        recallArea(screen);
+        if(fullMode==recalledRegion)return;
+    }
     if(snap){
         waitingPreview=true;
         if(!SetTimer(screen,previewTimer,85,nullptr))updatePreview(screen,pointerPx);
@@ -1181,7 +1200,7 @@ void command(int cmd,POINT p){
     float prior=panelMotion.position(opticsNow());
     if(panel.dc&&tool==cmd){dismissPanel();redrawPart(bar);return;}
     hidePanel();
-    if(cmd==PinTool){if(Pins::selection())closeCapture();else say(screen,L"无法创建贴图，请先关闭部分贴图。");return;}
+    if(cmd==PinTool){if(Pins::selection()){lastArea.record();closeCapture();}else say(screen,L"无法创建贴图，请先关闭部分贴图。");return;}
     if(cmd==LongTool){Stitch::start();return;}
     if(cmd==Adjust){
         tool=Adjust;first=last=-1;
@@ -1194,7 +1213,12 @@ void command(int cmd,POINT p){
         bool repeat=tool==cmd;tool=cmd;first=last=-1;
         if(cmd!=Move&&!showPanel()&&repeat)toolMenu(p);
     }else if(cmd==Save){save();return;}
-    else if(cmd==Copy){if(copyOut())closeCapture();else say(screen,L"剪贴板正忙，请重试。");return;}
+    else if(cmd==Copy){
+        bool text=copyingText();
+        if(copyOut()){if(!text)lastArea.record();closeCapture();}
+        else say(screen,L"剪贴板正忙，请重试。");
+        return;
+    }
     else if(cmd==Cancel){closeCapture();return;}
     if(prior!=tool&&motion()){panelMotion.moveTime=opticsNow();panelMotion.toolFrom=prior;animate();}
     InvalidateRect(screen,nullptr,FALSE);
@@ -1277,7 +1301,9 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
         pointerPx=p;
         auto& path=pathUnderMouse;
         if(!path.retains(p))updatePreview(w,p);
-        path.delta+=GET_WHEEL_DELTA_WPARAM(key);
+        int delta=GET_WHEEL_DELTA_WPARAM(key);
+        if((delta<0&&path.delta>0)||(delta>0&&path.delta<0))path.delta=0;
+        path.delta+=delta;
         int steps=path.delta/WHEEL_DELTA,rest=path.delta%WHEEL_DELTA;
         if(steps)updatePreview(w,p,steps);
         path.delta=rest;
@@ -1320,8 +1346,10 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
         bool repeat=(lp&(1LL<<30))!=0;
         if(repeat&&id!=Keys::Left&&id!=Keys::Right&&id!=Keys::RateUp&&id!=Keys::RateDown&&
            id!=Keys::QualityUp&&id!=Keys::QualityDown)return 0;
+        if(id==Keys::Leave&&!selected&&!dragKind&&fullMode==recalledRegion){recallArea(w);return 0;}
         if(id==Keys::Leave){if(panel.dc)dismissPanel();else if(first>=0&&!dragKind){first=last=-1;InvalidateRect(w,nullptr,FALSE);}else closeCapture();return 0;}
         if(dragKind)return 0;
+        if(id==Keys::Recall){recallArea(w);return 0;}
         if(id==Keys::All){selectAllCandidate();return 0;}
         if(id==Keys::Snap){
             windowsOnly=pathUnderMouse.count>1?pathUnderMouse.at>0:!windowsOnly;
@@ -1575,7 +1603,9 @@ HMENU trayMenu(){
     if(recording){
         Keys::menu(menu,MF_STRING,stopVideo,L"停止并保存",Keys::Stop);
         Keys::menu(menu,MF_STRING,pauseVideo,movie.paused?L"继续录制":L"暂停录制",Keys::Pause);
-    }else{Keys::menu(menu,MF_STRING,kStart,L"截图",Keys::Start);Keys::menu(menu,MF_STRING,511,L"贴出剪贴板内容",Keys::Paste);
+    }else{Keys::menu(menu,MF_STRING,kStart,L"截图",Keys::Start);
+        if(lastArea.count)AppendMenuW(menu,MF_STRING,kRecall,L"按上次选区截图");
+        Keys::menu(menu,MF_STRING,511,L"贴出剪贴板内容",Keys::Paste);
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
         if(Pins::count){Keys::menu(menu,MF_STRING,512,L"显示或隐藏贴图",Keys::ShowPins);AppendMenuW(menu,MF_STRING,514,L"找回贴图并取消穿透");AppendMenuW(menu,MF_STRING,513,L"关闭所有贴图");AppendMenuW(menu,MF_SEPARATOR,0,nullptr);}
         AppendMenuW(menu,MF_STRING,kOpenFolder,L"打开保存目录");
@@ -1585,6 +1615,7 @@ HMENU trayMenu(){
     return menu;
 }
 LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
+    if(m==WM_DISPLAYCHANGE)lastArea={};
     if(m==WM_APP+0x61){
         if(Update::busy())return 2;
         if(wp==1)PostMessageW(w,WM_APP+0x62,0,0);
@@ -1608,7 +1639,7 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         return 0;
     }
     if(m==exported){if(pendingExports)pendingExports--;if(Stitch::control&&Stitch::dialog){if(wp)Stitch::stop();else Stitch::dialog=false;}if(!wp)say(host,L"保存图片失败，请检查目录或剩余空间。");return 0;}
-    if(m==Saved){saving=false;if(wp)closeCapture();else say(screen,L"PNG 写入失败，请检查文件名、权限和剩余空间。选区已保留。");return 0;}
+    if(m==Saved){saving=false;if(wp){lastArea.record();closeCapture();}else say(screen,L"PNG 写入失败，请检查文件名、权限和剩余空间。选区已保留。");return 0;}
     if(m==Finished){finishMovie((HRESULT)wp);return 0;}
     if(recording&&(m==WM_DISPLAYCHANGE||m==WM_ENDSESSION)){SetEvent(movie.stop);return 0;}
     if(m==WM_HOTKEY&&listening){
@@ -1620,7 +1651,7 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         if(m==WM_COMMAND&&wp==kExit){quitting=true;SetEvent(movie.stop);}
         return 0;
     }
-    if(Stitch::control&&(m==WM_HOTKEY||(m==WM_COMMAND&&(wp==kStart||wp==kSetup||wp==510)))){SetForegroundWindow(Stitch::control);return 0;}
+    if(Stitch::control&&(m==WM_HOTKEY||(m==WM_COMMAND&&(wp==kStart||wp==kRecall||wp==kSetup||wp==510)))){SetForegroundWindow(Stitch::control);return 0;}
     if(m==WM_HOTKEY){
         for(int i=0;i<3;i++)if(Keys::globals[i].active&&wp==UINT(Keys::globals[i].id)){
             if(i==Keys::Start)capture(true);
@@ -1632,7 +1663,7 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         return 0;
     }
     if(m==WM_COMMAND){
-        if(wp==kStart)capture();if(wp==kSetup)showSettings();if(wp==kOpenFolder)openSaveFolder(w);
+        if(wp==kStart||wp==kRecall)capture(false,wp==kRecall);if(wp==kSetup)showSettings(true);if(wp==kOpenFolder)openSaveFolder(w);
         if(wp==511)Pins::paste();if(wp==512)Pins::toggle();if(wp==513)Pins::clear();if(wp==514)Pins::recall();
         if(wp==510){Pref::page=6;showSettings();}if(wp==kExit)PostMessageW(w,WM_CLOSE,0,0);return 0;
     }
@@ -1756,6 +1787,7 @@ int benchPng(){
     return ok?int((b.QuadPart-a.QuadPart)*1000000LL/f.QuadPart):3;
 }
 #include "../tests/SelectionChecks.h"
+#include "../tests/SnapChecks.h"
 #include "../tests/MotionChecks.h"
 #include "../tests/FeatureChecks.h"
 #include "../tests/SurfaceChecks.h"
@@ -1852,8 +1884,8 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,LPWSTR args,int){
         QueryPerformanceCounter(&b);strip.clear();frame.clear();GdiplusShutdown(token);
         return (int)((b.QuadPart-a.QuadPart)*1000000LL/freq.QuadPart/400);
     }
-    if(!lstrcmpW(args,L"--motion-test")||!lstrcmpW(args,L"--motion-demo")||!lstrcmpW(args,L"--brush-test")){
-        int code=motionChecks(!lstrcmpW(args,L"--motion-demo"),!lstrcmpW(args,L"--brush-test"));typeLayer.release();GdiplusShutdown(token);return code;
+    if(!lstrcmpW(args,L"--launch-demo")||!lstrcmpW(args,L"--motion-test")||!lstrcmpW(args,L"--motion-demo")||!lstrcmpW(args,L"--brush-test")){
+        int code=motionChecks(!lstrcmpW(args,L"--motion-demo"),!lstrcmpW(args,L"--brush-test"),!lstrcmpW(args,L"--launch-demo"));typeLayer.release();GdiplusShutdown(token);return code;
     }
 #ifdef FDSNAP_VISUAL_TEST
     if(!*args)return editorChecks(true);
@@ -1862,10 +1894,10 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,LPWSTR args,int){
     if(!lstrcmpW(args,L"--shortcut-test")){int code=shortcutChecks();typeLayer.release();GdiplusShutdown(token);return code;}
     if(!lstrcmpW(args,L"--settings-sample")){int code=settingsSample();if(!code&&!typeLayer.verified)code=66;typeLayer.release();GdiplusShutdown(token);return code;}
     if(!lstrcmpW(args,L"--border-sample")){int code=selectionSample();typeLayer.release();GdiplusShutdown(token);return code;}
-    if(!lstrcmpW(args,L"--selection-test")){
+    if(!lstrcmpW(args,L"--selection-test")||!lstrcmpW(args,L"--snap-test")){
         GetModuleFileNameW(nullptr,root,kMax);wcsrchr(root,L'\\')[1]=0;
         font=CreateFontW(-15,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Microsoft YaHei UI");
-        int code=selectionChecks();DeleteObject(font);typeLayer.release();GdiplusShutdown(token);return code;
+        int code=!lstrcmpW(args,L"--snap-test")?snapChecks():selectionChecks();DeleteObject(font);typeLayer.release();GdiplusShutdown(token);return code;
     }
     if(!lstrcmpW(args,L"--features-test")||!lstrcmpW(args,L"--surfaces-test")||!lstrcmpW(args,L"--surfaces-demo")){
         font=CreateFontW(-15,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Microsoft YaHei UI");
@@ -1897,7 +1929,7 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,LPWSTR args,int){
     normalIcon=small?small:wc.hIcon;recIcon=LoadIconW(app,MAKEINTRESOURCEW(2));tray.hIcon=normalIcon;StringCchCopyW(tray.szTip,128,L"fdSnap");bool trayOk=Shell_NotifyIconW(NIM_ADD,&tray);
     bool keysOK=Keys::start();
     if(lstrcmpW(args,L"--tray")||!trayOk||!keysOK){
-        if(!keysOK)Pref::page=5;showSettings();
+        if(!keysOK)Pref::page=5;showSettings(lstrcmpW(args,L"--tray")!=0&&keysOK);
         if(!keysOK)say(prefs,L"部分快捷键冲突或已被占用。请在快捷键设置中更改标出的按键。");
     }
     MSG msg;
