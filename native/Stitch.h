@@ -130,7 +130,10 @@ bool placePanel(RECT area,RECT selection,int dpi,RECT& bounds){
         if(scale==96)return false;
     }
 }
+#include "StitchPreview.h"
 void stop(){
+    if(writing)return;
+    closeOverview();
     panelDpi=96;
     if(control){auto w=control;control=nullptr;KillTimer(w,1);DestroyWindow(w);}
     before.clear();after.clear();turned.clear();backup.clear();buffer.clear();
@@ -157,7 +160,10 @@ bool sameScene(){
     return true;
 }
 bool sampleFrame(Surface& dst){
-    if(!sameScene())return false;
+    if(expanded||writing||!sameScene())return false;
+    if(overview&&IsWindowVisible(overview)){
+        RECT box{},hit{};if(!GetWindowRect(overview,&box)||IntersectRect(&hit,&source,&box))return false;
+    }
     HDC dc=GetDC(nullptr);
     bool ok=dc&&BitBlt(dst.dc,0,0,dst.w,dst.h,dc,source.left,source.top,SRCCOPY|CAPTUREBLT);
     if(dc)ReleaseDC(nullptr,dc);
@@ -169,8 +175,45 @@ void pause(bool value){
     if(value)KillTimer(control,1);
     else if(!SetTimer(control,1,235,nullptr))paused=blocked=true;
 }
+void toggleOverview(){
+    if(!control||dialog||writing)return;
+    if(!expanded){
+        resumeAfter=!paused;pause(true);expanded=true;updateOverview();
+        if(!overview||!IsWindowVisible(overview)){
+            expanded=false;if(resumeAfter&&!blocked)pause(false);
+        }
+    }else{
+        expanded=false;updateOverview();
+        if(resumeAfter&&!blocked)pause(false);
+    }
+    InvalidateRect(control,nullptr,FALSE);
+}
+// Freeze the stitched buffer while the encoder borrows its pixels. Down and
+// up use direct strides. Horizontal views are transposed by the worker.
+void borrowScroll(SaveTask& task){
+    task.pixels.w=buffer.w;task.pixels.h=buffer.h;task.pixels.pixels=buffer.data;
+    task.stride=buffer.w*4;
+    if(horizontal){task.options.turns=1;task.options.mirrorX=!reverse;}
+    else if(reverse){task.pixels.pixels+=(buffer.h-1)*buffer.w;task.stride=-task.stride;}
+}
+bool saveScroll(){
+    if(pendingExports||saving||!buffer.data)return false;
+    auto task=chooseFile(control);
+    if(!task)return false;
+    borrowScroll(*task);
+    auto thread=CreateThread(nullptr,0,exportStill,task,0,nullptr);
+    if(!thread){delete task;say(control,L"无法启动保存任务。");return false;}
+    writing=true;pendingExports++;CloseHandle(thread);
+    if(overview)ShowWindow(overview,SW_HIDE);
+    ShowWindow(control,SW_HIDE);return true;
+}
+void finishSave(bool ok){
+    writing=dialog=false;
+    if(ok){stop();return;}
+    ShowWindow(control,SW_SHOW);updateOverview();InvalidateRect(control,nullptr,FALSE);
+}
 void poll(){
-    if(dialog||paused)return;
+    if(dialog||paused||writing||expanded)return;
     if(!sampleFrame(after)){blocked=true;pause(true);InvalidateRect(control,nullptr,FALSE);return;}
     auto fresh=rowsOf(after);
     int width=buffer.w,height=buffer.lastHeight;
@@ -186,7 +229,7 @@ void poll(){
                 if(backup.dc||backup.create(width,height))
                     CopyMemory(backup.pixels,before.pixels,size_t(width)*height*4);
                 CopyMemory(before.pixels,fresh,size_t(width)*height*4);
-                bad=0;still=0;
+                bad=0;still=0;updateOverview();
             }
         }else if(++bad>=3){automatic=false;}
     }else{bad=0;still++;}
@@ -199,7 +242,11 @@ void poll(){
     if(still<7||moved)InvalidateRect(control,nullptr,FALSE);
 }
 void act(int id){
-    if(dialog)return;
+    if(dialog||writing)return;
+    if(expanded){
+        toggleOverview();
+        if(id==5||id==6)return;
+    }
     if(id==5){stop();return;}
     if(id==0){
         if(buffer.n||paused)return;
@@ -210,7 +257,7 @@ void act(int id){
             horizontal=!horizontal;
             if(!buffer.begin(after,horizontal)){stop();return;}
             if(reverse)CopyMemory(buffer.data,rowsOf(after),size_t(buffer.w)*buffer.h*4);
-            CopyMemory(before.pixels,buffer.data,size_t(buffer.w)*buffer.h*4);
+            CopyMemory(before.pixels,buffer.data,size_t(buffer.w)*buffer.h*4);updateOverview();
         }
     }
     if(id==1&&!blocked){if(paused)pause(false);automatic=!automatic&&!paused;still=0;}
@@ -218,21 +265,25 @@ void act(int id){
     if(id==7&&backup.dc&&buffer.rollback(backup.pixels)){
         pause(true);
         CopyMemory(before.pixels,backup.pixels,size_t(buffer.w)*buffer.lastHeight*4);
-        backup.clear();bad=still=0;
+        backup.clear();bad=still=0;updateOverview();
     }
     if(id>=2&&id<=4){
         automatic=false;
         if(!paused)poll();
         pause(true);
         if(!buffer.n){if(!blocked)pause(false);InvalidateRect(control,nullptr,FALSE);return;}
+        if(id==3){
+            dialog=true;
+            if(!saveScroll()){dialog=false;InvalidateRect(control,nullptr,FALSE);}
+            return;
+        }
         Surface out;
         if(!buffer.flatten(out,horizontal,reverse)){say(control,L"内存不足，无法导出。");return;}
         dialog=true;
-        bool ok=id==2?copySurface(control,out):id==3?saveStill(control,out):
+        bool ok=id==2?copySurface(control,out):
               Pins::create(out,{source.left,source.top});
         dialog=false;out.clear();
-        if(ok&&id!=3){stop();return;}
-        if(ok){KillTimer(control,1);dialog=true;return;}
+        if(ok){stop();return;}
     }
     if(control)InvalidateRect(control,nullptr,FALSE);
 }
@@ -255,9 +306,13 @@ void paint(HDC out){
     }
     WCHAR size[56];StringCchPrintfW(size,56,L"%d × %d",horizontal?buffer.h:buffer.w,horizontal?buffer.w:buffer.h);
     RECT top{12,5,146,30},bottom{12,29,146,52};
-    label(top,size,14,MenuStyle::ink,true);
+    bool compact=buffer.data&&(!overview||!IsWindowVisible(overview));
+    if(compact){
+        previewPixels(body,{px(9),px(9),px(45),px(49)});top.left=bottom.left=51;
+    }
+    label(top,size,compact?12:14,MenuStyle::ink,true);
     LPCWSTR hint=blocked?L"已停止采集":bad>=3?L"请回滚至重叠区":paused?L"已暂停":automatic?L"自动滚动中":buffer.n?L"已拼接，继续滚动":horizontal?(reverse?L"请向左滚动":L"请向右滚动"):(reverse?L"请向上滚动":L"请向下滚动");
-    label(bottom,hint,MenuStyle::font,MenuStyle::secondary);
+    label(bottom,expanded?L"收起预览":compact?L"点击预览":hint,compact?12:MenuStyle::font,MenuStyle::secondary);
     const WCHAR* items[]={horizontal?(reverse?L"向左":L"向右"):(reverse?L"向上":L"向下"),
         automatic?L"停止":L"自动",paused?L"继续":L"暂停",L"撤回",L"复制",L"保存",L"贴图",L"取消"};
     for(int i=0;i<8;i++){
@@ -274,12 +329,14 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
     if(m==WM_TIMER&&control==w){poll();return 0;}
     if(m==WM_DISPLAYCHANGE){blocked=true;pause(true);InvalidateRect(w,nullptr,FALSE);return 0;}
     if(m==WM_CLOSE){act(5);return 0;}
+    if(dialog||writing)return DefWindowProcW(w,m,k,l);
     if(m==WM_CAPTURECHANGED||m==WM_MOUSELEAVE){
         if(m==WM_CAPTURECHANGED)pressedIndex=-1;
         hoverIndex=-1;InvalidateRect(w,nullptr,FALSE);return 0;
     }
     if(m==WM_MOUSEMOVE||m==WM_LBUTTONDOWN||m==WM_LBUTTONUP){
         POINT pt=localPoint({GET_X_LPARAM(l),GET_Y_LPARAM(l)});
+        if(m==WM_LBUTTONUP&&pt.x>=0&&pt.x<146&&pressedIndex<0){toggleOverview();return 0;}
         int i=indexAt(pt);if(i>=0&&disabled(i))i=-1;
         if(m==WM_LBUTTONDOWN&&i>=0){pressedIndex=i;SetCapture(w);}
         if(pressedIndex>=0)contact=float(limit(pt.x,173,572));
@@ -332,6 +389,7 @@ void start(){
         bounds.left+originX,bounds.top+originY,wid(bounds),hgt(bounds),nullptr,nullptr,instance,nullptr);
     if(!control){stop();return;}
     source=region;OffsetRect(&source,originX,originY);
+    monitor=area;OffsetRect(&monitor,originX,originY);stripBox=bounds;OffsetRect(&stripBox,originX,originY);
     closeCapture();DwmFlush();
     receiver=WindowFromPoint({(source.left+source.right)/2,(source.top+source.bottom)/2});
     targetWindow=GetAncestor(receiver,GA_ROOT);
@@ -340,7 +398,7 @@ void start(){
     }
     HRGN round=CreateRoundRectRgn(0,0,wid(bounds)+1,hgt(bounds)+1,px(2*MenuStyle::radius),px(2*MenuStyle::radius));
     if(round&&!SetWindowRgn(control,round,FALSE))DeleteObject(round);
-    ShowWindow(control,SW_SHOW);SetForegroundWindow(control);
+    ShowWindow(control,SW_SHOW);SetForegroundWindow(control);updateOverview();
     if(!SetTimer(control,1,235,nullptr))stop();
 }
 }

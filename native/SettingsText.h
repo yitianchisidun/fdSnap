@@ -5,6 +5,7 @@ struct TextCache {
     struct Glyph {
         TypeLayer::Run key{};
         BYTE* coverage=nullptr;
+        RECT ink{};
         unsigned stamp=0;
         bool matches(const TypeLayer::Run& b)const{
             return coverage&&b.bold==key.bold&&b.size==key.size&&b.align==key.align&&
@@ -75,7 +76,20 @@ struct TextCache {
             for(int i=0;i<count;i++)if(slots[i].row>=0){
                 auto& s=slots[i];int width=wid(s.box),height=hgt(s.box);
                 auto& dst=s.entry->coverage;
-                dst=(BYTE*)HeapAlloc(GetProcessHeap(),0,width*height);
+                // Crop transparent label margins once rather than scanning them
+                // every frame of navigation and segment motion.
+                RECT ink{width,height,0,0};
+                for(int y=0;y<height;y++){
+                    auto line=raster.pixels+(s.row+y)*w+s.col;
+                    int x=0;while(x<width&&(line[x]&255)==255)++x;
+                    if(x==width)continue;
+                    ink.left=lo(ink.left,x);ink.top=lo(ink.top,y);ink.bottom=y+1;
+                    x=width;while(x>ink.right&&(line[x-1]&255)==255)--x;
+                    ink.right=x;
+                }
+                if(IsRectEmpty(&ink))ink={};
+                s.entry->ink=ink;
+                dst=(BYTE*)HeapAlloc(GetProcessHeap(),0,hi(1,wid(ink)*hgt(ink)));
                 if(!dst){
                     layer.used=0;
                     for(int j=0;j<count;j++){
@@ -84,8 +98,8 @@ struct TextCache {
                     }
                     raster.clear();clear();layer.flush(dc,zone);return;
                 }
-                for(int y=0;y<height;y++)for(int x=0;x<width;x++)
-                    dst[y*width+x]=255-(raster.pixels[(s.row+y)*w+s.col+x]&255);
+                for(int y=ink.top;y<ink.bottom;y++)for(int x=ink.left;x<ink.right;x++)
+                    dst[(y-ink.top)*wid(ink)+x-ink.left]=255-(raster.pixels[(s.row+y)*w+s.col+x]&255);
             }
             raster.clear();
         }
@@ -93,12 +107,13 @@ struct TextCache {
         RECT bounds{0,0,img.dsBm.bmWidth,img.dsBm.bmHeight};
         for(int i=0;i<count;i++){
             auto& s=slots[i];RECT clip;
-            if(!IntersectRect(&clip,&bounds,&s.box))continue;
+            RECT ink=s.entry->ink;OffsetRect(&ink,s.box.left,s.box.top);
+            if(!IntersectRect(&clip,&bounds,&ink))continue;
             for(int y=clip.top;y<clip.bottom;y++){
-                auto alpha=s.entry->coverage+(y-s.box.top)*wid(s.box);
+                auto alpha=s.entry->coverage+(y-ink.top)*wid(ink);
                 auto dst=pixels+y*pitch;
                 for(int x=clip.left;x<clip.right;x++){
-                    int a=alpha[x-s.box.left];
+                    int a=alpha[x-ink.left];
                     if(a)dst[x]=a==255?s.ink:blend(dst[x],s.ink,a);
                 }
             }

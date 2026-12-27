@@ -1,10 +1,10 @@
 #pragma once
 // One private backdrop spans every page. No desktop pixels are sampled.
 Surface backdrop;
-bool frosted=false;
+bool frosted=false,backdropFailed=false;
 bool glassAllowed(){return glass&&(testing||MenuStyle::available());}
 // Content stays matte. Only the inset navigation receives ambient light.
-constexpr U paperColor=0xffffff,groupColor=MenuStyle::solid,mutedInk=0x60616a;
+constexpr U paperColor=0xffffff,groupColor=MenuStyle::solid,mutedInk=0x565861;
 U ambient(float x,float y){
     using namespace Liquid;
     float d=y+.72f*x;
@@ -18,12 +18,17 @@ void fillSolid(HDC dc,RECT a,U color){
     FillRect(dc,&a,(HBRUSH)GetStockObject(DC_BRUSH));
 }
 bool drawBackdrop(HDC dc){
+    backdropFailed=false;
     frosted=glassAllowed();
     if(!frosted){backdrop.clear();return false;}
     if(!backdrop.dc||backdrop.w!=px(198)||backdrop.h!=px(H)){
-        if(!backdrop.create(px(198),px(H))){frosted=false;return false;}
-        float k=96.f/dpi;
-        for(int j=0;j<backdrop.h;j++)for(int i=0;i<backdrop.w;i++){
+        if(!backdrop.create(px(198),px(H))){backdropFailed=true;frosted=false;return false;}
+        // Bound the diffuse field independently of monitor resolution. All
+        // controls, lens edges, text and navigation still use physical pixels.
+        int grid=lo(96,dpi);
+        int width=MulDiv(198,grid,96),height=MulDiv(H,grid,96);
+        float k=96.f/grid;
+        for(int j=0;j<height;j++)for(int i=0;i<width;i++){
             float x=(i+.5f)*k,y=(j+.5f)*k;
             U paper=paperColor;
             float u=fabsf(x-99)-75,v=fabsf(y-H*.5f)-H*.5f+24;
@@ -42,7 +47,22 @@ bool drawBackdrop(HDC dc){
             c=Liquid::mix(c,paper,Liquid::smooth((x-187)/11));
             backdrop.pixels[j*backdrop.w+i]=c;
         }
+        // Expand in reverse order. Each destination is at or after its
+        // source; this uses no second backing surface at high DPI.
+        if(grid<dpi){
+            for(int y=backdrop.h-1;y>=0;--y){
+                int vy=MulDiv(y,256*(height-1),backdrop.h-1),row=vy>>8;
+                U* top=backdrop.pixels+row*backdrop.w;
+                U* bottom=row+1<height?top+backdrop.w:top;
+                U* out=backdrop.pixels+y*backdrop.w;
+                for(int x=backdrop.w-1;x>=0;--x){
+                    int vx=x*(256*(width-1))/(backdrop.w-1),a=vx>>8,b=lo(a+1,width-1);
+                    out[x]=blend(blend(top[a],top[b],vx&255),blend(bottom[a],bottom[b],vx&255),vy&255);
+                }
+            }
+        }
     }
     fillSolid(dc,{px(198),0,px(W),px(H)},paperColor);
-    return BitBlt(dc,0,0,backdrop.w,backdrop.h,backdrop.dc,0,0,SRCCOPY)!=FALSE;
+    if(BitBlt(dc,0,0,backdrop.w,backdrop.h,backdrop.dc,0,0,SRCCOPY))return true;
+    frosted=false;backdropFailed=true;return false;
 }

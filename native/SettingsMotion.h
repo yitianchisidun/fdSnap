@@ -205,7 +205,8 @@ void releaseGesture(){
     if(!animated())g={};else schedule();
 }
 void changePage(int next){
-    partial=false;arriving.clear();
+    partial=false;
+    if(!slide.active||page==next)arriving.clear();
     auto now=clockMs();float position=navPosition(now);
     if(animated()&&(next!=page||fabsf(position-next)>.01f)){
         slide={position,page,true,now};schedule();

@@ -92,7 +92,10 @@ int locate(Words* text,POINT p,bool nearest){
     int id=-1;double best=1e30;
     for(int i=0;i<text->count;i++){
         auto a=text->items[i].r;
-        if(!nearest&&(p.y<a.top-2||p.y>=a.bottom+2||p.x<a.left-2||p.x>=a.right+2))continue;
+        // The side bearings and the whitespace between tokens are part
+        // of the line. A drag starting here must not carry the whole pin.
+        int reach=limit(hgt(a)/3,3,9);
+        if(!nearest&&(p.y<a.top-2||p.y>=a.bottom+2||p.x<a.left-reach||p.x>=a.right+reach))continue;
         if(p.y>=a.top&&p.y<a.bottom&&p.x>=a.left&&p.x<a.right){id=i;break;}
         int dx=p.x-limit(p.x,a.left,a.right-1),dy=p.y-limit(p.y,a.top,a.bottom-1);
         // Prefer continuing along the current line to jumping to a longer adjacent one.
@@ -157,6 +160,14 @@ int extract(const Words* text,int start,int end,WCHAR* dst=nullptr){
     if(!text||start<0||end<0)return 0;
     int a=lo(start,end),b=hi(start,end),count=0;
     if(index(b)>=text->count)return 0;
+    if(text->literal){
+        auto& left=text->items[index(a)];auto& right=text->items[index(b)];
+        int from=left.source+offset(a),to=right.source+next(right,offset(b));
+        if(a==0&&b==tail(*text)){from=0;to=text->length;}
+        if(from<0||from>=to||to>text->length)return 0;
+        if(dst){CopyMemory(dst,text->literal+from,(to-from)*sizeof(WCHAR));dst[to-from]=0;}
+        return to-from;
+    }
     for(int id=index(a);id<=index(b);id++){
         const auto& w=text->items[id];
         if(id>index(a)){

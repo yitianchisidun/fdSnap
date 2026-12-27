@@ -91,9 +91,23 @@ int surfaceChecks(bool movie){
     if(p.find({int((48+28*5+12)*2.5),235},false)!=5)return 185;
     if(TextRange::step(*words,13,1)!=256||TextRange::step(*words,256,-1)!=13)return 186;
     lens();
+    RECT stableBox=sizeBox(),stableRegion=region,stableBar=bar;
+    Surface still;
+    if(!still.create(frame.w,frame.h)||IsRectEmpty(&stableBox))return 811;
+    present(still.dc,frame.bounds());
     mouse(WM_LBUTTONDOWN,106+28*8+12,166);
+    RECT pressedBox=sizeBox();
+    if(dragKind!=4||!EqualRect(&pressedBox,&stableBox))return 812;
     mouse(WM_MOUSEMOVE,106+28*4+12,166);
+    present(out.dc,frame.bounds());GdiFlush();
+    for(int y=0;y<frame.h;y++)for(int x=0;x<frame.w;x++){
+        if(x>=region.left+12&&x<region.right-12&&y>=region.top+12&&y<region.bottom-12)continue;
+        if(still.pixels[y*frame.w+x]!=out.pixels[y*frame.w+x])return 813;
+    }
+    still.clear();
     mouse(WM_LBUTTONUP,106+28*4+12,166);
+    RECT releasedBox=sizeBox();
+    if(!EqualRect(&stableBox,&releasedBox)||!EqualRect(&stableRegion,&region)||!EqualRect(&stableBar,&bar))return 814;
     if(!equals(first,last,L"其中几个字"))return 187;
     present(out.dc,frame.bounds());
     if(!shot(out,L"fdSnap-letters.png"))return 188;

@@ -53,6 +53,31 @@ int featureChecks(){
             int v=buf.h-1-y;
             if(flat.pixels[axis?x*buf.h+y:y*w+x]!=reversed.pixels[axis?x*buf.h+v:v*w+x])return 161;
         }
+        for(int back=0;back<=1;back++){
+            Stitch::horizontal=axis;Stitch::reverse=back;
+            auto& expectedView=back?reversed:flat;
+            auto a=expectedView.bounds();
+            Surface mini;if(!mini.create(expectedView.w,expectedView.h))return 817;
+            Stitch::expanded=true;Stitch::previewPixels(mini,a);Stitch::expanded=false;
+            for(int i=0;i<expectedView.w*expectedView.h;i++)
+                if((mini.pixels[i]&0xffffff)!=(expectedView.pixels[i]&0xffffff))return 818;
+            mini.clear();
+            SaveTask task{};Stitch::borrowScroll(task);task.replace=true;
+            StringCchPrintfW(task.path,kMax,L"fdSnap-scroll-%d-%d.png",axis,back);
+            if(!writePng(&task))return 819;
+            Bitmap saved(task.path);
+            if(saved.GetWidth()!=UINT(expectedView.w)||saved.GetHeight()!=UINT(expectedView.h))return 820;
+            for(int y=0;y<expectedView.h;y+=13)for(int x=0;x<expectedView.w;x+=7){
+                Color color;
+                if(saved.GetPixel(x,y,&color)!=Ok||color.GetValue()!=expectedView.pixels[y*expectedView.w+x])return 821;
+            }
+            Stitch::monitor={-1920,0,0,1080};Stitch::source={-1420,70,-160,860};Stitch::stripBox={-1100,875,-494,933};
+            RECT preview=Stitch::overviewBox();
+            if(!Stitch::outsideSource(preview)||IsRectEmpty(&preview))return 822;
+            Stitch::expanded=true;preview=Stitch::overviewBox();Stitch::expanded=false;
+            RECT overlap{};
+            if(IsRectEmpty(&preview)||IntersectRect(&overlap,&preview,&Stitch::stripBox))return 823;
+        }
         reversed.clear();
         Stitch::horizontal=axis;Stitch::reverse=true;
         if(!Stitch::turned.create(w,h))return 162;
@@ -218,8 +243,8 @@ int featureChecks(){
     if(!Pins::receive(result)||pin->text!=result||pin->readId)return 506;
     SendMessageW(w,WM_KEYDOWN,VK_ESCAPE,0);
     Surface note;Words* originalText=nullptr;
-    constexpr WCHAR noteText[]=L"fdSnap 2026  Windows 11\r\n\r\n中英文  https://example.com/?a=1\r\n"
-        L"Automatic wrapping must preserve the original text,  multiple spaces and punctuation exactly.";
+    constexpr WCHAR noteText[]=L"fdSnap 2026  Windows 11\n\n中英文  https://example.com/?a=1\r\n"
+        L"Automatic wrapping must preserve the original text,  multiple spaces and punctuation exactly.\r\n";
     int len=lstrlenW(noteText);
     if(!Pins::textSurface(note,noteText,len,144,originalText)||!originalText||!originalText->verbatim||
        originalText->count<4||!dump(note,L"fdSnap-note.png"))return 791;
@@ -233,6 +258,17 @@ int featureChecks(){
     if(!Pins::create(note,{96,96},0,false,originalText,false))return 794;
     auto notePin=(Pins::Pin*)GetWindowLongPtrW(Pins::windows[0],GWLP_USERDATA);
     if(!notePin||!notePin->text)return 795;
+    RECT beforeDrag{},afterDrag{};
+    HWND noteWindow=notePin->window;
+    GetWindowRect(noteWindow,&beforeDrag);
+    RECT startBox=notePin->text->items[0].r;
+    int startY=(startBox.top+startBox.bottom)/2;
+    SendMessageW(noteWindow,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(startBox.left-4,startY));
+    if(!notePin->selecting||notePin->moving)return 815;
+    for(int dx=1;dx<=110;dx+=3)SendMessageW(noteWindow,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(startBox.left+dx,startY));
+    SendMessageW(noteWindow,WM_LBUTTONUP,0,MAKELPARAM(startBox.left+110,startY));
+    GetWindowRect(noteWindow,&afterDrag);
+    if(!EqualRect(&beforeDrag,&afterDrag)||notePin->start!=0||notePin->end<=0)return 816;
     Surface enlarged;
     if(!enlarged.create(notePin->image.w*2,notePin->image.h*2)||
        !Pins::renderNote(enlarged.dc,enlarged.bounds(),notePin->text,2)||

@@ -242,6 +242,137 @@ int compare(bool clear,int dpi){
     });
     Ink::release();return ok?0:35;
 }
+// Score the actual reader protocol and selection serializer, including case,
+// punctuation, inter-word spaces and CRLF. Never read the desktop or clipboard.
+int distance(LPCWSTR a,LPCWSTR b){
+    int d[2048]{};int n=lstrlenW(b);
+    for(int i=0;i<=n;i++)d[i]=i;
+    for(int j=0;a[j];j++){
+        int corner=d[0]++;
+        for(int i=1;i<=n;i++){
+            int previous=d[i];
+            d[i]=lo(1+lo(previous,d[i-1]),corner+(a[j]!=b[i-1]));
+            corner=previous;
+        }
+    }
+    return d[n];
+}
+int accuracy(){
+    static const WCHAR* lines[][4]={
+        {L"本周六上午图书馆暂停开放，请提前归还借阅资料。",L"山谷中的列车缓缓驶入隧道，沿岸灯光倒映在水面上。",L"更换设备后请检查地址簿中的常用联系人。",L"露台上有几盆刚浇过水的薄荷，傍晚记得关窗。"},
+        {L"系统日志已归档至 archive-02，保留期限为 14 天。",L"请核对第 7 页中的 IP 地址和版本号 v6.2。",L"连续 18 次运行后，平均耗时从 28ms 降到 16ms。",L"在周三下午 3:45 前提交 PDF 格式的报告。"},
+        {L"How far is the station from the river?",L"Change the date and reopen the window.",L"Clouds drift slowly above the mountains.",L"Room 308 is available after lunch."},
+        {L"build_7.05 / flag-A: 1,234.50 (80%)",L"https://example.org/a?day=6&mode=2",L"Delta = (x + 3) / 2; x >= -1",L"0009 | O0lI | #FF70A3 | 2027-03-18"},
+        {L"À bientôt, déjà vu, été à Paris.",L"明日の会議は午前九時に始まります。",L"Завтра будет дождь.",L"오늘은 날씨가 좋습니다."},
+    };
+    const char* names[]={"han","mixed","latin","symbols","other"};
+    host=screen;automaticText=selected=true;
+    int total=0,errors=0;
+    for(int group=0;group<ARRAYSIZE(lines);group++){
+        int sum=0,edits=0,exactCount=0;
+        for(int size=12;size<=18;size+=2){
+            if(!frame.create(840,164))return 91;
+            WCHAR expected[512]{};
+            {
+                Graphics g(frame.dc);g.Clear(Color(255,255,255));
+                g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+                Font f(L"Microsoft YaHei UI",float(size),FontStyleRegular,UnitPixel);
+                SolidBrush ink(Color(20,20,24));
+                for(int i=0;i<4;i++){
+                    auto s=lines[group][i];
+                    if(i)StringCchCatW(expected,512,L"\r\n");
+                    StringCchCatW(expected,512,s);
+                    if(g.DrawString(s,-1,&f,PointF(16.f,10.f+i*38),&ink)!=Ok)return 92;
+                }
+            }
+            region=frame.bounds();
+            auto start=now();recognizeLater();if(!workerBusy)return 93;
+            MSG m{};
+            if(GetMessageW(&m,screen,Result,Result)<=0)return 94;
+            workerBusy=0;auto out=(Words*)m.lParam;
+            WCHAR copied[2048]{};
+            if(out&&out->count){
+                int end=TextRange::tail(*out);
+                if(TextRange::extract(out,0,end)>=ARRAYSIZE(copied))return 95;
+                TextRange::extract(out,0,end,copied);
+            }
+            if(out)discardWords(out);
+            int diff=distance(expected,copied);
+            sum+=lstrlenW(expected);edits+=diff;exactCount+=diff==0;
+            printf("%s px=%d edits=%d us=%d\n",names[group],size,diff,micros(start));
+        }
+        printf("score=%s exact=%d/4 edits=%d chars=%d\n",names[group],exactCount,edits,sum);
+        total+=sum;errors+=edits;
+    }
+    printf("edits=%d total=%d\n",errors,total);return errors>=total?96:0;
+}
+DWORD WINAPI encodeBenchmark(void* p){return writePng((SaveTask*)p);}
+int scroll(bool borrow){
+    Surface source;
+    if(!source.create(800,3600))return 101;
+    pattern(source);
+    if(!Stitch::buffer.begin(source,false))return 102;
+    source.clear();
+    int dispatch[16]{},overall[16]{};
+    for(int i=0;i<16;i++){
+        SaveTask task{};WCHAR temp[MAX_PATH]{};
+        if(!GetTempPathW(MAX_PATH,temp)||!GetTempFileNameW(temp,L"fds",0,task.path))return 103;
+        task.replace=true;
+        auto start=now();Surface full;
+        if(borrow)Stitch::borrowScroll(task);
+        else if(!Stitch::buffer.flatten(full,false)||!task.pixels.take(full,full.bounds()))return 104;
+        GdiFlush();
+        HANDLE thread=CreateThread(nullptr,0,encodeBenchmark,&task,0,nullptr);
+        full.clear();dispatch[i]=micros(start);
+        DWORD ok=0;
+        if(!thread||WaitForSingleObject(thread,INFINITE)!=WAIT_OBJECT_0||!GetExitCodeThread(thread,&ok)||!ok)return 105;
+        CloseHandle(thread);task.pixels.clear();overall[i]=micros(start);
+        DeleteFileW(task.path);
+    }
+    sample(borrow?"borrow-dispatch":"copy-dispatch",dispatch,16);
+    sample("complete",overall,16);Stitch::buffer.clear();return 0;
+}
+int rapid(bool optical){
+    using namespace Pref;
+    simulated=true;sampleClock=1000;resources(true);
+    prefs=screen;
+    int scales[]={96,144,192,288};for(int scaling:scales){
+        dpi=scaling;endMotion();page=0;glass=false;
+        if(!canvas.create(px(W),px(H)))return 82;
+        auto paint=[](){drawPrefs(canvas.dc);GdiFlush();partial=true;};
+        paint();
+        auto click=[&](int id){
+            for(int i=0;i<count;i++)if(hits[i].id==id){
+                auto r=hits[i].box;auto pos=MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2+((id>=40&&id<=46)?paintedShift:0));
+                prefProc(prefs,WM_MOUSEMOVE,0,pos);prefProc(prefs,WM_LBUTTONDOWN,MK_LBUTTON,pos);
+                sampleClock+=12;paint();
+                prefProc(prefs,WM_LBUTTONUP,0,pos);sampleClock+=16;tick(sampleClock);paint();return true;
+            }
+            return false;
+        };
+        auto before=now();
+        if(optical&&(!click(21)||!glass||!frosted))return 83;
+        printf("dpi=%d glass=%d enable_us=%d\n",dpi,optical,micros(before));
+        int times[40]{};
+        for(int i=0;i<40;i++){
+            auto start=now();
+            int next=(i%4)+1;
+            if(!click(10+next)||page!=next)return 84;
+            times[i]=micros(start);
+        }
+        sample("two-frames-nav",times,40);
+        if(!click(13))return 85;
+        sampleClock+=600;tick(sampleClock);paint();
+        for(int i=0;i<40;i++){
+            auto start=now();
+            if(!click(40+i%4)||rate!=i%4)return 86;
+            times[i]=micros(start);
+        }
+        sample("two-frames-rate",times,40);
+        resources(false);resources(true);
+    }
+    resources(false);prefs=nullptr;return 0;
+}
 int optics(){
     if(!frame.create(1600,900))return 23;
     pattern(frame);glass=true;barMoving=true;
@@ -297,6 +428,9 @@ int main(int argc,char** argv){
     QueryPerformanceFrequency(&Perf::freq);
     int result=0;
     if(!strcmp(argv[1],"masks"))result=Perf::masksGolden();
+    else if(!strcmp(argv[1],"accuracy"))result=Perf::accuracy();
+    else if(!strcmp(argv[1],"scroll")||!strcmp(argv[1],"scroll-copy"))result=Perf::scroll(!argv[1][6]);
+    else if(!strcmp(argv[1],"rapid")||!strcmp(argv[1],"rapid-glass"))result=Perf::rapid(argv[1][5]!=0);
     else if(!strcmp(argv[1],"zoom"))result=Perf::zoom();
     else if(!strcmp(argv[1],"pins"))result=Perf::pins();
     else if(!strcmp(argv[1],"solid1")||!strcmp(argv[1],"solid2")||

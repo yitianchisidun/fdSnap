@@ -247,6 +247,17 @@ struct Pin {
         }
         return true;
     }
+    void presentPin(HDC front){
+        // Present artwork, text highlight and border together. Keep no
+        // extra copy when idle. Bound allocation for very large images.
+        RECT r{};GetClientRect(window,&r);
+        Surface composed;
+        if(text&&start>=0&&!zooming&&int64_t(wid(r))*hgt(r)<=4194304&&composed.create(wid(r),hgt(r))){
+            paint(composed.dc);
+            BitBlt(front,0,0,wid(r),hgt(r),composed.dc,0,0,SRCCOPY);
+            composed.clear();
+        }else paint(front);
+    }
     void paint(HDC dc){
         RECT a;GetClientRect(window,&a);
         bool painted=false;
@@ -400,7 +411,9 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
         else if(k==9)pin->advance(GetTickCount64());
         return 0;
     case WM_ERASEBKGND:return 1;
-    case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(w,&ps);pin->paint(dc);EndPaint(w,&ps);return 0;}
+    case WM_SETCURSOR:
+        if(pin->selecting){SetCursor(LoadCursorW(nullptr,IDC_IBEAM));return TRUE;}break;
+    case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(w,&ps);pin->presentPin(dc);EndPaint(w,&ps);return 0;}
     case WM_LBUTTONDBLCLK:
         if(pin->mode)return SendMessageW(w,WM_LBUTTONDOWN,k,l);
         if(Keys::down(Keys::PinCompact,k))pin->thumbnail();else DestroyWindow(w);return 0;
@@ -412,7 +425,9 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
         pin->grab=p;pin->dragged=false;SetCapture(w);
         pin->end=Keys::down(Keys::PinCarry,k)?-1:pin->find(p,false);
         if(pin->start<0||pin->end<0||!Keys::down(Keys::PinExtend,k))pin->start=pin->end;
-        pin->selecting=pin->start>=0;pin->moving=!pin->selecting;InvalidateRect(w,nullptr,FALSE);return 0;
+        pin->selecting=pin->start>=0;pin->moving=!pin->selecting;
+        if(pin->selecting)SetCursor(LoadCursorW(nullptr,IDC_IBEAM));
+        InvalidateRect(w,nullptr,FALSE);return 0;
     case WM_DPICHANGED:{
         RECT b;GetClientRect(w,&b);pin->corners(wid(b),hgt(b));InvalidateRect(w,nullptr,FALSE);return 0;
     }
@@ -432,7 +447,10 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
         return 0;
     case WM_LBUTTONUP:
         pin->extend(p);
-        if(pin->selecting){pin->end=pin->find(p,true);InvalidateRect(w,nullptr,FALSE);}
+        if(pin->selecting){
+            int next=pin->find(p,true);
+            if(next!=pin->end){pin->end=next;InvalidateRect(w,nullptr,FALSE);}
+        }
         if(GetCapture()==w)ReleaseCapture();
         pin->moving=pin->selecting=false;return 0;
     case WM_CAPTURECHANGED:
@@ -570,13 +588,22 @@ void paste(){
     POINT p;GetCursorPos(&p);
     WCHAR buffer[8193]{};int length=0;Words* known=nullptr;
     if(!OpenClipboard(host))return;
-    Surface img;HBITMAP bmp=(HBITMAP)GetClipboardData(CF_BITMAP);
-    BITMAP b{};
-    if(bmp&&GetObjectW(bmp,sizeof b,&b)&&b.bmWidth>0&&b.bmHeight>0&&img.create(b.bmWidth,b.bmHeight)){
+    // Rich clipboard selections may also advertise a bitmap rendition.
+    // Prefer their exact Unicode payload when the source lists text first.
+    Surface img;bool preferText=true;
+    for(UINT format=EnumClipboardFormats(0);format;format=EnumClipboardFormats(format)){
+        if(format==CF_UNICODETEXT||format==CF_TEXT)break;
+        if(format==CF_BITMAP||format==CF_DIB||format==CF_DIBV5){preferText=false;break;}
+    }
+    auto bitmap=[&](){
+        HBITMAP bmp=(HBITMAP)GetClipboardData(CF_BITMAP);BITMAP b{};
+        if(!bmp||!GetObjectW(bmp,sizeof b,&b)||b.bmWidth<=0||b.bmHeight<=0||!img.create(b.bmWidth,b.bmHeight))return;
         HDC from=CreateCompatibleDC(nullptr);auto old=SelectObject(from,bmp);
         if(!old||!BitBlt(img.dc,0,0,img.w,img.h,from,0,0,SRCCOPY))img.clear();
         if(old)SelectObject(from,old);DeleteDC(from);
-    }else if(HGLOBAL h=GetClipboardData(CF_UNICODETEXT)){
+    };
+    if(!preferText)bitmap();
+    if(!img.dc)if(HGLOBAL h=GetClipboardData(CF_UNICODETEXT)){
         auto s=(WCHAR*)GlobalLock(h);
         if(s){
             size_t n=0;
@@ -586,6 +613,7 @@ void paste(){
             GlobalUnlock(h);
         }
     }
+    if(!length&&preferText)bitmap();
     CloseClipboard();
     if(length){
         if(!swatch(img,buffer,length))textSurface(img,buffer,length,Popup::dpiAt(p,host),known);

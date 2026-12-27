@@ -1,4 +1,46 @@
 #pragma once
+#ifdef FDSNAP_VISUAL_TEST
+// F10 advances a generated document in the live preview HWNDs. The
+// fixture never starts a desktop sampler or posts wheel events to other apps.
+bool scrollFixture(){
+    using namespace Stitch;
+    if(expanded)return true;
+    if(!control){
+        WNDCLASSW c{};c.lpfnWndProc=proc;c.hInstance=instance;c.lpszClassName=L"fdSnap.Stitch.Test";
+        c.hCursor=LoadCursorW(nullptr,IDC_HAND);RegisterClassW(&c);
+        monitor={66,48,930,632};source={94,64,534,464};stripBox={108,506,714,564};
+        control=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_TOPMOST,c.lpszClassName,L"fdSnap 长截图",WS_POPUP,
+            stripBox.left,stripBox.top,panelWidth,panelHeight,nullptr,nullptr,instance,nullptr);
+        if(!control||!before.create(440,400))return false;
+        paused=blocked=true;
+        HRGN round=CreateRoundRectRgn(0,0,panelWidth+1,panelHeight+1,32,32);
+        if(round&&!SetWindowRgn(control,round,FALSE))DeleteObject(round);
+    }
+    if(buffer.n>6)return true;
+    int y0=buffer.data?(buffer.n+1)*200:0;
+    Surface page;
+    if(!page.create(440,400))return false;
+    Pref::fillSolid(page.dc,page.bounds(),0xfafafa);
+    for(int i=0;i<2;i++){
+        int index=y0/200+i,top=i*200;
+        U colors[]={0x355072,0x437870,0x946346,0x645285};
+        U color=colors[index%4];
+        Pref::fillSolid(page.dc,{16,top+16,424,top+82},color);
+        WCHAR number[64];StringCchPrintfW(number,64,L"%02d     /     设计记录",index+1);
+        typeLayer.add({35,top+22,360,top+76},number,23,0xffffff,true);
+        typeLayer.add({23,top+96,412,top+130},L"截图与标注    ·    Windows",20,0x202329);
+        typeLayer.add({23,top+136,412,top+166},L"Frame size and motion quality",18,0x525860);
+        Pref::fillSolid(page.dc,{23,top+179,202+index*14,top+182},color);
+    }
+    typeLayer.flush(page.dc,page.bounds());GdiFlush();
+    bool ok=!buffer.data?buffer.begin(page,false):
+        backup.take(before,before.bounds())&&buffer.append(page.pixels,{200,0});
+    if(ok)CopyMemory(before.pixels,page.pixels,440*400*4);
+    page.clear();if(!ok)return false;
+    ShowWindow(control,SW_SHOW);updateOverview();InvalidateRect(control,nullptr,FALSE);
+    return true;
+}
+#endif
 // The same parent window, child EDIT, renderer and input dispatch as a capture.
 // Only the document and its recognition boxes are synthetic.
 int editorChecks(bool interactive=false,bool demo=false){
@@ -65,6 +107,10 @@ int editorChecks(bool interactive=false,bool demo=false){
                 LPCWSTR sample=msg.hwnd==editor?L"fdSnap 2026  Windows 11":L"快捷键";
                 SendMessageW(msg.hwnd,EM_REPLACESEL,TRUE,(LPARAM)sample);continue;
             }
+            if((msg.message==WM_SYSKEYDOWN||msg.message==WM_KEYDOWN)&&msg.wParam==VK_F10&&!editor){
+                if(!scrollFixture())return 840;
+                continue;
+            }
             if(msg.hwnd==screen&&msg.message==WM_KEYDOWN&&msg.wParam==VK_F6&&!editor){
                 POINT at{248,124};ClientToScreen(screen,&at);HMENU m=trayMenu();
                 Popup::show(m,TPM_RIGHTBUTTON|TPM_RETURNCMD,at.x,at.y,screen);DestroyMenu(m);continue;
@@ -89,7 +135,7 @@ int editorChecks(bool interactive=false,bool demo=false){
                 TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        if(prefs)DestroyWindow(prefs);
+        Stitch::stop();if(prefs)DestroyWindow(prefs);
         return 0;
     }
 #endif

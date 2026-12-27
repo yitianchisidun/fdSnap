@@ -60,11 +60,11 @@ struct TypeLayer {
             IDWriteFactory2* modern=nullptr;
             if(SUCCEEDED(writer->QueryInterface(__uuidof(IDWriteFactory2),(void**)&modern))){
                 IDWriteRenderingParams2* tuned=nullptr;
-                if(SUCCEEDED(modern->CreateCustomRenderingParams(1.9f,.4f,.55f,0.f,DWRITE_PIXEL_GEOMETRY_FLAT,
+                if(SUCCEEDED(modern->CreateCustomRenderingParams(1.85f,.35f,.35f,0.f,DWRITE_PIXEL_GEOMETRY_FLAT,
                     DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,DWRITE_GRID_FIT_MODE_ENABLED,&tuned)))params=tuned;
                 modern->Release();
             }
-            if(!params)writer->CreateCustomRenderingParams(1.9f,.4f,0.f,DWRITE_PIXEL_GEOMETRY_FLAT,
+            if(!params)writer->CreateCustomRenderingParams(1.85f,.35f,0.f,DWRITE_PIXEL_GEOMETRY_FLAT,
                 DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,&params);
         }
         D2D1_RENDER_TARGET_PROPERTIES p{};

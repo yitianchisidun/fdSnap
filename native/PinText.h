@@ -30,7 +30,10 @@ Words* mapText(IDWriteTextLayout* layout,LPCWSTR s,int length,int pad){
     if(ok){
         out->verbatim=true;
         out->advances=(UINT16*)HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,length*sizeof(UINT16));
-        ok=out->advances!=nullptr;
+        out->literal=(WCHAR*)HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,(length+1)*sizeof(WCHAR));
+        out->length=length;
+        ok=out->advances&&out->literal;
+        if(ok)CopyMemory(out->literal,s,length*sizeof(WCHAR));
     }
     int offset=0,line=0;
     for(UINT i=0;ok&&i<lines;i++){

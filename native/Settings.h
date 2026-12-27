@@ -7,7 +7,7 @@ constexpr int iconIds[]={Bundle::Prefs,Bundle::Screen,Bundle::Pen,Bundle::Record
 Bundle::Png sources[ARRAYSIZE(iconIds)];
 Bitmap* glyph[7]{};
 int page=0,over=-1,pressed=-1,focus=-1,count=0,dpi=96;
-bool autoStart=false,keyboard=false;
+bool autoStart=false,keyboard=false,navHover=false;
 
 bool switchState(int id){return id==20?autoStart:id==21?glass:id==23?autoUpdates:id==24?softDim:id==25?automaticText:ask;}
 struct Hit{RECT box;int id;} hits[60];
@@ -119,7 +119,8 @@ void label(HDC dc,LPCWSTR title,int x,int y,int w,int h,int size=15,U ink=0x262a
     RECT r=box(x,y,w,h);
     // Keep the alignment origin and center on exactly the same device pixels.
     // Paths and user input retain their full layout bounds.
-    int em=px(size),len=lstrlenW(title);
+    // Keep secondary labels legible at 96 DPI without fractional layout.
+    int em=px(size==13&&dpi<=108?14:size),len=lstrlenW(title);
     if(len>0&&len<=24&&title!=folder&&title!=root){
         int cut=hi(0,(hgt(r)-2*em-2)/2);
         r.top+=cut;r.bottom-=cut;
@@ -195,13 +196,14 @@ void scrollKeys(int step){
 void drawPrefs(HDC dc){
     using namespace Pref;
     Liquid::Flow refraction;
+    bool refreshNav=navHover;navHover=false;
     bool animatedFrame=!Find::active&&dc==canvas.dc&&partial&&frosted==glassAllowed()&&!keyboard;
     // An expose event can reuse a settled private DIB with no re-rasterization.
     static bool settled=false;
     bool stable=dc==canvas.dc&&!slide.active&&gesture.id<0&&!keyboard;
     // The picker is an owned popup. It can update these two swatches while
     // keyboard focus and every other preference in the cached DIB stay unchanged.
-    if(stable&&settled&&animatedFrame){
+    if(stable&&settled&&animatedFrame&&!refreshNav){
         if(page==2){
             Graphics g(dc);g.SetSmoothingMode(SmoothingModeAntiAlias);
             for(int i=0;i<2;i++){
@@ -213,7 +215,7 @@ void drawPrefs(HDC dc){
         return;
     }
     settled=stable;
-    bool rail=animatedFrame&&(tabId(gesture.id)||slide.active)&&(!slide.active||arriving.dc);
+    bool rail=animatedFrame&&(tabId(gesture.id)||slide.active||refreshNav)&&(!slide.active||arriving.dc);
     bool segmentOnly=animatedFrame&&segStart(gesture.id)>=0&&!slide.active&&page==3;
     bool tabsOnly=animatedFrame&&!slide.active&&page==5&&segStart(gesture.id)==200;
     bool compact=rail||segmentOnly||tabsOnly;
@@ -422,7 +424,7 @@ void drawPrefs(HDC dc){
     if(page==0){
         title(L"启动与外观",88);group(119,3);
         row(119,L"登录时启动 fdSnap",L"启动后在系统托盘中运行");toggle(20,119);
-        row(187,L"液态玻璃",L"让侧栏、工具栏和菜单呈现半透明效果");toggle(21,187);
+        row(187,L"液态玻璃",GlassHealth::fallback?L"渲染过慢或资源不足，已自动关闭":L"让侧栏、工具栏和菜单呈现半透明效果");toggle(21,187);
         WCHAR custom[32];
         int choice=preview.choice;
         LPCWSTR name=L"石墨 · 默认";
@@ -612,9 +614,28 @@ void drawPrefs(HDC dc){
     }
 }
 
+namespace Pref {
+bool segmentFrame(int id){
+    return partial&&!keyboard&&!Find::active&&!slide.active&&!arrival.active&&page==3&&
+           id>=40&&id<=46&&(gesture.id<0||segStart(gesture.id)==segStart(id))&&
+           (over<0||(over>=40&&over<=46));
+}
+void disableGlass(bool slow){
+    GlassHealth::request(false);GlassHealth::fallback=slow;
+    frosted=backdropFailed=false;
+    endMotion();backdrop.clear();lensCache.clear();
+    if(prefs){
+        if(GetCapture()==prefs)ReleaseCapture();
+        InvalidateRect(prefs,nullptr,FALSE);
+    }
+    if(!rememberSoon())say(prefs,L"偏好未能写入，本次仍然有效。");
+}
+constexpr UINT_PTR displayTimer=0x4f13;
+bool resizing=false;
+}
 void useSetting(int action){
     using namespace Pref;
-    partial=false;
+    partial=segmentFrame(action)&&segStart(gesture.id)==segStart(action);
     if(action>=220&&action<=225&&listening){
         const UINT bits[]={MOD_CONTROL,MOD_ALT,MOD_SHIFT};
         if(action<=223&&Keys::gesture(Keys::target)){
@@ -665,7 +686,10 @@ void useSetting(int action){
         }
         if(brushTrack(action))brushValue(action)=brushReading(action,gesture.at);
         if(swatch(action))Theme::select(action-swatchFirst-1);
-        if(action==21)glass=!glass;
+        if(action==21){
+            GlassHealth::request(!glass);
+            if(glass)GlassHealth::arm();
+        }
         if(action==22)chooseFolder();
         if(action==23)Online::toggle();
         if(action==24)softDim=!softDim;
@@ -679,15 +703,24 @@ void useSetting(int action){
         if(action==38||action==39)delaySeconds=limit(delaySeconds+sign,1,60);
         if(action>=40&&action<=43)rate=action-40;
         if(action>=44&&action<=46)quality=action-44;
-        if(!remember())say(prefs,L"偏好未能写入，本次仍然有效。");
+        if(!rememberSoon())say(prefs,L"偏好未能写入，本次仍然有效。");
     }
     InvalidateRect(prefs,nullptr,FALSE);
 }
-void resizeSettings(HWND w,int requested,int x,int y){
+POINT constrainSettings(POINT p,RECT work,int width,int height){
+    return {limit(p.x,work.left,work.right-width),limit(p.y,work.top,work.bottom-height)};
+}
+int settingsDpi(int requested,RECT work){
+    return limit(requested,72,hi(72,lo(384,lo(MulDiv(wid(work)-36,96,Pref::W),MulDiv(hgt(work)-72,96,Pref::H)))));
+}
+void resizeSettings(HWND w,int requested,int x,int y,const RECT* suggested=nullptr){
     using namespace Pref;
+    if(resizing)return;
     MONITORINFO m{sizeof(m)};
-    GetMonitorInfoW(MonitorFromWindow(w,MONITOR_DEFAULTTONEAREST),&m);
-    dpi=hi(72,lo(requested,lo(MulDiv(wid(m.rcWork)-36,96,W),MulDiv(hgt(m.rcWork)-72,96,H))));
+    HMONITOR target=suggested?MonitorFromRect(suggested,MONITOR_DEFAULTTONEAREST):MonitorFromWindow(w,MONITOR_DEFAULTTONEAREST);
+    if(!GetMonitorInfoW(target,&m))return;
+    resizing=true;
+    dpi=settingsDpi(requested,m.rcWork);
     RECT a=box(0,0,W,H);
     int width=wid(a),height=hgt(a);
     if(x==CW_USEDEFAULT){x=m.rcWork.left+(wid(m.rcWork)-width)/2;y=m.rcWork.top+(hgt(m.rcWork)-height)/2;}
@@ -699,7 +732,9 @@ void resizeSettings(HWND w,int requested,int x,int y){
         HRGN shape=CreateRoundRectRgn(0,0,width+1,height+1,px(22),px(22));
         if(shape&&!SetWindowRgn(w,shape,FALSE))DeleteObject(shape);
     }
-    SetWindowPos(w,nullptr,limit(x,m.rcWork.left,m.rcWork.right-width),limit(y,m.rcWork.top,m.rcWork.bottom-height),width,height,SWP_NOZORDER|SWP_NOACTIVATE);
+    POINT pos=constrainSettings({x,y},m.rcWork,width,height);
+    SetWindowPos(w,nullptr,pos.x,pos.y,width,height,SWP_NOZORDER|SWP_NOACTIVATE);
+    resizing=false;
     InvalidateRect(w,nullptr,FALSE);
 }
 HWND createPreferences(LPCWSTR cls){
@@ -768,6 +803,7 @@ void showSettings(bool launch=false){
     Delay::cancel();
     static bool firstPresentation=true;
     if(IsWindowVisible(screen)||recording)return;
+    if(glass&&MenuStyle::available())GlassHealth::arm();
     if(!prefs){
         prefs=createPreferences(L"fdPrefs");
         if(!prefs)return;
@@ -809,7 +845,34 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     if(m==WM_SETFOCUS&&Find::active&&Find::edit){SetFocus(Find::edit);return 0;}
     if(m==WM_DESTROY&&w==prefs)Find::teardown();
     if(m==WM_SHOWWINDOW&&!wp){keyWheel={};Find::teardown();typeLayer.release();resources(false);listening=false;}
-    if(m==WM_DPICHANGED){textCache.clear();lensCache.clear();endMotion();canvas.clear();auto r=(RECT*)lp;resizeSettings(w,HIWORD(wp),r->left,r->top);Find::position();return 0;}
+    if(m==WM_DISPLAYCHANGE){
+        // Virtual outputs can disappear without a DPI change. Collapse
+        // notifications until the work areas and the new topology settle.
+        if(!SetTimer(w,displayTimer,140,nullptr))PostMessageW(w,WM_TIMER,displayTimer,0);
+        return 0;
+    }
+    if(m==WM_TIMER&&wp==displayTimer){
+        KillTimer(w,displayTimer);
+        if(!resizing&&!IsIconic(w)){
+            RECT bounds{};
+            if(GetWindowRect(w,&bounds)){
+                if(GetCapture()==w)ReleaseCapture();
+                endMotion();textCache.clear();lensCache.clear();backdrop.clear();canvas.clear();
+                frosted=false;count=0;over=-1;
+                auto query=(UINT(WINAPI*)(HWND))GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetDpiForWindow");
+                resizeSettings(w,query?query(w):dpi,bounds.left,bounds.top,&bounds);
+                Find::position();
+            }
+        }
+        return 0;
+    }
+    if(m==WM_DPICHANGED){
+        if(resizing||!lp)return 0;
+        if(GetCapture()==w)ReleaseCapture();
+        textCache.clear();lensCache.clear();endMotion();backdrop.clear();canvas.clear();
+        count=0;over=-1;frosted=false;
+        auto r=(RECT*)lp;resizeSettings(w,HIWORD(wp),r->left,r->top,r);Find::position();return 0;
+    }
     if(m==WM_TIMER&&wp==motionTimer){
         if(arrival.active){stepArrival(clockMs());return 0;}
         if(!ticking)return 0;
@@ -818,6 +881,9 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     if(m==WM_SIZE&&wp==SIZE_MINIMIZED){endMotion();canvas.clear();return 0;}
     if(m==WM_PAINT){
         PAINTSTRUCT ps;HDC dc=BeginPaint(w,&ps);RECT r;GetClientRect(w,&r);
+        bool measured=glassAllowed()&&wid(r)>0&&hgt(r)>0;
+        auto before=measured?clockMs():0;
+        bool ready=false;
         if(wid(r)>0&&hgt(r)>0&&((canvas.dc&&canvas.w==wid(r)&&canvas.h==hgt(r))||canvas.create(wid(r),hgt(r)))){
             RECT rail=box(8,40,180,357);
             bool searchOnly=Find::active&&!arrival.active&&ps.rcPaint.left>=rail.left&&ps.rcPaint.right<=rail.right&&
@@ -832,9 +898,20 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
                 if(arrival.pending)beginArrival();
             }
             auto a=ps.rcPaint;
-            BitBlt(dc,a.left,a.top,wid(a),hgt(a),canvas.dc,a.left,a.top,SRCCOPY);
+            ready=BitBlt(dc,a.left,a.top,wid(a),hgt(a),canvas.dc,a.left,a.top,SRCCOPY)!=FALSE;
         }
-        EndPaint(w,&ps);return 0;
+        EndPaint(w,&ps);
+        if(measured&&glass){
+            if(!ready||backdropFailed||GlassHealth::slow(clockMs()-before))disableGlass(true);
+            else if(frosted){
+                if(GlassHealth::pending){
+                    GlassHealth::pending=false;
+                    if(!rememberSoon())say(prefs,L"偏好未能写入，本次仍然有效。");
+                }
+                if(GlassHealth::armed&&!SetTimer(host,GlassHealth::timer,900,nullptr))GlassHealth::settle();
+            }
+        }
+        return 0;
     }
     if(m==WM_KEYDOWN||m==WM_SYSKEYDOWN||m==WM_MOUSEWHEEL||m==WM_NCLBUTTONDOWN||
        m==WM_SETTINGCHANGE||m==WM_THEMECHANGED||m==WM_DWMCOLORIZATIONCOLORCHANGED)interruptArrival();
@@ -862,8 +939,15 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         }
         if(over!=id){
             bool searchOnly=Find::active&&Find::inRail(over)&&Find::inRail(id);
+            navHover=partial&&!keyboard&&!Find::active&&(gesture.id<0||tabId(gesture.id))&&
+                tabId(id)&&(over<0||tabId(over));
+            bool noHover=segmentFrame(id)&&over>=40&&over<=46;
             over=id;
-            if(searchOnly)Find::refresh();
+            if(noHover)return 0;
+            if(navHover){
+                RECT zone=box(0,76,198,315);
+                InvalidateRect(w,slide.active?nullptr:&zone,FALSE);
+            }else if(searchOnly)Find::refresh();
             else{partial=false;InvalidateRect(w,nullptr,FALSE);}
         }
         return 0;
@@ -876,7 +960,9 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         }
         bool interrupted=arrival.active&&paintedShift!=0;
         interruptArrival();
-        keyboard=false;partial=false;pressed=targetId;
+        partial=segmentFrame(targetId)||(partial&&!keyboard&&!Find::active&&tabId(targetId)&&
+                (gesture.id<0||tabId(gesture.id))&&(over<0||tabId(over)));
+        keyboard=false;pressed=targetId;
         if(pressed>=0){
             over=pressed;startGesture(pressed,pt);
             gesture.caughtOpening=interrupted;gesture.pressPoint=pt;
@@ -903,10 +989,12 @@ LRESULT CALLBACK prefProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         }
         pressed=-1;
         if(!simulated)ReleaseCapture();
-        partial=false;
+        partial=segmentFrame(action);
         if(action>=0)useSetting(action);
         if(gesture.id>=0)releaseGesture();
-        over=next;InvalidateRect(w,nullptr,FALSE);return 0;
+        over=next;
+        if(partial&&gesture.id>=0)refreshMotion(w);else InvalidateRect(w,nullptr,FALSE);
+        return 0;
     }
     if((m==WM_CAPTURECHANGED&&pressed>=0)||m==WM_KILLFOCUS){
         partial=false;pressed=-1;gesture={};listening=false;InvalidateRect(w,nullptr,FALSE);
@@ -969,6 +1057,21 @@ int settingsSample(){
         POINT p{px(x),px(y)};ClientToScreen(hidden,&p);
         return SendMessageW(hidden,WM_NCHITTEST,0,MAKELPARAM(p.x,p.y));
     };
+    RECT left{-1920,0,0,1080},main{0,0,1920,1040};
+    POINT p=constrainSettings({-1400,132},left,W,H);
+    if(p.x!=-1400||p.y!=132||settingsDpi(96,left)!=96)return 831;
+    p=constrainSettings(p,main,W,H);
+    if(p.x!=0||p.y!=132||settingsDpi(96,main)!=96||settingsDpi(192,main)!=182)return 832;
+    if(GlassHealth::slow(5)||GlassHealth::slow(60)||GlassHealth::slow(58)||
+       GlassHealth::slow(20)||GlassHealth::slow(70)||GlassHealth::slow(80)||
+       !GlassHealth::slow(60)||GlassHealth::slow(1)||!GlassHealth::slow(240))return 833;
+    GlassHealth::request(true);
+    if(!PreferenceIO::snapshot()||!wcsstr(PreferenceIO::buf,L"glassOptIn=0"))return 834;
+    GlassHealth::pending=false;
+    if(!PreferenceIO::snapshot()||!wcsstr(PreferenceIO::buf,L"glassOptIn=1"))return 835;
+    disableGlass(true);
+    if(glass||!GlassHealth::fallback||frosted||backdrop.dc||ticking)return 836;
+    GlassHealth::request(false);
     int scales[]={96,120,144,192};
     glass=true;
     for(int i=0;i<7;i++){

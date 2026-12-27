@@ -26,15 +26,18 @@ missing = charset.difference(font.getBestCmap())
 if any(0x4e00 <= c <= 0x9fff for c in missing):
     raise SystemExit("Missing Han glyphs")
 opts = subset.Options()
-opts.hinting = False
+opts.hinting = True
 sub = subset.Subsetter(options=opts)
 sub.populate(unicodes=charset)
 sub.subset(font)
 for weight, style in [(400, "Regular"), (600, "SemiBold")]:
-    face = instantiateVariableFont(font, {"wght": weight})
+    # Slight optical compensation for small horizontal and diagonal strokes.
+    # Retain the regular face class so text format matching stays deterministic.
+    face = instantiateVariableFont(font, {"wght": 445 if weight == 400 else weight})
+    face["OS/2"].usWeightClass = weight
     face.recalcTimestamp = False
     family = "fd Sans"
-    for idx, value in {1: family, 2: style, 3: "fd Sans UI 2.0 " + style,
+    for idx, value in {1: family, 2: style, 3: "fd Sans UI 2.1 " + style,
                        4: family + " " + style, 6: "fdSans-" + style,
                        16: family, 17: style}.items():
         face["name"].removeNames(nameID=idx)

@@ -1,9 +1,10 @@
 #pragma once
 // Selection chrome exists only on the preview DIB.
+bool steadySelection(){return selected&&(!dragKind||dragKind==4);}
 void selectionOutline(Graphics& g){
     const int w=wid(region),h=hgt(region);
     if(w<=0||h<=0||region.left<0||region.top<0||region.right>frame.w||region.bottom>frame.h)return;
-    const bool settled=selected&&!dragKind;
+    const bool settled=steadySelection();
     const bool hoverOnly=!selected&&!dragKind;
     const bool sizing=(tool==Move&&!changed&&(settled||dragKind==1||dragKind==2));
     const float scale=limit(borderDpi,96,192)/96.f;
@@ -56,9 +57,9 @@ void selectionOutline(Graphics& g){
 }
 RECT lastSizeBox{};
 RECT sizeBox(){
-    if(IsRectEmpty(&region)||dragKind==3||dragKind==4)return {};
+    if(IsRectEmpty(&region)||dragKind==3)return {};
     bool preview=!selected&&!dragKind&&!fullMode;
-    POINT anchor=selected&&!dragKind?POINT{region.left,region.top}:pointerPx;
+    POINT anchor=steadySelection()?POINT{region.left,region.top}:pointerPx;
     RECT a=displayFor(anchor,region).area;
     int unit=MulDiv(13,borderDpi,96),height=2*unit;
     int width=unit*(fullMode==recalledRegion?17:fullMode==2?16:fullMode?15:preview?14:11);
@@ -79,7 +80,7 @@ RECT sizeBox(){
     for(auto at:options){
         RECT box={at.x,at.y,at.x+width,at.y+height};
         if(box.bottom>a.bottom-4)continue;
-        if(selected&&!dragKind){
+        if(steadySelection()){
             RECT pad=box,hit{};InflateRect(&pad,6,6);
             if(IntersectRect(&hit,&pad,&bar)||(panel.dc&&IntersectRect(&hit,&pad,&pane)))continue;
         }

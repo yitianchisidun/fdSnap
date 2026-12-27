@@ -227,6 +227,16 @@ internal static class TextReader {
         if(result.TextAngle.HasValue&&Math.Abs(result.TextAngle.Value)>8)return lines;
         return Order(lines);
     }
+    internal static List<Row> Finish(byte[] source,int w,int h,OcrResult result,int scale){
+        List<Row> lines=result==null?new List<Row>():Rows(result,scale);
+#if LOCAL_LINES
+        if(result!=null&&result.TextAngle.HasValue&&Math.Abs(result.TextAngle.Value)>8)return lines;
+        try{return LocalLines.Read(source,w,h,lines);}
+        catch(Exception){return lines;}
+#else
+        return lines;
+#endif
+    }
     static int Main() {
         try {
             using (var input = new BinaryReader(Console.OpenStandardInput()))
@@ -235,6 +245,7 @@ internal static class TextReader {
                 if(w<1||h<1||w>OcrEngine.MaxImageDimension||h>OcrEngine.MaxImageDimension||w*(long)h>24000000) return 2;
                 byte[] pixels=input.ReadBytes(checked(w*h*4));
                 if(pixels.Length!=w*h*4)return 4;
+                byte[] source=pixels;
                 int scale=SampleScale(pixels,w,h);
                 if(scale>1){
                     pixels=Enlarge(pixels,w,h,scale);w*=scale;h*=scale;
@@ -242,9 +253,11 @@ internal static class TextReader {
                 using(var writer=new Windows.Storage.Streams.DataWriter()){
                 writer.WriteBytes(pixels);
                 using(var image=SoftwareBitmap.CreateCopyFromBuffer(writer.DetachBuffer(),BitmapPixelFormat.Bgra8,w,h,BitmapAlphaMode.Ignore)){
-                    var result=Recognize(image);if(result==null)return 3;
+                    var result=Recognize(image);
+                    var lines=Finish(source,w/scale,h/scale,result,scale);
+                    if(result==null&&lines.Count==0)return 3;
                     int row=0;
-                    foreach(var line in Rows(result,scale)) {
+                    foreach(var line in lines) {
                         foreach(var word in line.words){
                             output.Write(word.x);output.Write(word.y);
                             output.Write(word.r-word.x);output.Write(word.b-word.y);

@@ -69,7 +69,7 @@ internal static class ReaderChecks {
                 if(scale==1){
                     foreach(var line in res.Lines)foreach(var word in line.Words)output.Append(word.Text);
                 }else{
-                    foreach(var line in TextReader.Rows(res,scale))foreach(var word in line.words){
+                    foreach(var line in TextReader.Finish(data,w,h,res,scale))foreach(var word in line.words){
                         if(word.x<0||word.y<0||word.r>w||word.b>h)throw new Exception("source coordinates");
                         output.Append(word.text);
                     }

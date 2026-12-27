@@ -1,0 +1,183 @@
+#if LOCAL_LINES
+using System;
+using System.Collections.Generic;
+using System.Text;
+using System.IO;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using Windows.AI.MachineLearning;
+using Windows.Storage.Streams;
+using Row=TextReader.Row;
+using Token=TextReader.Token;
+
+// Optional line recognizer for horizontal screen text. No file or network
+// access. This type is only resolved inside the isolated reader process.
+internal static class LocalLines {
+    static int Gray(byte[] data,int i){
+        int p=i*4;
+        return (data[p]*29+data[p+1]*150+data[p+2]*77+128)>>8;
+    }
+    internal sealed class Band {
+        internal int x,y,r,b;
+        internal List<Token> old=new List<Token>();
+        internal int Width{get{return r-x;}}
+        internal int Height{get{return b-y;}}
+        internal int Padding{get{return Math.Max(2,Height/7);}}
+        internal int Size{get{return (int)Math.Round((Width+2*Padding)*48.0/(Height+2*Padding));}}
+    }
+    // For a uniform document background, recover complete lines even when a
+    // native detection skips a word. Long gaps remain separate text blocks.
+    static List<Band> Bands(byte[] input,int w,int h,int bg){
+        List<Band> bands=new List<Band>();
+        int[] xs=new int[w];
+        int top=-1;
+        for(int y=0;y<=h;y++){
+            int count=0;
+            if(y<h){
+                for(int x=0;x<w;x++)if(Math.Abs(Gray(input,y*w+x)-bg)>38){xs[x]++;count++;}
+            }
+            if(count>0){
+                if(top<0)top=y;
+                continue;
+            }
+            if(top<0)continue;
+            int height=y-top;
+            if(height>=6&&height<=80){
+                int start=-1,right=0;
+                for(int x=0;x<=w;x++){
+                    if(start>=0&&(x==w||x-right>Math.Max(16,2*height))){
+                        if(right-start>=4)bands.Add(new Band{x=start,y=top,r=right,b=y});
+                        if(bands.Count>12)return null;
+                        start=-1;
+                    }
+                    if(x<w&&xs[x]>0){if(start<0)start=x;right=x+1;}
+                }
+            }
+            Array.Clear(xs,0,w);top=-1;
+        }
+        return bands;
+    }
+    static int Axis(int i,int extent,int size){
+        return Math.Min((extent-1)*256,Math.Max(0,((2*i+1)*extent*128)/size-128));
+    }
+    // Read only the frozen pixels supplied by the caller. Margin outside
+    // an individual line is filled with its background, never another row.
+    static float[] Normalize(byte[] input,int w,Band line,int bg){
+        int width=line.Size,pad=line.Padding,stride=width*48;
+        int cw=line.Width+2*pad,ch=line.Height+2*pad;
+        float[] result=new float[3*stride];
+        byte[] crop=new byte[cw*ch];
+        for(int i=0;i<crop.Length;i++)crop[i]=(byte)bg;
+        for(int y=0;y<line.Height;y++)for(int x=0;x<line.Width;x++)
+            crop[(y+pad)*cw+x+pad]=(byte)Gray(input,(line.y+y)*w+line.x+x);
+        for(int y=0;y<48;y++){
+            int fy=Axis(y,ch,48),a=(fy>>8)*cw,b=Math.Min(ch-1,(fy>>8)+1)*cw,dy=fy&255;
+            for(int x=0;x<width;x++){
+                int fx=Axis(x,cw,width),u=fx>>8,v=Math.Min(cw-1,u+1),dx=fx&255;
+                int l=crop[a+u]*(256-dx)+crop[a+v]*dx,r=crop[b+u]*(256-dx)+crop[b+v]*dx;
+                int pixel=(l*(256-dy)+r*dy+32768)>>16;
+                if(bg<100)pixel=255-pixel;
+                float value=pixel/127.5f-1f;
+                int k=y*width+x;
+                result[k]=result[stride+k]=result[2*stride+k]=value;
+            }
+        }
+        return result;
+    }
+    static string Predict(LearningModelSession session,string[] alphabet,byte[] input,int w,Band line,int bg){
+        var binding=new LearningModelBinding(session);
+        using(var tensor=TensorFloat.CreateFromArray(new long[]{1,3,48,line.Size},Normalize(input,w,line,bg))){
+            binding.Bind("x",tensor);
+            var result=session.Evaluate(binding,"");
+            using(var scores=(TensorFloat)result.Outputs["softmax_11.tmp_0"]){
+                int classes=alphabet.Length+2;
+                if(scores.Shape.Count!=3||scores.Shape[2]!=classes)return null;
+                float[] values=scores.GetAsVectorView().ToArray();
+                var text=new StringBuilder();
+                int last=-1,chars=0;double total=0;
+                for(int i=0;i<values.Length;i+=classes){
+                    int best=0;
+                    for(int j=1;j<classes;j++)if(values[i+j]>values[i+best])best=j;
+                    if(best!=0&&best!=last){
+                        text.Append(best==classes-1?" ":alphabet[best-1]);
+                        chars++;total+=values[i+best];
+                    }
+                    last=best;
+                }
+                if(chars<1||total/chars<.88||text.Length>256)return null;
+                return text.ToString().Trim();
+            }
+        }
+    }
+    // Keep foreign scripts on their native recognizer. Never replace a
+    // confident neighboring line when a second pass misses its target.
+    static bool Supported(string s){
+        foreach(char c in s){
+            if(c>=0x4e00&&c<=0x9fff)continue;
+            if(c>127&&Char.IsLetter(c))return false;
+        }
+        return true;
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static List<Row> Read(byte[] input,int w,int h,List<Row> original){
+        if(w*h>1200000||w<18||h<7||original.Count>48)return original;
+        int[] hist=new int[256];
+        for(int i=0;i<w*h;i++)hist[Gray(input,i)]++;
+        int bg=0;
+        for(int i=1;i<256;i++)if(hist[i]>hist[bg])bg=i;
+        int paper=0;
+        for(int i=Math.Max(0,bg-16);i<=Math.Min(255,bg+16);i++)paper+=hist[i];
+        if(paper<w*h*.58)return original;
+        var bands=Bands(input,w,h,bg);
+        if(bands==null||bands.Count==0)return original;
+        int samples=0;
+        foreach(var band in bands){
+            if(band.Size>3072||band.Size<12)return original;
+            samples+=band.Size;
+        }
+        if(samples>5900)return original;
+        foreach(var row in original)foreach(var token in row.words){
+            if(!Supported(token.text))return original;
+            int x=(token.x+token.r)/2,y=(token.y+token.b)/2;
+            var target=bands.Find(a=>x>=a.x-3&&x<a.r+3&&y>=a.y-3&&y<a.b+3);
+            if(target==null)return original;
+            target.old.Add(token);
+        }
+        return Run(input,w,original,bands,bg);
+    }
+    static List<Row> Run(byte[] input,int w,List<Row> original,List<Band> bands,int bg){
+        using(var source=typeof(LocalLines).Assembly.GetManifestResourceStream("fdSnap.Lines"))
+        using(var stream=new InMemoryRandomAccessStream()){
+            if(source==null)return original;
+            using(var writer=new DataWriter(stream)){
+                byte[] chunk=new byte[65536];
+                int n;
+                while((n=source.Read(chunk,0,chunk.Length))>0){
+                    if(n!=chunk.Length)Array.Resize(ref chunk,n);
+                    writer.WriteBytes(chunk);
+                }
+                var save=writer.StoreAsync();
+                while(save.Status==Windows.Foundation.AsyncStatus.Started)System.Threading.Thread.Sleep(2);
+                save.GetResults();writer.DetachStream();stream.Seek(0);
+            }
+            using(var model=LearningModel.LoadFromStream(RandomAccessStreamReference.CreateFromStream(stream)))
+            using(var session=new LearningModelSession(model,new LearningModelDevice(LearningModelDeviceKind.Cpu))){
+                string[] alphabet=model.Metadata["character"].TrimEnd('\n','\r').Split('\n');
+                if(alphabet.Length!=6623)return original;
+                var rows=new List<Row>();
+                var timer=System.Diagnostics.Stopwatch.StartNew();
+                foreach(var line in bands){
+                    string value=timer.ElapsedMilliseconds<1700?Predict(session,alphabet,input,w,line,bg):null;
+                    var row=new Row();
+                    int oldLength=0;foreach(var token in line.old)oldLength+=token.text.Length;
+                    if(!String.IsNullOrEmpty(value)&&value.Length>=oldLength*.72)
+                        row.Add(new Token(line.x,line.y,line.r,line.b,value));
+                    else foreach(var token in line.old)row.Add(token);
+                    if(row.words.Count!=0)rows.Add(row);
+                }
+                return rows.Count==0?original:TextReader.Order(rows);
+            }
+        }
+    }
+}
+#endif

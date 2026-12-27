@@ -85,9 +85,13 @@ struct Flow {
             float x=i+.5f-cx,y=j+.5f-cy;
             float ax=positive(fabsf(x)-flatX),ay=positive(fabsf(y)-flatY);
             float q=(ax*ax+ay*ay)*inv*inv;if(q>=1)continue;
+            // Preserve a native-pixel reading area inside moving glass. Only
+            // the curved edge refracts the label. Never resample its center.
+            if(overInk&&q<=.16f)continue;
             float nx=copysignf(ax*inv,x),ny=copysignf(ay*inv,y);
             float shell=smooth((q-.092f)*1.56f);
             float coverage=1-smooth((q-.53f)*2.128f);
+            if(overInk)coverage*=smooth((q-.16f)*3.6f);
             float bend=overInk?(.16f+4.35f*shell)*amplitude:(.45f+3.45f*shell)*amplitude;
             float sx=i+coverage*(-nx*bend-x*xSlope+vx*amplitude*.9f);
             float sy=j+coverage*(-ny*bend-y*force*(overInk?.098f:.055f)+vy*amplitude*.9f);
