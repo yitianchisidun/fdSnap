@@ -52,8 +52,9 @@ int editorChecks(bool interactive=false,bool demo=false){
             displays[0]={frame.bounds(),96};displayCount=1;
             lastArea.record();
             POINT pos{};GetCursorPos(&pos);ScreenToClient(screen,&pos);
-            beginSelection(pos);waitingPreview=true;SetTimer(screen,previewTimer,85,nullptr);
-            InvalidateRect(screen,nullptr,FALSE);
+            beginSelection(pos,Keys::chord(VK_F7,GetKeyState(VK_MENU)<0?MOD_ALT:0));
+            RedrawWindow(screen,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW|RDW_NOERASE);
+            initialPreview(screen,pos);
         };
         ShowWindow(screen,SW_SHOWNORMAL);SetForegroundWindow(screen);SetFocus(screen);
         MSG msg{};
@@ -62,7 +63,7 @@ int editorChecks(bool interactive=false,bool demo=false){
                 POINT at{248,124};ClientToScreen(screen,&at);HMENU m=trayMenu();
                 Popup::show(m,TPM_RIGHTBUTTON|TPM_RETURNCMD,at.x,at.y,screen);DestroyMenu(m);continue;
             }
-            if(msg.hwnd==screen&&msg.message==WM_KEYDOWN&&msg.wParam==VK_F7&&!editor){preview();continue;}
+            if(msg.hwnd==screen&&(msg.message==WM_KEYDOWN||msg.message==WM_SYSKEYDOWN)&&msg.wParam==VK_F7&&!editor){preview();continue;}
             if(msg.message==WM_KEYDOWN&&msg.wParam==VK_F8&&!editor){
                 ShowWindow(screen,SW_HIDE);showSettings(true);ShowWindow(screen,SW_SHOWNOACTIVATE);continue;
             }

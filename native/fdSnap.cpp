@@ -498,8 +498,12 @@ BOOL CALLBACK enumTarget(HWND window,LPARAM){
     return TRUE;
 }
 bool bypassSnap(){
-    if(shortcutHeld&&!Keys::down(Keys::Bypass))shortcutHeld=false;
-    return bypassPressed||(!shortcutHeld&&Keys::down(Keys::Bypass));
+    // Only sample the configured gesture during a preview. A queued
+    // GetKeyState can still report Alt after activation moved to this window.
+    UINT vk=Keys::items[Keys::Bypass].value;
+    if(!testing)bypassPressed=vk&&(GetAsyncKeyState(int(vk))&0x8000)!=0;
+    if(!bypassPressed)shortcutHeld=false;
+    return bypassPressed&&!shortcutHeld;
 }
 RECT target(POINT p,int steps=0){
     auto& path=pathUnderMouse;
@@ -520,11 +524,22 @@ RECT target(POINT p,int steps=0){
             }
             break;
         }
-        if(!path.count)return {};
+        // Shell surfaces and some custom hosts have no eligible HWND.
+        // Probe only the frozen monitor under the pointer, never the gap
+        // between displays. Empty wallpaper must stay dim.
+        bool visualOnly=!path.count;
+        if(visualOnly){
+            if(windowsOnly||!frame.pixels)return {};
+            RECT monitor=displayFor(p).area,bounds=frame.bounds(),clip{};
+            if(!IntersectRect(&clip,&monitor,&bounds)||!PtInRect(&clip,p))return {};
+            RECT surface=elementAt(nullptr,p,clip,&path);
+            TextSnap::append(path,p,surface);
+            if(path.count<2){path={};return {};}
+        }
         path.at=windowsOnly?0:path.count-1;
         if(!windowsOnly&&path.paragraph>=0)path.at=path.paragraph;
         else if(!windowsOnly&&path.compact&&path.at>0)path.at--;
-        else if(!windowsOnly&&!explicitScope&&path.at&&path.line<0){
+        else if(!visualOnly&&!windowsOnly&&!explicitScope&&path.at&&path.line<0){
             // A full-height document host should not steal the surrounding
             // window. Smaller targets inside it still win automatically.
             RECT outer=path.level[0],inner=path.level[path.at];
@@ -540,11 +555,17 @@ RECT target(POINT p,int steps=0){
 void refreshOutline(HWND w,RECT a);
 void updatePreview(HWND w,POINT p,int steps=0){
     if(selected||fullMode||dragKind||!frame.dc)return;
-    waitingPreview=false;
     borderDpi=displayFor(p).dpi;
     RECT next=target(p,steps);
     if(EqualRect(&next,&region))return;
     refreshOutline(w,region);region=next;refreshOutline(w,region);
+}
+void initialPreview(HWND w,POINT cursor){
+    if(!snap||selected||dragKind||fullMode||!frame.dc)return;
+    pointerPx=cursor;
+    updatePreview(w,cursor);
+    // Do not wait on mouse input or an idle timer for the first outline.
+    if(!testing&&!IsRectEmpty(&region))UpdateWindow(w);
 }
 int buttonWidth=40,savedButtonWidth=40;
 int toolDpi=96,savedToolDpi=96,grip=24;
@@ -1105,7 +1126,7 @@ void recallArea(HWND w){
     InvalidateRect(w,nullptr,FALSE);
 }
 namespace Delay {void cancel();}
-void capture(bool fromHotkey=false,bool recall=false){
+void capture(UINT launchChord=0,bool recall=false){
     Delay::cancel();
     if(recording)return;
     if(IsWindowVisible(screen)||saving)return;
@@ -1128,20 +1149,18 @@ void capture(bool fromHotkey=false,bool recall=false){
     }
     numTargets=0;EnumWindows(enumTarget,0);
     if(!loadIcons(true)){closeCapture();say(host,L"截图工具图标加载失败，请重新下载完整程序。");return;}
-    POINT p;GetCursorPos(&p);
-    beginSelection({p.x-originX,p.y-originY});
+    POINT p{originX,originY};GetCursorPos(&p);
+    beginSelection({p.x-originX,p.y-originY},launchChord);
     SetWindowPos(screen,HWND_TOPMOST,originX,originY,width,height,SWP_SHOWWINDOW);
     SetForegroundWindow(screen);SetFocus(screen);RedrawWindow(screen,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW|RDW_NOERASE);
-    // An activation chord may still include the temporary bypass key.
-    shortcutHeld=fromHotkey&&Keys::down(Keys::Bypass);
     if(recall){
         recallArea(screen);
         if(fullMode==recalledRegion)return;
     }
-    if(snap){
-        waitingPreview=true;
-        if(!SetTimer(screen,previewTimer,85,nullptr))updatePreview(screen,pointerPx);
-    }
+    // The dimmed first frame has been presented. The cursor may have
+    // moved during capture, before the overlay could receive WM_MOUSEMOVE.
+    GetCursorPos(&p);
+    initialPreview(screen,{p.x-originX,p.y-originY});
 }
 
 void brush(POINT p){
@@ -1312,11 +1331,6 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
         if(m==WM_KEYDOWN||m==WM_MOUSEWHEEL||m==WM_RBUTTONUP)return 0;
     }
     if(m==WM_DISPLAYCHANGE||m==WM_CLOSE||m==WM_CANCELMODE){if(m!=WM_CANCELMODE||dragKind)closeCapture();return 0;}
-    if(m==WM_TIMER&&key==previewTimer){
-        KillTimer(w,previewTimer);
-        if(waitingPreview&&!Ink::picking)updatePreview(w,pointerPx);
-        return 0;
-    }
     if(m==WM_TIMER&&key==7){animateStep();return 0;}
     if(m==WM_TIMER&&key==1){recognizeLater();return 0;}
     if(saving||!frame.dc)return DefWindowProcW(w,m,key,lp);
@@ -1383,7 +1397,7 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
         if(id==Keys::Snap){
             windowsOnly=pathUnderMouse.count>1?pathUnderMouse.at>0:!windowsOnly;
             explicitScope=true;
-            fullMode=0;pathUnderMouse={};waitingPreview=false;region=target(pointerPx);
+            fullMode=0;pathUnderMouse={};region=target(pointerPx);
             borderDpi=displayFor(pointerPx).dpi;InvalidateRect(w,nullptr,FALSE);return 0;
         }
         if(id==Keys::Palette||id==Keys::Sample){
@@ -1469,7 +1483,7 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
         else if(!selected||!PtInRect(&region,p)){
             if(changed)return 0;
             if(!fullMode&&(selected||!PtInRect(&region,p)||bypassSnap()))region=target(p);
-            // No wheel or timer input from preview may change a confirmed selection.
+            // Clear preview-only gesture state before manual selection.
             resetPreview();
             fullMode=0;manualDrag=false;manualBar=false;imageEdit={};tool=Move;
             dragKind=1;selected=false;freeText();
@@ -1702,7 +1716,7 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     if(Stitch::control&&(m==WM_HOTKEY||(m==WM_COMMAND&&(wp==kStart||wp==kRecall||wp==kDelay||wp==kSetup||wp==510)))){SetForegroundWindow(Stitch::control);return 0;}
     if(m==WM_HOTKEY){
         for(int i=0;i<Keys::Stop;i++)if(Keys::globals[i].active&&wp==UINT(Keys::globals[i].id)){
-            if(i==Keys::Start)capture(true);
+            if(i==Keys::Start)capture(Keys::chord(HIWORD(lp),LOWORD(lp)));
             else if(i==Keys::DelayShot)Delay::toggle();
             else if(!IsWindowVisible(screen)){
                 if(i==Keys::Paste)Pins::paste();else Pins::toggle();
@@ -1714,7 +1728,7 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     if(m==WM_COMMAND){
         if(wp==kCancelDelay)Delay::cancel();
         if(wp==kDelay&&!Delay::deadline)Delay::toggle();
-        if(wp==kStart||wp==kRecall)capture(false,wp==kRecall);if(wp==kSetup)showSettings(true);if(wp==kOpenFolder)openSaveFolder(w);
+        if(wp==kStart||wp==kRecall)capture(0,wp==kRecall);if(wp==kSetup)showSettings(true);if(wp==kOpenFolder)openSaveFolder(w);
         if(wp==511)Pins::paste();if(wp==512)Pins::toggle();if(wp==513)Pins::clear();if(wp==514)Pins::recall();
         if(wp==510){Pref::page=6;showSettings();}if(wp==kExit)PostMessageW(w,WM_CLOSE,0,0);return 0;
     }

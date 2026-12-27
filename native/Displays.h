@@ -4,7 +4,6 @@ Display displays[64]{};
 int displayCount=0,borderDpi=96,fullMode=0,wheelDelta=0;
 POINT pointerPx{};
 bool windowsOnly=false,explicitScope=false,manualDrag=false;
-constexpr UINT_PTR previewTimer=13;
 // Root first. Give the wheel a stable path rather than probing a new target
 // at every notch. A control can have many host HWNDs with the same bounds.
 struct SnapPath{
@@ -31,10 +30,15 @@ struct SnapPath{
         return abs(anchor.x-p.x)<=margin&&abs(anchor.y-p.y)<=margin;
     }
 } pathUnderMouse;
-bool bypassPressed=false,shortcutHeld=false,waitingPreview=false;
+bool bypassPressed=false,shortcutHeld=false;
 void resetPreview(){
-    pathUnderMouse={};bypassPressed=shortcutHeld=waitingPreview=false;
-    if(screen)KillTimer(screen,previewTimer);
+    pathUnderMouse={};bypassPressed=shortcutHeld=false;
+}
+bool launchUsesBypass(UINT chord){
+    UINT key=Keys::items[Keys::Bypass].value;
+    if(!key||!chord)return false;
+    UINT mod=key==VK_MENU?MOD_ALT:key==VK_CONTROL?MOD_CONTROL:key==VK_SHIFT?MOD_SHIFT:0;
+    return key==(chord&255)||((chord>>8)&mod)!=0;
 }
 HWND owners[512]{};
 using DpiReader=HRESULT(WINAPI*)(HMONITOR,int,UINT*,UINT*);
@@ -89,8 +93,12 @@ struct RegionMemory {
         return true;
     }
 } lastArea;
-void beginSelection(POINT p){
-    resetPreview();pointerPx=p;selected=manualDrag=false;explicitScope=windowsOnly=false;fullMode=wheelDelta=0;
+void beginSelection(POINT p,UINT launchChord=0){
+    resetPreview();
+    // The hotkey is delivered before the overlay takes focus. Its modifier
+    // can still be down or its key-up can belong to the previous window.
+    shortcutHeld=launchUsesBypass(launchChord);
+    pointerPx=p;selected=manualDrag=false;explicitScope=windowsOnly=false;fullMode=wheelDelta=0;
     region={};borderDpi=displayFor(p).dpi;imageEdit={};
 }
 // In a custom-drawn view, sample changes between neighbours rather than

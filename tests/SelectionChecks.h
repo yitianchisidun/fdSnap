@@ -18,8 +18,43 @@ int selectionChecks(){
     targets[0]=displays[1].area;numTargets=1;
     beginSelection({1030,284});
     if(windowsOnly||explicitScope||!IsRectEmpty(&region))return 425;
-    waitingPreview=true;captureProc(screen,WM_TIMER,previewTimer,0);
-    if(selected||waitingPreview||!EqualRect(&region,&tile))return 426;
+    initialPreview(screen,pointerPx);
+    if(selected||!EqualRect(&region,&tile))return 426;
+    // Before any pointer event, the activation modifier must not disable
+    // snapping. Its release may be delivered before or after focus changes.
+    const UINT bypasses[]={VK_MENU,VK_CONTROL,VK_SHIFT,VK_SPACE};
+    const UINT triggers[]={Keys::chord('A',MOD_ALT),Keys::chord('J',MOD_CONTROL|MOD_SHIFT),
+        Keys::chord('D',MOD_SHIFT),Keys::chord(VK_SPACE,MOD_CONTROL)};
+    for(int i=0;i<4;i++){
+        Keys::items[Keys::Bypass].value=bypasses[i];
+        beginSelection({1030,284},triggers[i]);bypassPressed=true;
+        initialPreview(screen,pointerPx);
+        if(!shortcutHeld||selected||!EqualRect(&region,&tile)||words||workerBusy)return 830;
+        captureProc(screen,WM_SYSKEYDOWN,bypasses[i],1LL<<30);
+        if(!EqualRect(&region,&tile))return 831;
+        captureProc(screen,WM_SYSKEYUP,bypasses[i],0);
+        if(shortcutHeld||!EqualRect(&region,&tile))return 832;
+        captureProc(screen,WM_KEYDOWN,bypasses[i],0);
+        if(!IsRectEmpty(&region))return 833;
+        captureProc(screen,WM_KEYUP,bypasses[i],0);
+        if(selected||!EqualRect(&region,&tile))return 834;
+    }
+    Keys::items[Keys::Bypass].value=VK_MENU;
+    beginSelection({701,2},Keys::chord('A',MOD_ALT));
+    initialPreview(screen,{1030,284});
+    if(shortcutHeld||selected||!EqualRect(&region,&tile)||pointerPx.x!=1030)return 835;
+    beginSelection({1030,284},Keys::chord('J',MOD_CONTROL));bypassPressed=true;
+    initialPreview(screen,pointerPx);
+    if(!IsRectEmpty(&region))return 836;
+    captureProc(screen,WM_SYSKEYUP,VK_MENU,0);
+    if(selected||!EqualRect(&region,&tile))return 837;
+    numTargets=0;
+    beginSelection({1030,284});initialPreview(screen,pointerPx);
+    if(selected||!EqualRect(&region,&tile))return 838;
+    beginSelection({90,30});initialPreview(screen,pointerPx);
+    if(!IsRectEmpty(&region))return 839;
+    numTargets=1;
+    beginSelection({1030,284});initialPreview(screen,pointerPx);
     captureProc(screen,WM_KEYDOWN,VK_TAB,0);
     if(!windowsOnly||!EqualRect(&region,&targets[0]))return 123;
     captureProc(screen,WM_KEYDOWN,VK_TAB,0);
@@ -151,10 +186,10 @@ int selectionChecks(){
     displays[0].dpi=120;if(lastArea.fits())return 707;displays[0].dpi=144;
     displays[1].area.bottom--;if(lastArea.fits())return 708;displays[1].area.bottom++;
     displayCount--;if(lastArea.fits())return 709;displayCount++;
-    beginSelection({900,250});waitingPreview=true;
+    beginSelection({900,250});
     recallArea(screen);mouse(WM_MOUSEMOVE,240,272);
-    captureProc(screen,WM_TIMER,previewTimer,0);
-    if(selected||waitingPreview||fullMode!=recalledRegion||!EqualRect(&region,&previousArea))return 710;
+    initialPreview(screen,pointerPx);
+    if(selected||fullMode!=recalledRegion||!EqualRect(&region,&previousArea))return 710;
     paint();StringCchCopyW(sample.path,kMax,L"fdSnap-recall.png");if(!writePng(&sample))return 711;
     captureProc(screen,WM_KEYDOWN,VK_ESCAPE,0);
     if(selected||fullMode||!frame.dc||!lastArea.fits())return 712;
