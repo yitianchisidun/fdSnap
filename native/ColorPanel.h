@@ -142,11 +142,17 @@ void dismiss(bool apply){
         }
         if(appearance)Theme::select(index);
     }
+    if(parent==screen&&covering&&apply)Marks::clearFocus();
+    const bool editingInk=parent==screen&&!appearance&&!covering;
     bool restore=GetForegroundWindow()==w||GetForegroundWindow()==parent;
     dialog=nullptr;shown=false;picking=false;
     if(GetCapture()==w)ReleaseCapture();
     DestroyWindow(w);release();
     if(IsWindow(parent)){
+        if(editingInk&&apply){
+            Marks::detachedColor=false;
+            if(!editor)Marks::apply(106);
+        }
         if(parent==screen&&editor)Draft::update(true);
         InvalidateRect(parent,nullptr,FALSE);
         if(restore)SetFocus(parent==screen&&editor?editor:parent);
@@ -561,6 +567,12 @@ void show(HWND parent,POINT anchor,bool sample,bool mask,bool theme){
     optical=glass&&Popup::allowed();covering=mask;appearance=theme;
     int slot=theme?hi(0,Theme::slot):mask?active(true):markInk;
     owner=parent;CopyMemory(draft,theme?Theme::colors:mask?covers:wells,sizeof draft);
+    if(parent==screen&&!theme&&!mask&&(Marks::focused()||Marks::typing>=0)){
+        U paint=Marks::focused()?Marks::items[Marks::focus].color:
+            Marks::detachedColor?Marks::items[Marks::typing].color:wells[markInk];
+        for(int i=0;i<6;i++)if(wells[i]==paint){slot=i;break;}
+        draft[slot]=paint;
+    }
     select(slot<0?maskIndex:slot);
     if(sample){beginSample();return;}
     paint();

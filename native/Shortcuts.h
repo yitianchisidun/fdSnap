@@ -51,6 +51,10 @@ constexpr UINT chord(UINT key,UINT mods=0){return key|(mods<<8);}
     X(Undo,L"撤销",2,After,'Z',2) \
     X(Redo,L"重做",2,After,'Y',2) \
     X(Again,L"重做（备用）",2,After,'Z',6) \
+    X(NextMark,L"选中下一个标注",2,Edit,VK_TAB,0) \
+    X(PrevMark,L"选中上一个标注",2,Edit,VK_TAB,4) \
+    X(DeleteMark,L"删除所选标注",2,Edit,VK_DELETE,0) \
+    X(EditMark,L"编辑所选标注",2,Edit,VK_F2,0) \
     X(Finish,L"输入时确认文字",2,Typing,VK_RETURN,2) \
     X(CancelText,L"输入时取消",2,Typing,VK_ESCAPE,0) \
     X(NewLine,L"输入时换行",2,Typing,VK_RETURN,0) \
@@ -249,7 +253,7 @@ void read(LPCWSTR filename){
     }
     // An older profile can already use one of the new chords. Keep the
     // existing binding, even if it belongs to a global command.
-    const int added[]={PinZoomIn,PinZoomOut,PinReset,Recall,DelayShot,Single,PinSingle,Search};
+    const int added[]={PinZoomIn,PinZoomOut,PinReset,Recall,DelayShot,Single,PinSingle,Search,NextMark,PrevMark,DeleteMark,EditMark};
     for(int i:added){
         auto& b=items[i];
         if(b.value==b.initial&&duplicate(i,b.value)!=None&&

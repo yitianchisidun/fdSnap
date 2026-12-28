@@ -1,6 +1,7 @@
 #pragma once
 // A native edit control owns the text store, undo and IME. The parent owns
 // every visible pixel and all hit testing, including the floating controls.
+namespace Marks {U textColor();}
 namespace Draft {
 WNDPROC original=nullptr;
 IDWriteTextLayout* layout=nullptr;
@@ -88,7 +89,7 @@ void update(bool force=false){
     outline=draftRect;InflateRect(&outline,pad,pad);
     overflow=!valid||metrics.height>limitH+.5f||metrics.width>maxW+.5f;
     if(int64_t(width)*height>8388608||!draftImage.take(frame,draftRect)||
-       (*text&&(!valid||!typeLayer.paragraph(draftImage,draftImage.bounds(),text,size,Ink::current(),layout)))){
+       (*text&&(!valid||!typeLayer.paragraph(draftImage,draftImage.bounds(),text,size,Marks::textColor(),layout)))){
         overflow=true;draftImage.clear();
     }
     GdiFlush();refreshGlass(old);invalidate();updating=false;
@@ -161,21 +162,41 @@ void track(POINT p,bool up){
     if(up){moving=selecting=false;if(GetCapture()==screen)ReleaseCapture();}
 }
 }
-bool checkpoint(){return Marks::begin();}
+namespace Marks {
+U textColor(){
+    return typing>=0&&detachedColor&&!Ink::dialog?items[typing].color:Ink::current();
+}
+bool writeText(){
+    int id=typing<0?count:typing;
+    if(id>=capacity||Draft::overflow||!draftImage.dc)return false;
+    Object o;o.kind=Caption;o.color=textColor();o.size=txtSize;
+    o.a={draftRect.left,draftRect.top};o.b={draftRect.right,draftRect.bottom};o.clip=region;
+    o.data.ptr=new Payload;
+    size_t bytes=(lstrlenW(Draft::text)+1)*sizeof(WCHAR);
+    o.data.ptr->text=(WCHAR*)HeapAlloc(GetProcessHeap(),0,bytes);
+    if(!o.data.ptr->text)return false;
+    CopyMemory(o.data.ptr->text,Draft::text,bytes);
+    if(typing>=0&&same(o,items[id])&&!wcscmp(o.data.ptr->text,items[id].data.ptr->text))
+        return compose(items[id].damage());
+    return commit(id,o);
+}
+}
 bool commitText(bool accept){
     if(!editor)return true;
-    if(accept){
-        Draft::update();
-        if(*Draft::text){
-            if(Draft::overflow||!draftImage.dc||!checkpoint()){
-                if(!testing)say(screen,L"文字超出选区或无法绘制，请减小字号或缩短内容后重试。");
-                SetFocus(editor);return false;
-            }
-            if(!BitBlt(frame.dc,draftRect.left,draftRect.top,draftImage.w,draftImage.h,draftImage.dc,0,0,SRCCOPY))return false;
-            GdiFlush();
-        }
+    if(accept)Draft::update();
+    int id=Marks::typing;
+    bool ok=true;
+    if(accept&&*Draft::text)ok=Marks::writeText();
+    else if(id>=0)ok=accept?Marks::commit(id,{}):Marks::compose(Marks::items[id].damage());
+    if(!ok){
+        if(!testing)say(screen,L"文字超出选区或无法绘制，请减小字号或缩短内容后重试。");
+        SetFocus(editor);return false;
     }
-    Draft::discard();SetFocus(screen);InvalidateRect(screen,nullptr,FALSE);
+    if(id>=0){
+        if(!accept){txtSize=Marks::priorFont;markInk=Marks::priorInk;}
+        Marks::typing=-1;Marks::detachedColor=false;
+    }
+    Draft::discard();Marks::refresh();SetFocus(screen);InvalidateRect(screen,nullptr,FALSE);
     return true;
 }
 LRESULT CALLBACK inputProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
@@ -204,6 +225,12 @@ LRESULT CALLBACK inputProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
         if(id==Keys::Finish||id==Keys::CancelText){commitText(id==Keys::Finish);return 0;}
         if(id==Keys::NewLine||id==Keys::ExtraLine){SendMessageW(w,EM_REPLACESEL,TRUE,(LPARAM)L"\r\n");return 0;}
     }
+    // The native multiline EDIT does not consistently implement Select All.
+    // Preserve the usual text shortcut without triggering screen selection.
+    if(msg==WM_CHAR&&!Draft::composing&&wp==1){
+        if(Keys::match(Keys::Typing,Keys::chord('A',MOD_CONTROL))==Keys::None)SendMessageW(w,EM_SETSEL,0,-1);
+        return 0;
+    }
     if(msg==WM_CHAR&&!Draft::composing&&(wp==VK_RETURN||wp==VK_ESCAPE))return 0;
     LRESULT result=CallWindowProcW(Draft::original,w,msg,wp,lp);
     if(w==editor){
@@ -230,4 +257,26 @@ void addText(POINT p){
     SendMessageW(editor,EM_SETLIMITTEXT,2047,0);
     Draft::original=(WNDPROC)SetWindowLongPtrW(editor,GWLP_WNDPROC,(LONG_PTR)inputProc);
     ShowWindow(editor,SW_SHOWNOACTIVATE);SetFocus(editor);Draft::update();
+}
+namespace Marks {
+void reopen(int id,const POINT* at){
+    if(id<0||editor||items[id].kind!=Caption)return;
+    auto& o=items[id];
+    if(!compose(o.damage(),id,{})){warn();return;}
+    clearFocus();typing=id;priorFont=txtSize;priorInk=markInk;detachedColor=true;
+    txtSize=o.size;
+    for(int i=0;i<6;i++)if(palette[i]==o.color){markInk=i;detachedColor=false;break;}
+    if(tool!=TextTool){hidePanel();tool=TextTool;}
+    if(!panel.dc)showPanel();
+    addText(o.a);
+    if(!editor){
+        compose(o.damage());typing=-1;detachedColor=false;txtSize=priorFont;markInk=priorInk;return;
+    }
+    SetWindowTextW(editor,o.data.ptr->text);
+    Draft::update(true);
+    int pos=at?Draft::hit(*at):GetWindowTextLengthW(editor);
+    SendMessageW(editor,EM_SETSEL,pos,pos);
+    if(panel.dc)avoidPanel(o,false);
+    InvalidateRect(screen,nullptr,FALSE);
+}
 }

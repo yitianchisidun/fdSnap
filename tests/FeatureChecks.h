@@ -508,8 +508,8 @@ int featureChecks(){
     GdiFlush();if((sample.pixels[0]&0xffffff)!=0xff3355)return 156;
     sample.clear();
     if(Pins::count||Pins::pixels||IsWindow(w))return 148;
-    for(int i=0;i<35;i++)if(!Marks::begin())return 149;
-    if(Marks::older.n>15)return 150;
+    for(int i=0;i<75;i++)if(!Marks::commit(0,Marks::items[0]))return 149;
+    if(Marks::older.n!=Marks::undoDepth)return 150;
     closeCapture();DestroyWindow(screen);screen=nullptr;
     return 0;
 }

@@ -1,6 +1,10 @@
 #pragma once
 // Selection chrome exists only on the preview DIB.
-bool steadySelection(){return selected&&(!dragKind||dragKind==4);}
+namespace Marks {
+constexpr int objectDrag=7;
+bool occludesBadge(const RECT& box);
+}
+bool steadySelection(){return selected&&(!dragKind||dragKind==4||dragKind==Marks::objectDrag);}
 void selectionOutline(Graphics& g){
     const int w=wid(region),h=hgt(region);
     if(w<=0||h<=0||region.left<0||region.top<0||region.right>frame.w||region.bottom>frame.h)return;
@@ -82,7 +86,7 @@ RECT sizeBox(){
         if(box.bottom>a.bottom-4)continue;
         if(steadySelection()){
             RECT pad=box,hit{};InflateRect(&pad,6,6);
-            if(IntersectRect(&hit,&pad,&bar)||(panel.dc&&IntersectRect(&hit,&pad,&pane)))continue;
+            if(Marks::occludesBadge(pad)||IntersectRect(&hit,&pad,&bar)||(panel.dc&&IntersectRect(&hit,&pad,&pane)))continue;
         }
         return box;
     }
