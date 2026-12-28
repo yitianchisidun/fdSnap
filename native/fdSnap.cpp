@@ -1099,7 +1099,9 @@ int panelControl(POINT pt,HDC dc=nullptr){
         else sizes(0,L"字号",64,Marks::widthFor(64,txtSize),12,96);
         palette(63);
         if(dc&&tool==TextTool){
-            WCHAR help[200];StringCchPrintfW(help,200,L"%s 换行    %s 完成    拖动边框移动",
+            WCHAR help[200];
+            if(!editor)StringCchCopyW(help,200,L"点空白处添加文字，点已有标注改字");
+            else StringCchPrintfW(help,200,L"%s 换行    %s 完成    拖动边框移动",
                 Keys::Label(Keys::NewLine).text,Keys::Label(Keys::Finish).text);
             menuLabel({9,81,337,104},help,12,dark?0xe7e7ec:0x40444c,false,DT_CENTER);
         }
@@ -1421,6 +1423,9 @@ void command(int cmd,POINT p){
         if(!commitText(cmd!=Cancel))return;
     }
     if(cmd==Undo){stepAnnotation(false);return;}
+    if(cmd==TextTool&&Marks::focused()&&Marks::items[Marks::focus].kind==Marks::Caption){
+        Marks::reopen(Marks::focus);return;
+    }
     if(Marks::focused()&&cmd!=Marks::toolFor(Marks::items[Marks::focus]))Marks::clearFocus();
     float prior=panelMotion.position(opticsNow());
     if(panel.dc&&tool==cmd){dismissPanel();redrawPart(bar);return;}
@@ -1766,14 +1771,19 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
         }
         if(dragKind)return 0;
         hotEdge=edgeAt(p);
+        // Finish a different draft first, then hit-test this very click
+        // against the updated annotation list before starting a new box.
+        if(!hotEdge&&editor){
+            bool emptyOverText=Marks::typing<0&&!Draft::composing&&!*Draft::text&&Marks::captionAt(p);
+            if(!emptyOverText&&Draft::start(p))return 0;
+            if(!commitText(true))return 0;
+        }
         if(!editor&&!Keys::down(Keys::Carry,key)){
             auto hit=Marks::pick(p);
             if(hit.index>=0&&(!hotEdge||hit.part!=Marks::body)){Marks::grab(hit,p);return 0;}
         }
         Marks::clearFocus();
         if(!hotEdge){
-            if(editor&&Draft::start(p))return 0;
-            if(editor&&!commitText(true))return 0;
             bool editing=selected&&PtInRect(&region,p)&&tool>=ShapeTool&&tool<=TextTool;
             if(!editing)hidePanel();
         }
@@ -1883,7 +1893,9 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
             }
             if(b<0&&!Keys::down(Keys::Carry,key)){
                 auto hit=Marks::pick(p);
-                if(hit.index>=0&&(!edge||hit.part!=Marks::body)){SetCursor(LoadCursorW(nullptr,Marks::cursor(hit.part)));return 0;}
+                if(hit.index>=0&&(!edge||hit.part!=Marks::body)){
+                    SetCursor(LoadCursorW(nullptr,Marks::editsCaption(hit)?IDC_IBEAM:Marks::cursor(hit.part)));return 0;
+                }
             }
             SetCursor(LoadCursorW(nullptr,b>=0?IDC_HAND:edge?((edge&3)&&(edge&12)?((edge==5||edge==10)?IDC_SIZENWSE:IDC_SIZENESW):edge&3?IDC_SIZEWE:IDC_SIZENS):
                 selected&&(tool==TextTool||(tool==Move&&wordAt(p)>=0))?IDC_IBEAM:IDC_CROSS));

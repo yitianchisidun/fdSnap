@@ -2,7 +2,7 @@
 namespace Marks {
 constexpr int body=16,firstTip=17,lastTip=18;
 int handle=0;
-bool moved=false;
+bool moved=false,editOnClick=false;
 Object preview;
 POINT anchor{};
 bool occludesBadge(const RECT& box){
@@ -103,6 +103,16 @@ template<class Visit> void handles(const Object& o,Visit visit){
     }
 }
 struct Hit {int index=-1,part=0;};
+bool captionAt(POINT p){
+    if(!PtInRect(&region,p))return false;
+    for(int i=count-1;i>=0;i--)
+        if(i!=typing&&items[i].kind==Caption&&hit(items[i],p,false))return true;
+    return false;
+}
+bool editsCaption(Hit h){
+    return h.index>=0&&h.part==body&&items[h.index].kind==Caption&&
+           (tool==TextTool||(tool==Move&&h.index==focus));
+}
 Hit pick(POINT p){
     if(!editable()||!PtInRect(&region,p))return {};
     if(focused()){
@@ -279,6 +289,9 @@ Object transform(const Object& o,POINT p){
     return v;
 }
 void grab(Hit hit,POINT p){
+    // Remember the selection before choose(). In Move, the first click
+    // selects and a second click edits. A drag is always a move.
+    editOnClick=editsCaption(hit);
     choose(hit.index);preview=items[focus];
     handle=hit.part;anchor=p;moved=false;dragKind=objectDrag;
     SetCapture(screen);SetCursor(LoadCursorW(nullptr,cursor(handle)));
@@ -290,13 +303,14 @@ void release(bool cancel){
             if(!compose(damage(items[focus],preview)))warn();
         }else if(!commit(focus,preview,true))warn();
     }
-    handle=dragKind=0;preview={};
+    handle=dragKind=0;preview={};editOnClick=false;
     if(GetCapture()==screen)ReleaseCapture();
     refresh();avoidSelection();redrawPart(items[focus].damage());
 }
 void reopen(int id,const POINT* at=nullptr);
 void track(POINT p,bool up){
-    if(!moved&&(abs(p.x-anchor.x)>=2||abs(p.y-anchor.y)>=2)){
+    int threshold=preview.kind==Caption&&handle==body?hi(3,pad()/2):2;
+    if(!moved&&(abs(p.x-anchor.x)>=threshold||abs(p.y-anchor.y)>=threshold)){
         moved=true;
         if(panel.dc)redrawPart(pane);
     }
@@ -310,7 +324,7 @@ void track(POINT p,bool up){
         }
     }
     if(up){
-        bool editText=!moved&&handle==body&&tool==TextTool&&preview.kind==Caption;
+        bool editText=!moved&&editOnClick;
         release(false);
         if(editText)reopen(focus,&p);
     }
