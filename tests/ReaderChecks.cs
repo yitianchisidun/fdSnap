@@ -27,6 +27,12 @@ internal static class ReaderChecks {
         var row=new Row();row.Add(new Token(x,y,x+45,y+14,label));return row;
     }
     static void CheckLayout(){
+        double tilt=2.3*Math.PI/180;
+        var mapped=TextReader.Project(1579,950,80,15,1920,1080,Math.Cos(tilt),Math.Sin(tilt),"125");
+        if(mapped==null||mapped.x!=1561||mapped.y!=974||mapped.r!=1642||mapped.b!=993)
+            throw new Exception("deskewed word position");
+        if(TextReader.Project(-20,1,10,8,100,60,1,0,"offscreen")!=null)
+            throw new Exception("clipped word");
         var a=Line(280,35,"d");a.Add(new Token(10,35,55,49,"b"));
         var input=new List<Row>{a,Line(280,8,"c"),Line(10,10,"a")};
         var result=TextReader.Order(input);
@@ -45,6 +51,10 @@ internal static class ReaderChecks {
         band.r=69;
         if(LocalLines.Delimiters("样本量（份）",band)!="样本量（份）"||
            LocalLines.Delimiters("样本量（份",band)!="样本量（份")throw new Exception("wide or missing pair");
+        var paired=new LocalLines.Band{y=0,b=14,raw="货物（单位)类别",centers=new[]{6,20,31,42,56,67,76,90}};
+        if(LocalLines.Delimiters(paired.raw,paired)!="货物(单位)类别")throw new Exception("mixed bracket width");
+        paired.centers=new[]{6,20,34,48,62,76,90,104};
+        if(LocalLines.Delimiters(paired.raw,paired)!="货物（单位）类别")throw new Exception("wide bracket width");
         var grid=LocalLines.Order(new List<Row>{
             Line(5,10,"图书(册)"),Line(66,10,"费用(元)"),Line(6,39,"19"),Line(65,39,"36.50")});
         if(grid.Count!=4||grid[1].words[0].text!="19"||grid[2].words[0].text!="费用(元)"||
@@ -102,10 +112,315 @@ internal static class ReaderChecks {
                 px,columns,scale,edits,expected.Length,watch.ElapsedMilliseconds);
         }
     }
+    // High-contrast instrument readouts over an unrelated textured scene.
+    // Simulate a fragmented first pass, including a completely missed field.
+    static void SmallFields(){
+#if LOCAL_LINES
+        const int w=450,h=130;
+        var pixels=new byte[w*h*4];
+        using(var bmp=new Bitmap(w,h,PixelFormat.Format32bppArgb)){
+            using(var graphics=Graphics.FromImage(bmp))
+            using(var font=new Font("Microsoft YaHei UI",12,FontStyle.Regular,GraphicsUnit.Pixel)){
+                graphics.Clear(Color.FromArgb(35,51,72));
+                for(int y=0;y<97;y+=4)for(int x=0;x<w;x+=11)
+                    using(var tile=new SolidBrush(Color.FromArgb(30+(x+y)%150,40+(x*7+y)%100,66+(y*5+x)%120)))
+                        graphics.FillRectangle(tile,x,y,11,4);
+                graphics.FillRectangle(Brushes.White,0,97,w,33);
+                graphics.TextRenderingHint=System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+                graphics.DrawString("经度 108.406593    纬度 27.319084",font,Brushes.Black,72,104,StringFormat.GenericTypographic);
+            }
+            var bits=bmp.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+            Marshal.Copy(bits.Scan0,pixels,0,pixels.Length);bmp.UnlockBits(bits);
+        }
+        var native=new List<Row>{Line(10,10,"KEEP"),Line(72,105,"经度 10B")};
+        var result=LocalLines.Read(pixels,w,h,native);
+        var all=new List<string>();
+        foreach(var row in result)foreach(var token in row.words)all.Add(token.text);
+        if(!all.Contains("KEEP")||!all.Contains("108.406593")||!all.Contains("27.319084"))
+            throw new Exception("Missed or inseparable decimal fields: "+String.Join("|",all));
+        Console.WriteLine("PASS mixed backgrounds, small decimal fields and intact unrelated text");
+#endif
+    }
+    // Fixed multilingual and punctuation stress set. Count all non-spacing
+    // characters including substitutions, insertions and deletions.
+    static readonly string[][] Cases={
+        new[]{"中文","春雨过后，远处的山清晰可见。","小窗口可随时移动，双击还原。","累计里程(公里)","编号 37，数量 208 台。"},
+        new[]{"English","Select text and copy it.","Build 2026.08.17 (x64)","local.user+01@example.org","https://example.org/docs?a=1&b=2"},
+        new[]{"Numbers","-73.985656  +40.748433","2025-11-09 12:34:56","0.003750  99.99%  1080.00","1024 × 768  72.5 °C"},
+        new[]{"Symbols","a_b = foo(x[3]);","[OK]  #42  50%  A/B","C++  v1.2.3  {x:42}","3 < 5 && 7 > 2"},
+        new[]{"Math","x + y = 15","(12 - 3) × 4 = 36","a² + b² = c²","3.14 ≤ x ≤ 6.28","α + β = γ"}
+    };
+    static readonly string[][] Extra={
+        new[]{"Mixed","订单 ID 9042 已完成。","文件夹 (测试) 共有 256 个项目","同步成功，明天上午 9:30 再试。","距离 3.28 km，海拔 -12.5 m"},
+        new[]{"Latin","Please check the source text.","Open settings with Alt + S","https://sample.net/a?v=13&k=0","Report_2024-12-08.csv"},
+        new[]{"Values","-0.168374  124.700013","24.75%   3,240.80   10001","2026/03/17  07:08:09","192.168.12.101:8080"},
+        new[]{"Code","if (n != 0) return n;","arr[2] = {15, 28};","a <= b || c >= d","value += 4 * (x - 1)"},
+        new[]{"Algebra","f(x) = x² + 4x + 4","7 × 8 ÷ 2 = 28","2πr = 10π","Δt = t₂ - t₁","15.8 ≥ y > 0"}
+    };
+    static readonly string[][] Validation={
+        new[]{"UI","今天下午有一场团队会议。","正在同步第 13 个文件，请稍候。","记录日期 2026 年 5 月 17 日","请核对发票金额和收件地址。"},
+        new[]{"Text","Search messages by date or sender.","A quiet morning by the river.","Notes from the weekly review","Account settings and preferences"},
+        new[]{"Readouts","-123.804573 +48.015927","17:42:59  2023-06-21","0.0000321   9.7809   78.3%","1600 × 1200   2.75 GB"},
+        new[]{"Operators","2 + 7 = 9","u² + v² = 25","(15 + 6) ÷ 3 = 7","0.25 < t < 3.60"},
+        new[]{"Technical","const id = list[15];","user@example.com","docs/notes-2024.txt","SKU: XQ-4857 (rev.3)"}
+    };
+    static readonly string[][] Confusables={
+        new[]{"Codes","0O0o1IlL","I1l0oO","O0o-1Il-0l1","100101001","loOlI10","Model01","login01","IO0-OL1"},
+        new[]{"Marks","ID O01l-10oI","hello001","00101.001","© 2026","® 2025","mail@foo.io","0 O o 1 I l","© ® @ 0 O"}
+    };
+    static readonly string[][] MixedIds={
+        new[]{"MixedID","设备 O0l-I1o","编号 IOl-101","型号 A0I-L01","B0o1 已完成","第 101 条记录","Code Il1-O0o","OIL-001","0.00101"}
+    };
+    static bool strict;
+    static void Negative(){
+#if LOCAL_LINES
+        const int w=177,h=49;
+        var bytes=new byte[w*h*4];
+        var rng=new Random(49275);
+        for(int trial=0;trial<5;trial++){
+            for(int i=0;i<w*h;i++){
+                byte shade=(byte)(trial==0?255:trial==1?0:trial==2?114+rng.Next(12):
+                    trial==3?(i/w==26?0:255):rng.Next(256));
+                bytes[4*i]=bytes[4*i+1]=bytes[4*i+2]=shade;
+                bytes[4*i+3]=255;
+            }
+            if(MathReader.Read(bytes,w,h)!=null)throw new Exception("spurious formula "+trial);
+            if(trial<3){
+                using(var img=TextReader.Image(bytes,w,h,1)){
+                    if(TextReader.Finish(bytes,w,h,TextReader.Recognize(img),1).Count!=0)
+                        throw new Exception("hallucinated text on blank input");
+                }
+            }
+        }
+        if(MathReader.Read(new byte[8],128,128)!=null||MathReader.Read(bytes,2000,2000)!=null)
+            throw new Exception("invalid formula dimensions");
+        Console.WriteLine("PASS blank, low-contrast noise, line, random noise and malformed formulas");
+#else
+        throw new Exception("Strict checks require the bundled line reader");
+#endif
+    }
+    // A new seed on each run. Inputs are synthetic and generated at run time.
+    static string[][] Unseen(int seed){
+        var random=new Random(seed);
+        var coords=new string[9];coords[0]="Random decimals";
+        for(int i=1;i<coords.Length;i++)
+            coords[i]=String.Format(System.Globalization.CultureInfo.InvariantCulture,
+                "{0}.{1:D6} {2}.{3:D6}",random.Next(-170,170),random.Next(1000000),
+                random.Next(-85,85),random.Next(1000000));
+        return new[]{coords};
+    }
+    static void Coverage(string[][] groups,bool diverse=false,bool degraded=false){
+        bool extra=groups!=Cases;
+        var sizes=diverse?new[]{13,15,19,24}:groups==Confusables?new[]{12,16,18,22}:groups==Validation?new[]{14,18,20}:extra?new[]{13,18,24}:new[]{12,16,21};
+        int total=0,errors=0,exact=0,count=0,regressions=0;
+        foreach(var group in groups){
+            int units=0,edits=0;
+            foreach(int px in sizes){
+                const int w=610;
+                int h=(group.Length-1)*36+14;
+                bool dark=diverse?(px==15||px==24):px==16||px==18;
+                var data=new byte[w*h*4];
+                using(var bmp=new Bitmap(w,h,PixelFormat.Format32bppArgb)){
+                    using(var g=Graphics.FromImage(bmp))
+                    using(var font=new Font(diverse?(px==13?"Consolas":px==15?"Calibri":px==19?"Times New Roman":"Microsoft YaHei UI"):
+                              extra?(px==18?"Arial":"Segoe UI"):"Microsoft YaHei UI",px,FontStyle.Regular,GraphicsUnit.Pixel)){
+                        g.Clear(dark?Color.FromArgb(31,33,38):Color.White);
+                        g.TextRenderingHint=(diverse?px==13:px==12)?System.Drawing.Text.TextRenderingHint.ClearTypeGridFit:
+                            System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                        for(int i=1;i<group.Length;i++)
+                            g.DrawString(group[i],font,dark?Brushes.White:Brushes.Black,12,8+36*(i-1),StringFormat.GenericTypographic);
+                    }
+                    var bits=bmp.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+                    Marshal.Copy(bits.Scan0,data,0,data.Length);bmp.UnlockBits(bits);
+                }
+                if(degraded){
+                    // Reproduce display resampling and subdued ink, independently
+                    // of the application's own preprocessor.
+                    using(var temp=new Bitmap(w,h,PixelFormat.Format32bppArgb)){
+                        using(var g=Graphics.FromImage(temp)){
+                            g.Clear(Color.FromArgb(126,126,126));
+                            g.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                            using(var original=new Bitmap(w,h,PixelFormat.Format32bppArgb)){
+                                var src=original.LockBits(new Rectangle(0,0,w,h),ImageLockMode.WriteOnly,PixelFormat.Format32bppArgb);
+                                Marshal.Copy(data,0,src.Scan0,data.Length);original.UnlockBits(src);
+                                g.DrawImage(original,.4f,.25f,w*.83f,h);
+                            }
+                        }
+                        var output=temp.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+                        Marshal.Copy(output.Scan0,data,0,data.Length);temp.UnlockBits(output);
+                    }
+                    for(int i=0;i<data.Length;i++)if(i%4!=3)data[i]=(byte)(80+data[i]*3/8);
+                }
+                int scale=TextReader.SampleScale(data,w,h);
+                using(var img=TextReader.Image(data,w,h,scale)){
+                    var native=TextReader.Recognize(img);
+                    var first=new string[group.Length-1];
+                    if(native!=null)foreach(var row in TextReader.Rows(native,scale,w,h))foreach(var t in row.words)
+                        first[Math.Min(first.Length-1,(t.y+t.b)/72)]+=t.text;
+                    var rows=TextReader.Finish(data,w,h,native,scale);
+                    var lines=new string[group.Length-1];
+                    foreach(var row in rows)foreach(var token in row.words){
+                        if(token.x<0||token.y<0||token.r>w||token.b>h||token.x>=token.r||token.b<=token.y)
+                            throw new Exception("Out of bounds");
+                        lines[Math.Min(lines.Length-1,(token.y+token.b)/72)]+=token.text;
+                    }
+                    for(int i=0;i<lines.Length;i++){
+                        string expected=group[i+1].Replace(" ",""),actual=(lines[i]??"").Replace(" ","");
+                        if(expected!=actual&&(first[i]??"").Replace(" ","")==expected)regressions++;
+                        units+=expected.Length;
+                        edits+=Distance(expected,actual);
+                        count++;if(expected==actual)exact++;
+                        else Console.WriteLine("  {0}px {1} -> {2}",px,expected,actual);
+                    }
+                }
+            }
+            Console.WriteLine("{0} edits={1}/{2}",group[0],edits,units);
+            total+=units;errors+=edits;
+        }
+        if(strict&&(errors*100>total||regressions!=0||count==0))Environment.ExitCode=1;
+        Console.WriteLine("Correct lines damaged by refinement={0}",regressions);
+        Console.WriteLine("Total edits={0}/{1}, 1-CER={2:P2}, exact lines={3}/{4}",errors,total,1-errors/(double)total,exact,count);
+    }
+    static void Desktop(){
+#if LOCAL_LINES
+        const int w=1920,h=1080;
+        var pixels=new byte[w*h*4];
+        using(var bmp=new Bitmap(w,h,PixelFormat.Format32bppArgb)){
+            using(var g=Graphics.FromImage(bmp))
+            using(var font=new Font("Segoe UI",16,FontStyle.Regular,GraphicsUnit.Pixel)){
+                g.Clear(Color.White);
+                g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                g.DrawString("125.370816",font,Brushes.Black,1560,972,StringFormat.GenericTypographic);
+            }
+            var bits=bmp.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+            Marshal.Copy(bits.Scan0,pixels,0,pixels.Length);bmp.UnlockBits(bits);
+        }
+        using(var input=new System.IO.BinaryReader(new System.IO.MemoryStream(pixels)))
+        using(var img=TextReader.Image(null,w,h,1,input)){
+            var rows=TextReader.Finish(null,w,h,TextReader.Recognize(img),1,img);
+            foreach(var row in rows)foreach(var token in row.words)
+                if(token.text=="125.370816"&&token.x>=1558&&token.r<1660&&token.y>=971&&token.b<997){
+                    Console.WriteLine("PASS streamed desktop and source-relative coordinates");return;
+                }
+            throw new Exception("desktop field or origin");
+        }
+#endif
+    }
+    static void Formula(){
+#if LOCAL_LINES
+        var expected=new[]{@"\frac{a+b}{c}",@"\frac{12}{34}",@"x^{2}+y",@"x_{1}+2",
+            @"\sqrt{x+1}",@"\frac{1}{\frac{2}{3}}",@"x-1=2",@"\frac{x^{2}}{4}",@"\sqrt{\frac{1}{2}}"};
+        for(int k=0;k<expected.Length;k++){
+            const int w=228,h=172;
+            var pixels=new byte[4*w*h];
+            using(var bmp=new Bitmap(w,h,PixelFormat.Format32bppArgb)){
+                using(var g=Graphics.FromImage(bmp))
+                using(var large=new Font("Arial",32,FontStyle.Regular,GraphicsUnit.Pixel))
+                using(var small=new Font("Arial",19,FontStyle.Regular,GraphicsUnit.Pixel))
+                using(var fmt=StringFormat.GenericTypographic){
+                    g.Clear(k%2==0?Color.White:Color.FromArgb(32,34,39));
+                    var ink=k%2==0?Brushes.Black:Brushes.White;
+                    g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                    Action<string,int,int> put=(t,x,y)=>g.DrawString(t,large,ink,x,y,fmt);
+                    if(k==0||k==1||k==7){
+                        if(k==7){put("x",85,19);g.DrawString("2",small,ink,105,10,fmt);}
+                        else put(k==0?"a + b":"12",k==0?51:75,16);
+                        g.FillRectangle(ink,42,61,110,2);
+                        put(k==0?"c":k==1?"34":"4",k==1?77:84,68);
+                    }else if(k==2||k==3){
+                        put("x",12,35);
+                        g.DrawString(k==2?"2":"1",small,ink,32,k==2?23:54,fmt);
+                        put(k==2?"+ y":"+ 2",53,35);
+                    }else if(k==4||k==8){
+                        int bottom=k==4?75:126;
+                        using(var pen=new Pen(ink,2)){
+                            g.DrawLines(pen,new[]{new Point(12,60),new Point(20,56),new Point(32,bottom),
+                                new Point(49,18),new Point(165,18)});
+                        }
+                        if(k==4)put("x + 1",60,28);
+                        else{put("1",87,26);g.FillRectangle(ink,65,70,80,2);put("2",87,75);}
+                    }else if(k==5){
+                        put("1",82,5);g.FillRectangle(ink,29,47,130,2);put("2",82,55);
+                        g.FillRectangle(ink,50,98,88,2);put("3",82,104);
+                    }else put("x - 1 = 2",12,40);
+                }
+                var bits=bmp.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+                Marshal.Copy(bits.Scan0,pixels,0,pixels.Length);bmp.UnlockBits(bits);
+            }
+            string result=MathReader.Read(pixels,w,h);
+            Console.WriteLine("{0} {1} -> {2}",result==expected[k]?"PASS":"FAIL",expected[k],result);
+            if(result!=expected[k])Environment.ExitCode=1;
+        }
+#endif
+    }
+    // New values and typography for each invocation. Exact LaTeX strings,
+    // including the denominator and both sets of braces, are required.
+    static void UnseenMath(int seed){
+#if LOCAL_LINES
+        const int w=216,h=154;
+        int correct=0;
+        var random=new Random(seed);
+        var seen=new HashSet<int>();
+        for(int i=0;i<18;i++){
+            int key;
+            do{key=random.Next(9900);}while(!seen.Add(key));
+            string top=(key/99).ToString(),bottom=(key%99+1).ToString();
+            string expected=@"\frac{"+top+"}{"+bottom+"}";
+            int size=random.Next(25,41);
+            var pixels=new byte[w*h*4];
+            using(var image=new Bitmap(w,h,PixelFormat.Format32bppArgb)){
+                using(var g=Graphics.FromImage(image))
+                using(var font=new Font(new[]{"Cambria","Georgia","Times New Roman","Segoe UI","Arial","Calibri"}[i%6],
+                    size,FontStyle.Regular,GraphicsUnit.Pixel))
+                using(var fmt=StringFormat.GenericTypographic){
+                    bool dark=(i/3)%2==0;
+                    g.Clear(dark?Color.FromArgb(41,41,42):Color.White);
+                    var brush=dark?Brushes.White:Brushes.Black;
+                    g.TextRenderingHint=i%3==0?System.Drawing.Text.TextRenderingHint.ClearTypeGridFit:
+                        System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                    fmt.Alignment=StringAlignment.Center;
+                    g.DrawString(top,font,brush,108,13,fmt);
+                    g.FillRectangle(brush,49,69,118,random.Next(1,4));
+                    g.DrawString(bottom,font,brush,108,84,fmt);
+                }
+                var bits=image.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+                Marshal.Copy(bits.Scan0,pixels,0,pixels.Length);image.UnlockBits(bits);
+            }
+            if(MathReader.Read(pixels,w,h)==expected)correct++;
+        }
+        Console.WriteLine("Unseen fractions seed={0} exact={1}/18",seed,correct);
+        if(correct!=18)Environment.ExitCode=1;
+#else
+        Environment.ExitCode=1;
+#endif
+    }
     static void Main(string[] args){
-        CheckLayout();
-        if(args.Length==1&&args[0]=="--samples")
+        if(args.Length==1&&args[0]=="--new-math"){UnseenMath(Environment.TickCount&Int32.MaxValue);return;}
+        if(args.Length==1&&args[0]=="--strict"){
+            strict=true;
+            try{Negative();CheckLayout();SmallFields();Formula();Desktop();}
+            catch(Exception ex){Console.WriteLine("FAIL "+ex.Message);Environment.ExitCode=1;return;}
+            Coverage(Cases);Coverage(Extra);Coverage(Validation);
+            Coverage(Confusables);Coverage(Confusables,true);Coverage(MixedIds);Coverage(MixedIds,true);
+            int seed=Environment.TickCount&Int32.MaxValue;
+            Console.WriteLine("Random decimal seed {0}",seed);
+            Coverage(Unseen(seed));
+            return;
+        }
+        if(args.Length==1&&args[0]=="--stress"){
+            strict=true;Coverage(Validation,false,true);Coverage(Confusables,false,true);
+            return;
+        }
+        if(args.Length==1&&args[0]=="--math"){Formula();return;}
+        if(args.Length==1&&args[0]=="--confusables"){Coverage(Confusables);Coverage(Confusables,true);return;}
+        if(args.Length==1&&args[0]=="--coverage"){
+            Coverage(Cases);Coverage(Extra);Coverage(Validation);return;
+        }
+        try{CheckLayout();SmallFields();Formula();}catch(Exception ex){Console.WriteLine("FAIL "+ex.Message);Environment.Exit(1);}
+        if(args.Length==1&&args[0]=="--samples"){
+            try{Desktop();}catch(Exception ex){Console.WriteLine("FAIL "+ex.Message);Environment.Exit(1);}
             foreach(int size in new[]{13,17})foreach(bool cols in new[]{false,true})
                 for(int scale=1;scale<=2;scale++)Sample(size,cols,scale);
+        }
     }
 }

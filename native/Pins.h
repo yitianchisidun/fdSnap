@@ -146,7 +146,11 @@ struct Pin {
     bool hasSelection()const{return readable()&&start>=0&&end>=0;}
     int find(POINT pt,bool closest){
         if(!readable())return -1;
-        return TextRange::locate(text,{LONG(floor(pt.x/zoom)),LONG(floor(pt.y/zoom))},closest);
+        RECT client{};
+        if(window)GetClientRect(window,&client);
+        double sx=!text->note&&image.w>0&&client.right>0?double(client.right)/image.w:zoom;
+        double sy=!text->note&&image.h>0&&client.bottom>0?double(client.bottom)/image.h:zoom;
+        return TextRange::locate(text,{LONG(floor((pt.x+.5)/sx)),LONG(floor((pt.y+.5)/sy))},closest);
     }
     void resetView(POINT anchor){
         // Restoring a thumbnail near an edge may otherwise move the top or
@@ -330,9 +334,11 @@ struct Pin {
         Graphics g(dc);
         if(text&&start>=0&&end>=0){
             SolidBrush wash(Theme::textSelection());
+            double sx=text->note?zoom:double(a.right)/hi(1,image.w);
+            double sy=text->note?zoom:double(a.bottom)/hi(1,image.h);
             for(int i=TextRange::index(lo(start,end));i<=TextRange::index(hi(start,end));i++){
                 auto r=TextRange::bounds(*text,i,start,end);
-                g.FillRectangle(&wash,REAL(r.left*zoom),REAL(r.top*zoom),REAL(wid(r)*zoom),REAL(hgt(r)*zoom));
+                g.FillRectangle(&wash,REAL(r.left*sx),REAL(r.top*sy),REAL(wid(r)*sx),REAL(hgt(r)*sy));
             }
         }
         int alpha=moving?105:hover?78:45;

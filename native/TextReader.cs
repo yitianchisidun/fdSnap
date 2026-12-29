@@ -197,11 +197,15 @@ internal static class TextReader {
             ordered.Add(line);
         }
     }
+    internal static bool Bidirectional(List<Row> lines){
+        foreach(var line in lines)foreach(var word in line.words)foreach(char c in word.text)
+            if((c>=0x590&&c<=0x8ff)||(c>=0xfb1d&&c<=0xfeff))return true;
+        return false;
+    }
     internal static List<Row> Order(List<Row> lines){
         var runs=new List<Row>();
         // Keep the recognizer's logical order in bidirectional text.
-        foreach(var line in lines)foreach(var word in line.words)foreach(char c in word.text)
-            if((c>=0x590&&c<=0x8ff)||(c>=0xfb1d&&c<=0xfeff))return lines;
+        if(Bidirectional(lines))return lines;
         foreach(var line in lines){
             line.words.Sort((a,b)=>a.x.CompareTo(b.x));
             Row run=null;
@@ -214,27 +218,65 @@ internal static class TextReader {
         }
         var result=new List<Row>();ReadBlock(runs,result,0);return result;
     }
-    internal static List<Row> Rows(OcrResult result,int scale){
+    // Word boxes are in deskewed coordinates. Rotate around the centre of
+    // the original image before matching ink, hit testing or highlighting.
+    internal static Token Project(double x,double y,double width,double height,
+                                  int w,int h,double cos,double sin,string text){
+        double u=x+width*.5-w*.5,v=y+height*.5-h*.5;
+        double cx=w*.5+cos*u-sin*v,cy=h*.5+sin*u+cos*v;
+        double dx=(Math.Abs(cos)*width+Math.Abs(sin)*height)*.5;
+        double dy=(Math.Abs(sin)*width+Math.Abs(cos)*height)*.5;
+        int left=Math.Max(0,(int)Math.Floor(cx-dx)),top=Math.Max(0,(int)Math.Floor(cy-dy));
+        int right=Math.Min(w,(int)Math.Ceiling(cx+dx)),bottom=Math.Min(h,(int)Math.Ceiling(cy+dy));
+        return right>left&&bottom>top?new Token(left,top,right,bottom,text):null;
+    }
+    internal static List<Row> Rows(OcrResult result,int scale,int w,int h){
+        double angle=result.TextAngle.GetValueOrDefault()*Math.PI/180;
+        double cos=Math.Cos(angle),sin=Math.Sin(angle);
         var lines=new List<Row>();
         foreach(var line in result.Lines){
             var row=new Row();
             foreach(var word in line.Words){
                 var b=word.BoundingRect;
                 if(word.Text.Length==0||word.Text.Length>256)continue;
-                row.Add(new Token((int)(b.X/scale),(int)(b.Y/scale),
-                    (int)Math.Ceiling(b.Right/scale),(int)Math.Ceiling(b.Bottom/scale),word.Text));
+                var mapped=Project(b.X/scale,b.Y/scale,b.Width/scale,b.Height/scale,w,h,cos,sin,word.Text);
+                if(mapped!=null)row.Add(mapped);
             }
             if(row.words.Count>0)lines.Add(row);
         }
         if(result.TextAngle.HasValue&&Math.Abs(result.TextAngle.Value)>8)return lines;
         return Order(lines);
     }
-    internal static List<Row> Finish(byte[] source,int w,int h,OcrResult result,int scale){
-        List<Row> lines=result==null?new List<Row>():Rows(result,scale);
+#if LOCAL_LINES
+    static List<Row> FocusLarge(SoftwareBitmap image,int w,int h,List<Row> rows){
+        if(image==null||image.BitmapPixelFormat!=BitmapPixelFormat.Gray8)return rows;
+        using(var plane=image.LockBuffer(BitmapBufferAccessMode.Read))
+        using(var reference=plane.CreateReference()){
+            IntPtr buffer;uint capacity;
+            ((IMemoryBufferByteAccess)reference).GetBuffer(out buffer,out capacity);
+            var info=plane.GetPlaneDescription(0);
+            if(buffer==IntPtr.Zero||info.StartIndex<0||info.Stride<w||
+                info.StartIndex+(long)(h-1)*info.Stride+w>capacity)return rows;
+            return LocalLines.Focus(w,h,rows,(x,y,width,height)=>{
+                var patch=new byte[width*height*4];
+                var scan=new byte[width];
+                for(int j=0;j<height;j++){
+                    Marshal.Copy(IntPtr.Add(buffer,info.StartIndex+(j+y)*info.Stride+x),scan,0,width);
+                    for(int i=0;i<width;i++){
+                        int p=(j*width+i)*4;
+                        patch[p]=patch[p+1]=patch[p+2]=scan[i];
+                    }
+                }
+                return patch;
+            });
+        }
+    }
+#endif
+    internal static List<Row> Finish(byte[] source,int w,int h,OcrResult result,int scale,SoftwareBitmap large=null){
+        List<Row> lines=result==null?new List<Row>():Rows(result,scale,w,h);
 #if LOCAL_LINES
         if(result!=null&&result.TextAngle.HasValue&&Math.Abs(result.TextAngle.Value)>8)return lines;
-        if(source==null)return lines;
-        try{return LocalLines.Read(source,w,h,lines);}
+        try{return source==null?FocusLarge(large,w,h,lines):LocalLines.Read(source,w,h,lines);}
         catch(Exception){return lines;}
 #else
         return lines;
@@ -263,8 +305,8 @@ internal static class TextReader {
                    info.StartIndex+(long)(rows-1)*info.Stride+row>capacity)throw new InvalidDataException();
                 var start=IntPtr.Add(buffer,info.StartIndex);
                 if(stream!=null){
-                    // Large captures do not use either the resampler or local
-                    // line pass. Copy bounded pipe reads straight into the plane.
+                    // Stream luminance without retaining the full BGRA frame.
+                    // Targeted line checks read only a few crops from this plane.
                     int batch=info.Stride==row?Math.Max(1,65536/(4*row)):1;
                     byte[] chunk=new byte[batch*row*4];
                     for(int y=0;y<rows;y+=batch){
@@ -286,23 +328,48 @@ internal static class TextReader {
             return image;
         }catch{image.Dispose();throw;}
     }
-    static int Main() {
+    static int Main(string[] args) {
         try {
             using (var input = new BinaryReader(Console.OpenStandardInput()))
             using (var output = new BinaryWriter(Console.OpenStandardOutput(), Encoding.Unicode)) {
                 int w=input.ReadInt32(), h=input.ReadInt32();
                 if(w<1||h<1||w>OcrEngine.MaxImageDimension||h>OcrEngine.MaxImageDimension||w*(long)h>24000000) return 2;
+                if(args.Length!=0){
+#if LOCAL_LINES
+                    if(args.Length!=1||args[0]!="--formula"||w*h>3000000)return 2;
+                    if(w>4096||h>4096)return 2;
+                    var mathPixels=input.ReadBytes(w*h*4);
+                    if(mathPixels.Length!=w*h*4)return 4;
+                    var latex=MathReader.Read(mathPixels,w,h);
+                    if(String.IsNullOrEmpty(latex))return 3;
+                    for(int pos=0;pos<latex.Length;pos+=240){
+                        string part=latex.Substring(pos,Math.Min(240,latex.Length-pos));
+                        output.Write(0);output.Write(0);output.Write(w);output.Write(h);
+                        output.Write(0);output.Write(part.Length);output.Write(Encoding.Unicode.GetBytes(part));
+                    }
+                    return 0;
+#else
+                    return 3;
+#endif
+                }
                 bool direct=w*h>LinePixelLimit;
                 byte[] pixels=direct?null:input.ReadBytes(checked(w*h*4));
                 if(!direct&&pixels.Length!=w*h*4)return 4;
                 int scale=direct?1:SampleScale(pixels,w,h);
                 OcrResult result;
-                using(var image=Image(pixels,w,h,scale,direct?input:null))result=Recognize(image);
-                var lines=Finish(pixels,w,h,result,scale);
+                List<Row> lines;
+                using(var image=Image(pixels,w,h,scale,direct?input:null)){
+                    result=Recognize(image);
+                    lines=direct?Finish(null,w,h,result,scale,image):null;
+                }
+                if(!direct)lines=Finish(pixels,w,h,result,scale);
                 if(result==null&&lines.Count==0)return 3;
-                int row=0;
+                int row=0,remaining=4096;
                 foreach(var line in lines) {
                     foreach(var word in line.words){
+                        // Keep the native word-page limit in sync. Closing a
+                        // pipe on an extra record would discard the whole result.
+                        if(remaining--==0)return 0;
                         output.Write(word.x);output.Write(word.y);
                         output.Write(word.r-word.x);output.Write(word.b-word.y);
                         output.Write(row);output.Write(word.text.Length);

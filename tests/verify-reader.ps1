@@ -1,4 +1,4 @@
-param([switch]$Samples)
+param([switch]$Samples,[switch]$Coverage,[switch]$Confusables,[switch]$Strict,[switch]$Stress,[switch]$NewMath)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $exe=Join-Path ([IO.Path]::GetTempPath()) ('fdSnap-reader-'+[Guid]::NewGuid().ToString('N')+'.exe')
@@ -12,7 +12,7 @@ $argsList+=@(Get-FdLineArguments $root)
 try{
     & "$fx\csc.exe" @argsList /codepage:65001 /reference:System.Drawing.dll /main:ReaderChecks "$root\native\TextReader.cs" "$PSScriptRoot\ReaderChecks.cs"
     if($LASTEXITCODE){throw "Reader checks failed to build."}
-    if($Samples){& $exe --samples}else{& $exe}
+    if($NewMath){& $exe --new-math}elseif($Strict){& $exe --strict}elseif($Stress){& $exe --stress}elseif($Confusables){& $exe --confusables}elseif($Coverage){& $exe --coverage}elseif($Samples){& $exe --samples}else{& $exe}
     if($LASTEXITCODE){throw "Reader checks failed."}
 }finally{
     if(Test-Path -LiteralPath $exe){Remove-Item -LiteralPath $exe}

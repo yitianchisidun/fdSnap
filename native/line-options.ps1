@@ -9,5 +9,8 @@ function Get-FdLineArguments([string]$Root){
     "/reference:$env:windir\System32\WinMetadata\Windows.AI.winmd"
     "/resource:$model,fdSnap.Lines"
     "/resource:$Root\THIRD_PARTY_NOTICES.txt,fdSnap.Notices"
+    '/reference:System.Drawing.dll'
+    "$Root\native\PrintedSymbols.cs"
+    "$Root\native\MathReader.cs"
     "$Root\native\LocalLines.cs"
 }

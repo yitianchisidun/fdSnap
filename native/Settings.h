@@ -523,7 +523,7 @@ void drawPrefs(HDC dc){
         note(L"支持 PNG、MP4 和 GIF。自动保存不会覆盖同名文件。",273);
     }else if(page==6){
         title(L"软件更新",88);group(119,4);
-        row(119,L"当前版本",L"Windows x64   ·   预览版");
+        row(119,L"当前版本",L"Windows x64   ·   测试版");
         label(dc,L"" FDSNAP_VERSION_TEXT,595,119,143,68,16,0x303641,true,DT_RIGHT);
         row(187,L"自动检查更新",Online::automaticStatus());toggle(23,187);
         WCHAR status[144];Online::status(status);

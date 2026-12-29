@@ -81,15 +81,22 @@ GlyphMap& layout(Words& text,int id){
         if(wide(c))advance=40;
         // OCR boxes follow visible ink, excluding the trailing side
         // bearing of a full-width stop. Keep that mark selectable without
-        // taking the right half of the preceding ideograph.
-        if(!text.advances&&i&&j==w.n&&wcschr(L"，。、：；",w.text[i])&&wide(w.text[i-1]))
+        // taking the right half of a preceding ideograph or digit.
+        if(!text.advances&&i&&j==w.n&&wcschr(L"，。、：；",w.text[i]))
             advance=14;
         m.starts[m.count]=i;
         m.cuts[m.count++]=total;
         total+=text.advances?hi(1,text.advances[w.source+i]):limit(advance,7,72);i=j;
     }
     m.starts[m.count]=w.n;m.cuts[m.count]=total;
-    for(int k=0;k<=m.count;k++)m.cuts[k]=MulDiv(m.cuts[k],wid(w.r),hi(1,total));
+    // Rounding can otherwise leave a period, accent or narrow letter
+    // without a single hit position on a tightly cropped word.
+    int width=wid(w.r);
+    for(int k=1;k<m.count;k++){
+        int cut=MulDiv(m.cuts[k],width,hi(1,total));
+        m.cuts[k]=width>=m.count?limit(cut,m.cuts[k-1]+1,width-(m.count-k)):cut;
+    }
+    m.cuts[m.count]=width;
     return m;
 }
 int locate(Words* text,POINT p,bool nearest){

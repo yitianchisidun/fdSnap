@@ -16,8 +16,14 @@ function Invoke-SnapCheck([string]$Mode,[string]$Directory){
 }
 Invoke-SnapCheck '--self-test' $PSScriptRoot
 & "$PSScriptRoot\verify-reader.ps1"
+if($Formula -or (Test-Path -LiteralPath "$root\optional\lines\lines.onnx")){
+    & "$PSScriptRoot\verify-reader-input.ps1"
+}
 Invoke-SnapCheck '--check-text' $PSScriptRoot
-if($Formula){Invoke-SnapCheck '--check-math' $PSScriptRoot}
+if($Formula -or (Test-Path -LiteralPath "$root\optional\lines\lines.onnx")){
+    Invoke-SnapCheck '--check-math' $PSScriptRoot
+    Invoke-SnapCheck '--check-fields' $PSScriptRoot
+}
 $out=Join-Path ([IO.Path]::GetTempPath()) ('fdSnap-glass-'+[Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $out | Out-Null
 Invoke-SnapCheck '--glass-sample' $out
@@ -98,6 +104,10 @@ Copy-Item -LiteralPath "$root\fdSnap.exe" -Destination $exe
 Invoke-SnapCheck '--selection-test' $single.FullName
 Invoke-SnapCheck '--settings-sample' $single.FullName
 Invoke-SnapCheck '--check-text' $PSScriptRoot
+if($Formula -or (Test-Path -LiteralPath "$root\optional\lines\lines.onnx")){
+    Invoke-SnapCheck '--check-math' $PSScriptRoot
+    Invoke-SnapCheck '--check-fields' $PSScriptRoot
+}
 foreach($frame in 'selection','snap-window','snap-panel','snap-element','settings-0','settings-1'){
     $file="fdSnap-$frame.png"
     if((Get-FileHash -LiteralPath "$out\$file").Hash -ne (Get-FileHash -LiteralPath "$single\$file").Hash){

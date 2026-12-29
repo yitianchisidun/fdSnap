@@ -360,13 +360,9 @@ DWORD WINAPI recognize(LPVOID param){
     PROCESS_INFORMATION pi{};STARTUPINFOW si{};si.cb=sizeof si;
     WCHAR exe[kMax]{},args[kMax*3]{};
     Bundle::File reader;
-    if(j->formula){
-        DWORD bytes=sizeof exe;
-        WCHAR script[kMax];filePath(script,L"optional\\formula\\reader.py");
-        if(exists(script)&&RegGetValueW(HKEY_CURRENT_USER,L"Software\\Python\\PythonCore\\3.12\\InstallPath",L"ExecutablePath",RRF_RT_REG_SZ,nullptr,exe,&bytes)==ERROR_SUCCESS)
-            StringCchPrintfW(args,kMax*3,L"\"%s\" -I -B -S \"%s\"",exe,script);
-    }else{
-        if(reader.open(Bundle::Reader))StringCchCopyW(exe,kMax,reader.path);
+    if(reader.open(Bundle::Reader)){
+        StringCchCopyW(exe,kMax,reader.path);
+        if(formula)StringCchPrintfW(args,kMax*3,L"\"%s\" --formula",exe);
     }
     if(found&&*exe&&(!j->formula||args[0])&&CreatePipe(&inR,&inW,&sa,0)&&CreatePipe(&outR,&outW,&sa,0)&&
         SetHandleInformation(inW,HANDLE_FLAG_INHERIT,0)&&SetHandleInformation(outR,HANDLE_FLAG_INHERIT,0)){
@@ -1717,8 +1713,8 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
             if(panel.dc)redrawPart(pane);break;
         case Keys::Confirm:case Keys::Copy:command(Copy,p);break;
         case Keys::Math:
-            if(changed||imageEdit.any()||wid(region)<8||hgt(region)<8||wid(region)>4096||hgt(region)>4096||int64_t(wid(region))*hgt(region)>9000000)
-                say(screen,L"请在标注前框住单个公式。");
+            if(changed||imageEdit.any()||wid(region)<8||hgt(region)<8||wid(region)>4096||hgt(region)>4096||int64_t(wid(region))*hgt(region)>3000000)
+                say(screen,L"请在标注前框住单个公式，选区不超过 300 万像素。");
             else if(workerBusy!=2){freeText();pendingFormula=true;SetTimer(screen,1,60,nullptr);InvalidateRect(w,&bar,FALSE);}
             break;
         case Keys::Save:command(Save,p);break;
@@ -2024,7 +2020,7 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
             words=found;
             if(found->formula){
                 if(found->count){first=0;last=TextRange::tail(*found);}
-                else {say(screen,L"未能读取公式，请检查可选组件或缩小选区。");queueText();}
+                else {say(screen,L"未能确认公式结构。请单独框住一条清晰的印刷公式。");queueText();}
             }
             InvalidateRect(screen,nullptr,FALSE);
         }
@@ -2157,13 +2153,25 @@ int sample(bool menu=false,bool video=false){
     bool ok=writePng(&result);loadIcons(false);result.pixels.clear();frame.clear();strip.clear();return ok?0:31;
 }
 // Pipe integration test. Expects a synthetic BGRA fixture in the working directory.
-int testReader(bool math){
+int testReader(bool math,bool fields){
     testing=true;GetModuleFileNameW(nullptr,root,kMax);wcsrchr(root,L'\\')[1]=0;
-    HANDLE f=CreateFileW(math?L"math.dat":L"text.dat",GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
-    if(f==INVALID_HANDLE_VALUE)return 40;
-    int wh[2]{};bool ok=exact(f,wh,8)&&wh[0]>0&&wh[1]>0&&wh[0]<=4096&&wh[1]<=4096&&int64_t(wh[0])*wh[1]<=9000000&&
-        frame.create(wh[0],wh[1])&&exact(f,frame.pixels,wh[0]*wh[1]*4);
-    CloseHandle(f);if(!ok)return 41;
+    constexpr LPCWSTR cases[]={L"Report ID 0057",L"0OI-1lo",L"12.501304 38.041027",L"mail@example.net"};
+    if(fields){
+        if(!frame.create(440,178))return 41;
+        Graphics g(frame.dc);
+        g.Clear(Color(244,244,244));
+        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+        Font f(L"Segoe UI",20,FontStyleRegular,UnitPixel);
+        SolidBrush ink(Color(82,82,82));
+        for(int i=0;i<4;i++)
+            g.DrawString(cases[i],-1,&f,PointF(16.f,9.f+i*40.f),StringFormat::GenericTypographic(),&ink);
+    }else{
+        HANDLE f=CreateFileW(math?L"math.dat":L"text.dat",GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+        if(f==INVALID_HANDLE_VALUE)return 40;
+        int wh[2]{};bool ok=exact(f,wh,8)&&wh[0]>0&&wh[1]>0&&wh[0]<=4096&&wh[1]<=4096&&int64_t(wh[0])*wh[1]<=9000000&&
+            frame.create(wh[0],wh[1])&&exact(f,frame.pixels,wh[0]*wh[1]*4);
+        CloseHandle(f);if(!ok)return 41;
+    }
     host=CreateWindowW(L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,instance,nullptr);
     screen=host;region=frame.bounds();selected=true;pendingFormula=math;
     recognizeLater();if(!workerBusy)return 42;
@@ -2173,8 +2181,17 @@ int testReader(bool math){
         if(output){
             WCHAR value[1024]{};
             for(int i=0;i<output->count;i++)StringCchCatW(value,1024,output->items[i].text);
-            result=wcsstr(value,math?L"\\frac":L"1234")?0:44;
-            if(!math&&!result){
+            result=(math?!lstrcmpW(value,L"\\frac{a+b}{c}"):wcsstr(value,L"1234")!=nullptr)?0:44;
+            if(fields){
+                result=46;
+                if(output->count>0){
+                    int last=TextRange::tail(*output),n=TextRange::extract(output,last,0);
+                    WCHAR expected[256]{};
+                    StringCchPrintfW(expected,256,L"%s\r\n%s\r\n%s\r\n%s",cases[0],cases[1],cases[2],cases[3]);
+                    if(n>0&&n<1024&&TextRange::extract(output,last,0,value)==n&&!lstrcmpW(expected,value)&&
+                       TextRange::extract(output,0,last,value)==n&&!lstrcmpW(expected,value))result=0;
+                }
+            }else if(!math&&!result){
                 result=45;
                 for(int i=0;i<output->count;i++){
                     auto& token=output->items[i];
@@ -2297,8 +2314,8 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,LPWSTR raw,int){
         if(lib)FreeLibrary(lib);
     }
     GdiplusStartupInput in;ULONG_PTR token;if(GdiplusStartup(&token,&in,nullptr)!=Ok)return 1;
-    if(!lstrcmpW(args,L"--check-text")||!lstrcmpW(args,L"--check-math")){
-        int code=testReader(!lstrcmpW(args,L"--check-math"));GdiplusShutdown(token);return code;
+    if(!lstrcmpW(args,L"--check-text")||!lstrcmpW(args,L"--check-math")||!lstrcmpW(args,L"--check-fields")){
+        int code=testReader(!lstrcmpW(args,L"--check-math"),!lstrcmpW(args,L"--check-fields"));GdiplusShutdown(token);return code;
     }
     if(!lstrcmpW(args,L"--test-gif"))return movieTest(4);
     if(!lstrcmpW(args,L"--test-720"))return movieTest(1);

@@ -89,6 +89,42 @@ int featureChecks(){
         bool ok=last==5&&mark==6&&TextRange::extract(words,last,4,piece)==2&&!lstrcmpW(piece,L"文字");
         discardWords(words);if(!ok)return 921;
     }
+    {
+        Words* words=makeWords();
+        if(!words||!words->items.reserve(0))return 922;
+        words->count=1;
+        auto& token=words->items[0];token.r={7,5,17,16};token.n=10;
+        StringCchCopyW(token.text,257,L"WW.1234≤x²");
+        for(int i=0;i<token.n;i++){
+            RECT mark=TextRange::bounds(*words,0,i,i);
+            if(wid(mark)!=1||TextRange::locate(words,{mark.left,9},false)!=i){
+                discardWords(words);return 923;
+            }
+        }
+        WCHAR piece[12]{};
+        int from=TextRange::locate(words,{16,10},false),to=TextRange::locate(words,{9,10},false);
+        bool ok=TextRange::extract(words,from,to,piece)==8&&!lstrcmpW(piece,L".1234≤x²");
+        discardWords(words);if(!ok)return 924;
+    }
+    {
+        Words* words=makeWords();
+        if(!words||!words->items.reserve(0))return 925;
+        words->count=1;
+        auto& token=words->items[0];token.r={0,0,55,16};token.n=6;
+        StringCchCopyW(token.text,257,L"36.50。");
+        bool ok=TextRange::locate(words,{43,8},false)==4&&TextRange::locate(words,{53,8},false)==5;
+        discardWords(words);if(!ok)return 926;
+    }
+    {
+        Words* words=makeWords();
+        if(!words||!words->items.reserve(0))return 927;
+        words->count=1;
+        auto& token=words->items[0];token.r={0,0,58,16};token.n=6;
+        StringCchCopyW(token.text,257,L"0OolI1");
+        WCHAR out[12]{};
+        bool ok=TextRange::extract(words,5,0,out)==6&&!lstrcmpW(out,L"0OolI1");
+        discardWords(words);if(!ok)return 928;
+    }
     testing=true;glass=true;snap=false;
     GetModuleFileNameW(nullptr,root,kMax);wcsrchr(root,L'\\')[1]=0;loadIcons(true);
     WCHAR dest[kMax]{},exePath[kMax]{};

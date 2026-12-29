@@ -111,6 +111,25 @@ int editorChecks(bool interactive=false,bool demo=false){
                 if(!scrollFixture())return 840;
                 continue;
             }
+            // F5 replaces the synthetic word boxes with real worker results.
+            if(msg.hwnd==screen&&msg.message==WM_KEYDOWN&&msg.wParam==VK_F5&&!editor&&!workerBusy){
+                if(!host)host=CreateWindowW(L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,instance,nullptr);
+                if(!host)return 345;
+                freeText();hidePanel();tool=Move;automaticText=true;
+                region={42,34,822,360};selected=true;
+                Pref::fillSolid(frame.dc,region,0xffffff);
+                typeLayer.add({86,64,760,100},L"读数记录",23,0x253147,true);
+                typeLayer.add({86,124,760,166},L"读数  108.406593     误差  0.0571",24,0x212633);
+                typeLayer.add({86,184,760,228},L"输入 25.75，输出 36.50。",23,0x212633);
+                typeLayer.add({86,246,760,290},L"x + y = 15",24,0x212633);
+                typeLayer.flush(frame.dc,frame.bounds());GdiFlush();
+                recognizeLater();
+                InvalidateRect(screen,nullptr,FALSE);
+                continue;
+            }
+            if(host&&msg.hwnd==host&&msg.message==Result){
+                hostProc(host,msg.message,msg.wParam,msg.lParam);continue;
+            }
             if(msg.hwnd==screen&&msg.message==WM_KEYDOWN&&msg.wParam==VK_F6&&!editor){
                 POINT at{248,124};ClientToScreen(screen,&at);HMENU m=trayMenu();
                 Popup::show(m,TPM_RIGHTBUTTON|TPM_RETURNCMD,at.x,at.y,screen);DestroyMenu(m);continue;
