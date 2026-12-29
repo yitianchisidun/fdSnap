@@ -1973,9 +1973,11 @@ void Online::refresh(){
 }
 HMENU trayMenu(){
     HMENU menu=CreatePopupMenu();
-    if(recording){
+    if(Stitch::control){
+        AppendMenuW(menu,MF_STRING,kStart,L"显示长截图工具条");
+    }else if(recording){
         Keys::menu(menu,MF_STRING,stopVideo,L"停止并保存",Keys::Stop);
-        Keys::menu(menu,MF_STRING,pauseVideo,movie.paused?L"继续录制":L"暂停录制",Keys::Pause);
+        Keys::menu(menu,MF_STRING,pauseVideo,movie.paused?L"继续录制":MoviePreview::pauseOnly&&MoviePreview::view?L"暂停并预览":L"暂停录制",Keys::Pause);
     }else{Keys::menu(menu,MF_STRING,kStart,L"截图",Keys::Start);
         WCHAR delayed[48];StringCchPrintfW(delayed,48,L"延时截图 · %d 秒",delaySeconds);
         Keys::menu(menu,MF_STRING,Delay::deadline?kCancelDelay:kDelay,Delay::deadline?L"取消延时截图":delayed,Keys::DelayShot);
@@ -2065,7 +2067,7 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         return 0;
     }
     if(Stitch::writing&&m==WM_HOTKEY)return 0;
-    if(Stitch::control&&(m==WM_HOTKEY||(m==WM_COMMAND&&(wp==kStart||wp==kRecall||wp==kDelay||wp==kSetup||wp==510)))){SetForegroundWindow(Stitch::control);return 0;}
+    if(Stitch::control&&(m==WM_HOTKEY||(m==WM_COMMAND&&(wp==kStart||wp==kRecall||wp==kDelay||wp==kSetup||wp==510)))){Stitch::activate();return 0;}
     if(m==WM_HOTKEY){
         if(Keys::pasteChord(Keys::chord(HIWORD(lp),LOWORD(lp)&7)))return 0;
         for(int i=0;i<Keys::Stop;i++)if(Keys::globals[i].active&&wp==UINT(Keys::globals[i].id)){
@@ -2087,7 +2089,7 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     }
     if(m==Tray){
         if(lp==NIN_BALLOONUSERCLICK){PostMessageW(w,WM_COMMAND,510,0);return 0;}
-        if(lp==WM_LBUTTONUP){if(Delay::deadline)Delay::cancel();else if(Stitch::control)SetForegroundWindow(Stitch::control);else if(recording)SetEvent(movie.stop);else capture();}
+        if(lp==WM_LBUTTONUP){if(Delay::deadline)Delay::cancel();else if(Stitch::control)Stitch::activate();else if(recording)SetEvent(movie.stop);else capture();}
         if(lp==WM_RBUTTONUP){
             HMENU menu=trayMenu();POINT p;GetCursorPos(&p);SetForegroundWindow(w);
             Delay::menuOpen=true;

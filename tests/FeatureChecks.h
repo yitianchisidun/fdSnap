@@ -156,7 +156,16 @@ int featureChecks(){
         }
         movie.area=mi.rcMonitor;MoviePreview::open(mi,96);
         if(!MoviePreview::pauseOnly||IsWindowVisible(MoviePreview::view))return 836;
-        MoviePreview::close();photo.clear();
+        MoviePreview::close();
+        for(int format=0;format<=1;format++){
+            movie.gif=format!=0;
+            mi.rcMonitor=mi.rcWork=movie.area={-640,0,0,360};
+            MoviePreview::open(mi,192);
+            if(!MoviePreview::view||!movie.preview||!MoviePreview::pauseOnly||
+               MoviePreview::face.h>360||MoviePreview::face.w>640)return 1127;
+            MoviePreview::close();
+        }
+        movie.gif=false;photo.clear();
         ExportStatus::begin(L"正在保存 MP4");
         if(!ExportStatus::panel)return 837;
         ExportStatus::paint(2500);
@@ -192,6 +201,45 @@ int featureChecks(){
             if(i>=2)DeleteFileW(b);
         }
         DeleteFileW(a);
+    }
+    // Desktop-size inputs, including a fixed title bar, footer and single
+    // pixel rules. Compare every decoded pixel across both joins.
+    {
+        constexpr int w=1920,h=1080,step=297;
+        Surface scene;
+        if(!scene.create(w,h))return 1120;
+        auto value=[](int x,int y,int total)->U{
+            if(y<76)return 0xfff5f6f8;
+            if(y>=total-48)return 0xff19202d;
+            if(x==13||x==w-2||y%103==4)return 0xff080808;
+            U key=U(y)*2654435761u+U(x/19)*7919u;
+            return 0xff000000u|((key^(key>>11))&0xffffff);
+        };
+        for(int page=0;page<3;page++){
+            for(int y=0;y<h;y++)for(int x=0;x<w;x++)
+                scene.pixels[y*w+x]=value(x,y<76?y:y+page*step,h+page*step);
+            auto& data=Stitch::buffer;
+            if(!page){if(!data.begin(scene,false))return 1121;}
+            else{
+                auto match=data.locate(data.data+(data.h-h)*w,scene.pixels);
+                if(match.distance!=step||!data.append(scene.pixels,match))return 1122;
+            }
+        }
+        SaveTask png{};Stitch::borrowScroll(png);png.replace=true;
+        StringCchCopyW(png.path,kMax,L"fdSnap-full-scroll.png");
+        if(!writePng(&png))return 1123;
+        scene.clear();Stitch::buffer.clear();
+        Bitmap result(png.path);
+        if(result.GetWidth()!=w||result.GetHeight()!=h+2*step)return 1124;
+        Rect rect(0,0,w,h+2*step);BitmapData data{};
+        if(result.LockBits(&rect,ImageLockModeRead,PixelFormat32bppARGB,&data)!=Ok)return 1125;
+        bool match=true;
+        for(int y=0;y<rect.Height;y++){
+            auto row=(U*)((BYTE*)data.Scan0+data.Stride*y);
+            for(int x=0;x<w;x++)if(row[x]!=value(x,y,rect.Height))match=false;
+        }
+        result.UnlockBits(&data);
+        if(!match)return 1126;
     }
     for(int axis=0;axis<2;axis++){
         const int w=240,h=320;
@@ -291,6 +339,15 @@ int featureChecks(){
             transposed.pixels[y*w+x]=pixel(x,40+(y+4)%16);
         }
         if(buf.locate(old.pixels,transposed.pixels).distance)return 129;
+        // A hover effect on a stationary list must not append a repeated
+        // section. The only matching displacement would be 173 rows.
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+            U c=pixel(x,40+y%173);
+            old.pixels[y*w+x]=c;
+            transposed.pixels[y*w+x]=(x>=90&&x<105&&y>=23&&y<124)?(c^0xffffff):c;
+        }
+        if(buf.locate(old.pixels,transposed.pixels).distance||
+           buf.locate(transposed.pixels,old.pixels).distance)return 1128;
         // Text rows with uniform backgrounds, varying glyphs, spaces and a fixed header.
         auto writePage=[](Surface& s,int delta){
             PatBlt(s.dc,0,0,s.w,s.h,WHITENESS);SetBkMode(s.dc,TRANSPARENT);

@@ -68,7 +68,20 @@ struct Buffer {
             else alt=hi(alt,score);
         }
         if(exactSupport>=2||!delta||best-alt<hi(2,best/24))return {};
-        return {delta,cut};
+        // Similar cards can align even though only a hover effect changed.
+        // Require content to have left its old row AND arrived at the new
+        // one. Test only the winning offset, never the whole desktop.
+        int supported=0;
+        for(int y=0;y+delta<rows;y+=hi(1,(rows-delta)/128)){
+            int votes=0;
+            for(int k=0;k<64;k++){
+                int dst=y*w+(2*k+1)*w/128,src=dst+delta*w;
+                if(difference(old[src],cur[dst])<=28&&difference(old[dst],cur[dst])>28&&
+                   difference(old[src],cur[src])>28&&++votes>=2)break;
+            }
+            if(votes>=2&&++supported==3)return {delta,cut};
+        }
+        return {};
     }
     bool append(const U* src,Join j){
         if(j.distance<1||j.cut<0||j.cut+j.distance>=lastHeight||n>=512||!reserve(h+j.distance))return false;
@@ -99,20 +112,28 @@ RECT source{},targetBounds{};
 HWND control=nullptr,targetWindow=nullptr,receiver=nullptr;
 CaptureEdge::Outline edge;
 bool horizontal=false,reverse=false,automatic=false,paused=false,blocked=false,dialog=false;
+bool floating=false,parkControls=false;
 int still=0,bad=0,hoverIndex=-1,pressedIndex=-1;
 float contact=-1;
 int indexAt(POINT p){
     return p.y>=5&&p.y<53&&p.x>=146&&p.x<602?(p.x-146)/57:-1;
 }
 bool disabled(int i){
-    return (!i&&(buffer.n||paused))||((i==1||i==2)&&blocked)||(i==3&&!backup.dc)||(i>=4&&i<=6&&!buffer.n);
+    return (!i&&(buffer.n||blocked||(paused&&!parkControls)))||((i==1||i==2)&&blocked)||(i==3&&!backup.dc)||(i>=4&&i<=6&&!buffer.n);
 }
 constexpr int panelWidth=606,panelHeight=58;
 int panelDpi=96;
 int px(int n){return MulDiv(n,panelDpi,96);}
 POINT localPoint(POINT p){return {MulDiv(p.x,96,panelDpi),MulDiv(p.y,96,panelDpi)};}
-// Keep the full target DPI when there is room. In a narrow gap shrink the
-// whole strip to fit instead of letting it cover the source being scrolled.
+// Prefer an outside strip. On a full display preserve the original pixels
+// and float the strip over them only when the compositor excludes it.
+RECT floatingPanel(RECT work,int dpi){
+    panelDpi=lo(limit(dpi,96,384),lo(wid(work)*96/panelWidth,hgt(work)*96/(panelHeight+20)));
+    if(panelDpi<48){panelDpi=96;return {};}
+    int w=px(panelWidth),h=px(panelHeight);
+    int x=work.left+(wid(work)-w)/2,y=work.bottom-h-px(10);
+    return {x,y,x+w,y+h};
+}
 bool placePanel(RECT area,RECT selection,int dpi,RECT& bounds){
     for(int scale=limit(dpi,96,384);;scale=hi(96,scale-12)){
         int w=MulDiv(panelWidth,scale,96),h=MulDiv(panelHeight,scale,96),gap=MulDiv(6,scale,96);
@@ -128,14 +149,16 @@ bool placePanel(RECT area,RECT selection,int dpi,RECT& bounds){
             }
             if(x>=area.left){bounds={x,y,x+w,y+h};panelDpi=scale;return true;}
         }
-        if(scale==96)return false;
+        if(scale==96)break;
     }
+    bounds=floatingPanel(area,dpi);
+    return !IsRectEmpty(&bounds);
 }
 #include "StitchPreview.h"
 void stop(){
     if(writing)return;
     edge.close();closeOverview();
-    panelDpi=96;
+    panelDpi=96;floating=parkControls=false;stripBox=monitor=source={};
     if(control){auto w=control;control=nullptr;KillTimer(w,1);DestroyWindow(w);}
     before.clear();after.clear();turned.clear();backup.clear();buffer.clear();
     targetWindow=receiver=nullptr;paused=automatic=horizontal=reverse=blocked=dialog=false;still=bad=0;pressedIndex=hoverIndex=-1;contact=-1;
@@ -149,19 +172,45 @@ const U* rowsOf(const Surface& s){
     }
     return turned.pixels;
 }
+// A monitor-sized selection can include the taskbar or desktop. Remember
+// the actual owners at the nine probes. Never accept a replacement window.
+HWND ownersAtStart[9]{};
+POINT probes[9]{};
+void rememberProbes(){
+    for(int i=0;i<9;i++){
+        POINT p{source.left+wid(source)*(1+i%3*4)/10,source.top+hgt(source)*(1+i/3*4)/10};
+        if(PtInRect(&stripBox,p)){
+            p.y=stripBox.top-source.top>source.bottom-stripBox.bottom?
+                hi(source.top,stripBox.top-2):lo(source.bottom-1,stripBox.bottom+2);
+        }
+        probes[i]=p;
+        ownersAtStart[i]=GetAncestor(WindowFromPoint(p),GA_ROOT);
+    }
+}
 bool sameScene(){
     RECT bounds{};
     if(!targetWindow||!GetWindowRect(targetWindow,&bounds)||!EqualRect(&bounds,&targetBounds)||
        IsIconic(targetWindow)||!IsWindow(receiver)||GetAncestor(receiver,GA_ROOT)!=targetWindow)return false;
     // Refuse to append if another top-level window covers a sampled part of the viewport.
-    for(int y=1;y<=9;y+=4)for(int x=1;x<=9;x+=4){
-        POINT p{source.left+wid(source)*x/10,source.top+hgt(source)*y/10};
-        if(GetAncestor(WindowFromPoint(p),GA_ROOT)!=targetWindow)return false;
+    for(int i=0;i<9;i++){
+        HWND owner=GetAncestor(WindowFromPoint(probes[i]),GA_ROOT);
+        if(!owner||owner!=ownersAtStart[i])return false;
+        if(owner!=targetWindow&&(!floating||PtInRect(&targetBounds,probes[i])))return false;
     }
     return true;
 }
 bool sampleFrame(Surface& dst){
     if(expanded||writing||!sameScene())return false;
+    if(control&&IsWindowVisible(control)){
+        RECT box{},hit{};
+        if(!GetWindowRect(control,&box))return false;
+        if(IntersectRect(&hit,&source,&box)&&!CaptureEdge::excluded(control)){
+            if(!parkControls){
+                parkControls=true;
+                ShowWindow(control,SW_HIDE);DwmFlush();
+            }else return false;
+        }
+    }
     if(overview&&IsWindowVisible(overview)){
         RECT box{},hit{};if(!GetWindowRect(overview,&box)||IntersectRect(&hit,&source,&box))return false;
     }
@@ -176,6 +225,17 @@ void pause(bool value){
     if(!control)return;
     if(value)KillTimer(control,1);
     else if(!SetTimer(control,1,235,nullptr))paused=blocked=true;
+    // Older compositors would record a black rectangle. Only display the
+    // overlapping controls when paused; flush on transitions, not every frame.
+    if(parkControls){
+        if(paused)ShowWindow(control,SW_SHOWNOACTIVATE);
+        else{ShowWindow(control,SW_HIDE);DwmFlush();}
+    }
+}
+void activate(){
+    if(!control||writing||dialog)return;
+    if(parkControls&&!paused)pause(true);
+    SetForegroundWindow(control);InvalidateRect(control,nullptr,FALSE);
 }
 void toggleOverview(){
     if(!control||dialog||writing)return;
@@ -185,7 +245,7 @@ void toggleOverview(){
             expanded=false;if(resumeAfter&&!blocked)pause(false);
         }
     }else{
-        expanded=false;updateOverview();
+        expanded=false;updateOverview();DwmFlush();
         if(resumeAfter&&!blocked)pause(false);
     }
     InvalidateRect(control,nullptr,FALSE);
@@ -257,9 +317,13 @@ void act(int id){
     }
     if(id==5){stop();return;}
     if(id==0){
-        if(buffer.n||paused)return;
+        if(disabled(0))return;
         automatic=false;bad=still=0;
-        if(!sampleFrame(after)){paused=blocked=true;}
+        bool restore=parkControls&&IsWindowVisible(control);
+        if(restore){ShowWindow(control,SW_HIDE);DwmFlush();}
+        bool ok=sampleFrame(after);
+        if(restore)ShowWindow(control,SW_SHOW);
+        if(!ok){blocked=true;pause(true);}
         else{
             if(horizontal)reverse=!reverse;
             horizontal=!horizontal;
@@ -322,8 +386,9 @@ void paint(HDC out){
     if(compact){
         framedPreview(body,{px(9),px(9),px(45),px(49)},9);top.left=bottom.left=51;
     }
-    label(top,size,compact?12:14,MenuStyle::ink,true);
+    label(top,size,compact?(lstrlenW(size)>10?11:12):14,MenuStyle::ink,true);
     LPCWSTR hint=blocked?L"已停止采集":bad>=3?L"请回滚至重叠区":paused?L"已暂停":automatic?L"自动滚动中":buffer.n?L"已拼接，继续滚动":horizontal?(reverse?L"请向左滚动":L"请向右滚动"):(reverse?L"请向上滚动":L"请向下滚动");
+    if(parkControls&&paused&&!blocked&&!expanded)hint=L"托盘调回工具条";
     label(bottom,expanded?L"已暂停 · 收起":compact&&buffer.n&&!paused&&!blocked&&!automatic&&bad<3?L"已拼接":hint,compact?12:MenuStyle::font,MenuStyle::secondary);
     const WCHAR* items[]={horizontal?(reverse?L"向左":L"向右"):(reverse?L"向上":L"向下"),
         automatic?L"停止":L"自动",paused?L"继续":L"暂停",L"撤回",L"复制",L"保存",L"贴图",L"取消"};
@@ -339,7 +404,9 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
     if(m==WM_CREATE)Keys::commandWindow(w);
     if(m==WM_PAINT){PAINTSTRUCT ps;auto dc=BeginPaint(w,&ps);paint(dc);EndPaint(w,&ps);return 0;}
     if(m==WM_TIMER&&control==w){poll();return 0;}
-    if(m==WM_DISPLAYCHANGE){blocked=true;pause(true);InvalidateRect(w,nullptr,FALSE);return 0;}
+    if(m==WM_DISPLAYCHANGE||m==WM_DWMCOMPOSITIONCHANGED){
+        blocked=true;pause(true);InvalidateRect(w,nullptr,FALSE);return 0;
+    }
     if(m==WM_CLOSE){act(5);return 0;}
     if(dialog||writing)return DefWindowProcW(w,m,k,l);
     if(m==WM_CAPTURECHANGED||m==WM_MOUSELEAVE){
@@ -385,12 +452,20 @@ void start(){
     auto display=displayFor(pointerPx,region);
     RECT area=display.area,bounds{};
     int width=wid(region),height=hgt(region);
-    if(wid(area)<panelWidth||width<80||height<80||width>16384||height>16384||int64_t(width)*height>12000000||
+    if(width>16384||height>16384||int64_t(width)*height>12000000){
+        say(screen,L"长截图首屏最多 1200 万像素，请缩小选区。");return;
+    }
+    if(width<80||height<80||
        region.left<area.left||region.right>area.right||region.top<area.top||region.bottom>area.bottom){
         say(screen,L"请选择单个屏幕内至少 80 × 80 的内容区域。");return;
     }
+    RECT desktop=area,overlap{};OffsetRect(&desktop,originX,originY);
+    MONITORINFO mi{sizeof mi};
+    if(GetMonitorInfoW(MonitorFromRect(&desktop,MONITOR_DEFAULTTONULL),&mi)&&EqualRect(&mi.rcMonitor,&desktop)){
+        area=mi.rcWork;OffsetRect(&area,-originX,-originY);
+    }
     if(!placePanel(area,region,display.dpi,bounds)){
-        say(screen,L"请在框外预留 64 像素放置长截图工具条。");return;
+        say(screen,L"当前显示器工作区过小，无法显示长截图工具条。");return;
     }
     if(!before.create(width,height)||!after.create(width,height)){
         stop();say(screen,L"长截图内存不足。");return;
@@ -401,17 +476,36 @@ void start(){
         bounds.left+originX,bounds.top+originY,wid(bounds),hgt(bounds),nullptr,nullptr,instance,nullptr);
     if(!control){stop();return;}
     source=region;OffsetRect(&source,originX,originY);
-    monitor=area;OffsetRect(&monitor,originX,originY);stripBox=bounds;OffsetRect(&stripBox,originX,originY);
+    monitor=desktop;
+    if(!GetWindowRect(control,&stripBox)){stop();return;}
+    floating=IntersectRect(&overlap,&source,&stripBox)!=FALSE;
+    if(floating&&!CaptureEdge::excludeWindow(control)){
+        parkControls=true;
+        // Prefer another visible display over hiding the controls.
+        for(int i=0;i<displayCount;i++){
+            RECT other=displays[i].area;OffsetRect(&other,originX,originY);
+            if(IntersectRect(&overlap,&source,&other))continue;
+            int prior=panelDpi;
+            MONITORINFO alt{sizeof alt};
+            if(GetMonitorInfoW(MonitorFromRect(&other,MONITOR_DEFAULTTONULL),&alt))other=alt.rcWork;
+            RECT next=floatingPanel(other,displays[i].dpi);
+            if(!IsRectEmpty(&next)&&SetWindowPos(control,nullptr,next.left,next.top,wid(next),hgt(next),
+                    SWP_NOZORDER|SWP_NOACTIVATE)&&GetWindowRect(control,&stripBox)){
+                parkControls=IntersectRect(&overlap,&source,&stripBox)!=FALSE;break;
+            }
+            panelDpi=prior;
+        }
+    }
     closeCapture();DwmFlush();
     receiver=WindowFromPoint({(source.left+source.right)/2,(source.top+source.bottom)/2});
-    targetWindow=GetAncestor(receiver,GA_ROOT);
+    targetWindow=GetAncestor(receiver,GA_ROOT);rememberProbes();
     if(!GetWindowRect(targetWindow,&targetBounds)||!sampleFrame(before)||!buffer.begin(before,false)){
         stop();say(host,L"无法读取滚动区域，请重新选取。");return;
     }
-    HRGN round=CreateRoundRectRgn(0,0,wid(bounds)+1,hgt(bounds)+1,px(2*MenuStyle::radius),px(2*MenuStyle::radius));
+    HRGN round=CreateRoundRectRgn(0,0,wid(stripBox)+1,hgt(stripBox)+1,px(2*MenuStyle::radius),px(2*MenuStyle::radius));
     if(round&&!SetWindowRgn(control,round,FALSE))DeleteObject(round);
     edge.show(source,monitor,panelDpi,Theme::brush(Theme::primary(0x4778b7)));
     ShowWindow(control,SW_SHOW);SetForegroundWindow(control);updateOverview();
-    if(!SetTimer(control,1,235,nullptr))stop();
+    pause(parkControls);
 }
 }

@@ -1,4 +1,4 @@
-#define AppVersion "0.3.23"
+#define AppVersion "0.3.24"
 #define AppKey "fdSnap.CurrentUser"
 [Setup]
 AppId={#AppKey}

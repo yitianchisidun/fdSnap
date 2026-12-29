@@ -2,6 +2,20 @@
 // All coordinates are physical desktop pixels. A border is four small
 // click-through windows outside the source, never a screen-sized overlay.
 namespace CaptureEdge {
+bool excluded(HWND w){
+    DWORD mode=0;
+    return GetWindowDisplayAffinity(w,&mode)&&mode==0x11;
+}
+bool excludeWindow(HWND w){
+    // Earlier builds map 0x11 to a black rectangle. Never place a preview
+    // inside the source unless the compositor confirms real exclusion.
+    OSVERSIONINFOW info{sizeof info};
+    auto version=(LONG(WINAPI*)(OSVERSIONINFOW*))GetProcAddress(GetModuleHandleW(L"ntdll.dll"),"RtlGetVersion");
+    BOOL active=FALSE;
+    return version&&version(&info)==0&&info.dwBuildNumber>=19041&&
+           SUCCEEDED(DwmIsCompositionEnabled(&active))&&active&&
+           SetWindowDisplayAffinity(w,0x11)&&excluded(w);
+}
 struct Outline {
     HWND strips[4]{};
     static LRESULT CALLBACK proc(HWND w,UINT m,WPARAM wp,LPARAM lp){
@@ -58,16 +72,6 @@ bool pauseOnly=false,excluded=false,layered=false;
 bool present(){
     if(layered)return FloatingPanel::present(view,face);
     InvalidateRect(view,nullptr,FALSE);return true;
-}
-bool excludeWindow(HWND w){
-    // Earlier builds map 0x11 to a black rectangle. Never place a preview
-    // inside the source unless the compositor confirms real exclusion.
-    OSVERSIONINFOW info{sizeof info};
-    auto version=(LONG(WINAPI*)(OSVERSIONINFOW*))GetProcAddress(GetModuleHandleW(L"ntdll.dll"),"RtlGetVersion");
-    BOOL active=FALSE;DWORD mode=0;
-    return version&&version(&info)==0&&info.dwBuildNumber>=19041&&
-           SUCCEEDED(DwmIsCompositionEnabled(&active))&&active&&
-           SetWindowDisplayAffinity(w,0x11)&&GetWindowDisplayAffinity(w,&mode)&&mode==0x11;
 }
 int lastSecond=-1;
 RECT picture{},buttons[2]{};
@@ -158,6 +162,9 @@ void accept(){
         for(int x=picture.left;x<picture.right;x++)line[x]|=0xff000000u;
     }
     pictureCorners.apply(face);
+    if(!draining&&excluded&&!CaptureEdge::excluded(view)){
+        ShowWindow(view,SW_HIDE);pauseOnly=true;excluded=false;
+    }
     if(!draining&&!pauseOnly&&!testing){
         if(present()&&!IsWindowVisible(view))ShowWindow(view,SW_SHOWNOACTIVATE);
     }
@@ -225,8 +232,10 @@ void open(const MONITORINFO& mi,int scale){
     draining=false;dpi=limit(scale,96,192);
     edge.show(movie.area,mi.rcMonitor,dpi,RGB(239,75,66));
     RECT work=mi.rcWork;
+    // Size only the UI. The encoder keeps the exact physical selection.
+    dpi=lo(dpi,lo(wid(work)*96/264,hgt(work)*96/200));
+    if(dpi<64)return;
     int width=px(244),height=px(180),gap=px(10);
-    if(wid(work)<width+2*gap||hgt(work)<height+2*gap)return;
     RECT box=place(movie.area,work,width,height,gap);
     if(IsRectEmpty(&box)){
         for(int i=0;i<displayCount;i++){
@@ -267,7 +276,7 @@ void open(const MONITORINFO& mi,int scale){
     }
     RECT actual{},overlap{};
     if(!GetWindowRect(view,&actual)||IntersectRect(&overlap,&actual,&movie.area))pauseOnly=true;
-    if(pauseOnly&&!testing&&excludeWindow(view)){pauseOnly=false;excluded=true;}
+    if(pauseOnly&&!testing&&CaptureEdge::excludeWindow(view)){pauseOnly=false;excluded=true;}
     movie.preview=submit;
 }
 void toggle(){

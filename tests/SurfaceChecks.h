@@ -389,7 +389,18 @@ int surfaceChecks(bool movie){
         atlas.clear();
     }
     if(!Stitch::placePanel(scrollArea,{-2560,-60,0,1316},192,controlArea)||Stitch::panelDpi!=96)return 552;
-    if(Stitch::placePanel(scrollArea,scrollArea,192,controlArea))return 553;
+    // Filling the display must not require a gap or resize the capture.
+    for(int scale:scalesForMenus){
+        RECT screens[]={scrollArea,{0,0,1920,1080},{-1080,-1920,0,0},{0,0,540,960}};
+        for(auto desktop:screens)for(int margin=0;margin<=1;margin++){
+            RECT selection=desktop;InflateRect(&selection,-margin,-margin);
+            if(!Stitch::placePanel(desktop,selection,scale,controlArea)||
+               !IntersectRect(&overlap,&desktop,&controlArea)||!EqualRect(&overlap,&controlArea)||
+               wid(controlArea)!=Stitch::px(Stitch::panelWidth)||hgt(controlArea)!=Stitch::px(Stitch::panelHeight))return 553;
+            for(int i=0;i<8;i++)
+                if(Stitch::indexAt(Stitch::localPoint({Stitch::px(173+i*57),Stitch::px(29)}))!=i)return 554;
+        }
+    }
     Stitch::stop();
     if(!atlas.create(606,58))return 206;
     Stitch::buffer.w=860;Stitch::buffer.h=2420;Stitch::buffer.n=2;

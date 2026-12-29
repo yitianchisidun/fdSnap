@@ -26,6 +26,10 @@ RECT overviewBox(){
     int gap=px(10),pad=px(8);
     if(expanded){
         RECT area=monitor;InflateRect(&area,-gap-pad,-gap-pad);
+        RECT overlap{};
+        if(!IntersectRect(&overlap,&area,&stripBox)){
+            RECT box=fitPreview(area);InflateRect(&box,pad,pad);return box;
+        }
         int clear=gap+pad;
         RECT spaces[]={{area.left,area.top,area.right,stripBox.top-clear},
             {area.left,stripBox.bottom+clear,area.right,area.bottom},
