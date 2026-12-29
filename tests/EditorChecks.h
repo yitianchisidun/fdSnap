@@ -625,6 +625,72 @@ int editorChecks(bool interactive=false,bool demo=false){
     click(241,116);
     if(!editor||Marks::typing!=0||wcscmp(Draft::text,L"caption")||Marks::count!=1)return 1098;
     if(!commitText(false)||!Marks::step(false)||!same())return 1099;
+    // Send physical mouse samples, including stationary moves. Compare the
+    // final pixels and the reconstructed edit history, not the UI handles.
+    fresh();tool=PenTool;thickness=4;
+    Pref::fillSolid(frame.dc,region,0xffffff);
+    Pref::fillSolid(frame.dc,{430,54,792,328},0x1e2530);GdiFlush();
+    auto trace=[&](int n,auto path){
+        POINT p=path(0);mouse(WM_LBUTTONDOWN,p.x,p.y);
+        for(int i=1;i<=n;i++){
+            p=path(i);mouse(WM_MOUSEMOVE,p.x,p.y);
+            if(i%4==0)mouse(WM_MOUSEMOVE,p.x,p.y);
+        }
+        mouse(WM_LBUTTONUP,p.x,p.y);
+    };
+    for(int dx=0;dx<=364;dx+=364){
+        Ink::wells[0]=dx?0x54d5fc:0x0089af;
+        trace(291,[&](int i){return POINT{94+dx+i,86+(i+4)/9};});
+        Ink::wells[0]=dx?0xff8678:0xea4937;
+        trace(400,[&](int i){
+            double t=i*.015708;
+            return POINT{dx+181+int(round(83*cos(t))),190+int(round(36*sin(t)-11*cos(t)))};
+        });
+        thickness=3;Ink::wells[0]=dx?0xffefa1:0x24865a;
+        trace(142,[&](int i){return POINT{dx+247+i,194+int(round(27*sin(i*.054)))};});
+        shapeTool(Marks::Arrow);Ink::wells[0]=dx?0xffffff:0x202632;
+        drag(94+dx,266,242+dx,295);
+        shapeTool(Marks::Triangle);drag(292+dx,254,381+dx,303);
+        Marks::clearFocus();tool=PenTool;thickness=4;
+    }
+    GdiFlush();
+    SaveTask inkFile{};borrowCrop(inkFile,frame,{68,54,792,328});
+    StringCchCopyW(inkFile.path,kMax,L"fdSnap-ink.png");
+    if(!writePng(&inkFile))return 1100;
+    if(!written.take(frame,frame.bounds())||!Marks::compose(region)||!identical(written))return 1101;
+    written.clear();
+    // A 4px stroke must not grow a ridge along either edge with denser input.
+    for(int x=102;x<376;x++){
+        int area=0;
+        for(int y=80;y<125;y++)area+=255-((frame.pixels[y*w+x]>>16)&255);
+        if(abs(area-4*255)>100)return 1102;
+    }
+    // Taps, repeated moves and a single long jump must paint exactly
+    // the same straight stroke for every supported width, including 1px.
+    for(int size=1;size<=16;size++){
+        fresh();tool=PenTool;thickness=size;Ink::wells[0]=0x17687e;
+        mouse(WM_LBUTTONDOWN,113,167);mouse(WM_LBUTTONUP,395,167);
+        if(!written.take(frame,frame.bounds()))return 1103;
+        fresh();tool=PenTool;thickness=size;Ink::wells[0]=0x17687e;
+        trace(282,[](int i){return POINT{113+i,167};});
+        if(!identical(written)||!Marks::step(false)||!same()||!Marks::step(true)||!identical(written))return 1104;
+        written.clear();
+    }
+    fresh();tool=PenTool;thickness=1;Ink::wells[0]=0x121212;click(217,142);
+    if((frame.pixels[142*w+217]&0xffffff)!=0x121212||frame.pixels[142*w+218]!=original.pixels[142*w+218])return 1105;
+    if(!Marks::step(false)||!same())return 1106;
+    // Captions use glyph coverage. Check that dark text on white retains
+    // neutral, intermediate edge pixels and solid interiors.
+    fresh();Pref::fillSolid(frame.dc,region,0xffffff);GdiFlush();
+    RECT line{82,91,512,152};
+    if(!typeLayer.paragraph(frame,line,L"手写文字  fdSnap  2026",26,0))return 1107;
+    int midtones=0,insideInk=0;
+    for(int y=line.top;y<line.bottom;y++)for(int x=line.left;x<line.right;x++){
+        U c=frame.pixels[y*w+x]&0xffffff;
+        if(c!=(c&255)*0x010101)return 1108;
+        if(!c)insideInk++;else if(c!=0xffffff)midtones++;
+    }
+    if(midtones<60||insideInk<40)return 1109;
     fresh();
     expected.clear();out.clear();original.clear();closeCapture();DestroyWindow(screen);screen=nullptr;
     return 0;

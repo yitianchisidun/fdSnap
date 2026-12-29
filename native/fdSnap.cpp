@@ -566,23 +566,16 @@ void save(){
         ShowWindow(screen,SW_HIDE);ExportStatus::begin(L"正在保存截图");
     }else{saving=false;t->pixels.clear();delete t;say(screen,L"无法启动保存任务。");}
 }
-// Both editors cover the entire distance between mouse events. Work in short
-// strips for long diagonals and use wide products on stitched images.
-RECT stroke(Surface& dst,RECT clip,POINT from,POINT to,bool penTool,BrushMask* fill=nullptr,const Surface* original=nullptr,
-            int width=0,U color=0xffffffff,const Surface* sample=nullptr){
-    if(!width)width=penTool?thickness:diam;
+#include "InkStroke.h"
+// Privacy tools have a hard, opaque edge, independent of decorative ink.
+RECT maskStroke(Surface& dst,RECT clip,POINT from,POINT to,BrushMask* fill=nullptr,const Surface* original=nullptr,
+                int width=0,U color=0xffffffff,const Surface* sample=nullptr){
+    if(!width)width=diam;
     if(!sample)sample=&history;
-    int rad=penTool?(width+1)/2+1:width/2+1;
+    int rad=width/2+1;
     RECT bounds=between(from,to);InflateRect(&bounds,rad+2,rad+2);
     RECT area{};if(!IntersectRect(&area,&bounds,&clip))return {};
-    if(penTool){
-        Graphics g(dst.dc);g.SetClip(Rect(clip.left,clip.top,wid(clip),hgt(clip)));
-        g.SetSmoothingMode(SmoothingModeAntiAlias);
-        Color ink(0xff000000u|(color==0xffffffff?Marks::palette[markInk]:color));
-        Pen pen(ink,float(width));pen.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
-        g.DrawLine(&pen,Point(from.x,from.y),Point(to.x,to.y));
-        SolidBrush dot(ink);g.FillEllipse(&dot,int(to.x)-width/2,int(to.y)-width/2,width,width);
-    }else{
+    {
         GdiFlush();
         const U solid=color==0xffffffff?Ink::solid():color;
         int vx=to.x-from.x,vy=to.y-from.y;
@@ -1351,7 +1344,7 @@ void capture(UINT launchChord=0,bool recall=false){
 }
 
 void brush(POINT p){
-    auto area=stroke(frame,region,previous,p,tool==PenTool,&edit);
+    auto area=maskStroke(frame,region,previous,p,&edit);
     previous=p;if(!IsRectEmpty(&area))InvalidateRect(screen,&area,FALSE);
 }
 void prepareMask(){edit.begin(style,grain);}
@@ -1916,7 +1909,7 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
             if(hotEdge&4)region.top=lo(edge(oldRegion.top,p.y,down.y,frame.h),region.bottom-4);
             if(hotEdge&8)region.bottom=hi(edge(oldRegion.bottom,p.y,down.y,frame.h),region.top+4);
         }else if(dragKind==3||dragKind==6){
-            if(!(dragKind==3?Marks::brushPoint(p):Marks::update(p))){
+            if(!(dragKind==3?Marks::brushPoint(p,m==WM_LBUTTONUP):Marks::update(p))){
                 captureProc(w,WM_CANCELMODE,0,0);Marks::warn();return 0;
             }
             if(m==WM_LBUTTONUP){Marks::finish();Marks::avoidSelection();}

@@ -439,6 +439,38 @@ int featureChecks(){
     if(pin->image.pixels[44*pin->image.w+44]!=0xff24262a)return 171;
     SendMessageW(w,WM_KEYDOWN,VK_ESCAPE,0);
     if(pin->mode||!IsWindow(w))return 172;
+    // Exercise real pin coordinates at three scales. A repeated event or
+    // release must not darken edges, or fill transparent rounded corners.
+    pin->modeChange(1);
+    int savedThickness=thickness;thickness=4;
+    for(int scale=2;scale<=4;scale++){
+        pin->resize({0,0},scale*.5,true);
+        RECT size{};GetClientRect(w,&size);
+        if(wid(size)!=int(pin->image.w*scale*.5+.5))return 1110;
+        Surface priorInk;
+        if(!priorInk.take(pin->image,pin->image.bounds()))return 1111;
+        int bytes=pin->image.w*pin->image.h*4;
+        for(int pass=0;pass<2;pass++){
+            SendMessageW(w,WM_LBUTTONDOWN,0,MAKELPARAM(0,0));
+            for(int i=1;i<=85*scale/2;i++){
+                LPARAM pos=MAKELPARAM(i,i*7/9);
+                SendMessageW(w,WM_MOUSEMOVE,MK_LBUTTON,pos);
+                if(pass)SendMessageW(w,WM_MOUSEMOVE,MK_LBUTTON,pos);
+            }
+            SendMessageW(w,WM_LBUTTONUP,0,MAKELPARAM(85*scale/2,85*scale/2*7/9));
+            GdiFlush();
+            if(pin->drawing||pin->pen||pin->image.pixels[0]||
+               !memcmp(priorInk.pixels,pin->image.pixels,bytes))return 1112;
+            for(int i=0;i<bytes/4;i++)
+                if((priorInk.pixels[i]^pin->image.pixels[i])&0xff000000)return 1113;
+            if(pass){if(memcmp(expected.pixels,pin->image.pixels,bytes))return 1114;}
+            else if(!expected.take(pin->image,pin->image.bounds()))return 1115;
+            GdiFlush();pin->undoLine(false);
+            if(memcmp(priorInk.pixels,pin->image.pixels,bytes))return 1116;
+        }
+        priorInk.clear();expected.clear();
+    }
+    thickness=savedThickness;pin->resize({0,0},1,true);pin->modeChange(1);
     bool priorText=automaticText;automaticText=true;
     auto result=makeWords();if(!result||!result->items.reserve(0))return 502;
     pin->readId=-72;Pins::readFailed(-71);if(pin->readId!=-72)return 503;

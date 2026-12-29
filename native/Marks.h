@@ -62,6 +62,11 @@ struct Object {
         InflateRect(&r,p,p);
         IntersectRect(&area,&r,&clip);return area;
     }
+    PenStroke::Point inkPoint(int i)const{
+        POINT p=data.ptr->path[i];
+        return {a.x+double(p.x-pathBox.left)*(b.x-a.x)/hi(1,wid(pathBox)),
+                a.y+double(p.y-pathBox.top)*(b.y-a.y)/hi(1,hgt(pathBox))};
+    }
     POINT point(int i)const{
         POINT p=data.ptr->path[i];
         auto project=[](int x,int start,int end,int l,int r){
@@ -121,31 +126,42 @@ bool begin(RECT clip){
 void warn(){
     if(!testing)say(screen,L"暂时无法调整标注，已保留原有内容。请缩小选区或保存当前截图。");
 }
-void shape(Graphics& g,int mode,POINT a,POINT b,float size,int number,bool symbol=false,U paint=0xffffffff,RECT area={},Surface* source=nullptr){
+void shape(Surface& target,const Object& item,Surface& source){
+    int mode=item.kind,size=item.size,number=item.number;
+    POINT a=item.a,b=item.b;
+    U paint=item.color;RECT area=item.clip;
     int l=lo(a.x,b.x),t=lo(a.y,b.y),w=hi(1,abs(a.x-b.x)),h=hi(1,abs(a.y-b.y));
+    if(item.segment()||mode==Box||mode==Triangle||mode==Diamond){
+        using PenStroke::Point;
+        PenStroke::Painter pen(target,area,mode==Highlight?hi(13,size*5):size,paint,false,mode==Highlight?104:255);
+        if(item.segment()){
+            Point start=PenStroke::at(a),tip=PenStroke::at(b);
+            pen.segment(start,tip);
+            if(mode!=Arrow)return;
+            double vx=b.x-a.x,vy=b.y-a.y,n=sqrt(vx*vx+vy*vy);
+            if(n<1)return;
+            double s=fmin(fmax(12.,size*4.6),n*.65)/n;
+            Point p{b.x-vx*s,b.y-vy*s};
+            pen.segment(tip,{p.x+vy*s*.49,p.y-vx*s*.49});
+            pen.segment(tip,{p.x-vy*s*.49,p.y+vx*s*.49});
+            return;
+        }
+        double x=l,y=t,r=x+w,bottom=y+h,mx=x+w*.5,my=y+h*.5;
+        Point pts[]={{x,y},{r,y},{r,bottom},{x,bottom}};
+        if(mode!=Box){
+            pts[0]={mx,y};pts[1]={r,mode==Diamond?my:bottom};
+            pts[2]={mode==Diamond?mx:x,bottom};pts[3]={x,my};
+        }
+        int n=mode==Triangle?3:4;
+        for(int i=0;i<n;i++)pen.segment(pts[i],pts[(i+1)%n]);
+        return;
+    }
+    Graphics g(target.dc);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
-    if(IsRectEmpty(&area))area=region;
-    if(!symbol)g.SetClip(Rect(area.left,area.top,wid(area),hgt(area)));
-    if(paint==0xffffffff)paint=palette[ink];
-    Color col(0xff000000u|(symbol?(night?0xf9fafb:0x25282e):paint));
-    Pen pen(col,size);pen.SetLineJoin(LineJoinRound);
-    pen.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
-    if(mode==Box)g.DrawRectangle(&pen,l,t,w,h);
+    g.SetClip(Rect(area.left,area.top,wid(area),hgt(area)));
+    Color col(0xff000000u|paint);
+    Pen pen(col,float(size));
     if(mode==Oval)g.DrawEllipse(&pen,l,t,w,h);
-    if(mode==Line)g.DrawLine(&pen,Point(a.x,a.y),Point(b.x,b.y));
-    if(mode==Arrow){
-        float vx=b.x-a.x,vy=b.y-a.y,n=sqrtf(vx*vx+vy*vy);
-        if(n<1)return;
-        float s=fminf(symbol?10.f:fmaxf(12.f,size*4.6f),n*.65f)/n;
-        PointF tip(float(b.x),float(b.y)),p(b.x-vx*s,b.y-vy*s);
-        g.DrawLine(&pen,PointF(float(a.x),float(a.y)),tip);
-        g.DrawLine(&pen,tip,PointF(p.X+vy*s*.49f,p.Y-vx*s*.49f));
-        g.DrawLine(&pen,tip,PointF(p.X-vy*s*.49f,p.Y+vx*s*.49f));
-    }
-    if(mode==Triangle||mode==Diamond){
-        Point pts[]={{l+w/2,t},{l+w,t+(mode==Diamond?h/2:h)},{mode==Diamond?l+w/2:l,t+h},{l,t+h/2}};
-        g.DrawPolygon(&pen,pts,mode==Diamond?4:3);
-    }
     if(mode==Number){
         WCHAR s[12];StringCchPrintfW(s,12,L"%d",number);
         float d=hi(28,int(19+size*3))+(number>99?10:0);
@@ -156,20 +172,15 @@ void shape(Graphics& g,int mode,POINT a,POINT b,float size,int number,bool symbo
         g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
         g.DrawString(s,-1,&font,PointF(float(a.x),float(a.y)),&fmt,&fg);
     }
-    if(mode==Highlight){
-        Pen marker(Color(104,col.GetR(),col.GetG(),col.GetB()),fmaxf(13.f,size*5));
-        marker.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
-        g.DrawLine(&marker,Point(a.x,a.y),Point(b.x,b.y));
-    }
     if(mode==Spotlight){
         GraphicsPath path;path.AddEllipse(l,t,w,h);auto state=g.Save();
         g.SetClip(&path,CombineModeExclude);SolidBrush shade(Color(85,10,13,20));
         g.FillRectangle(&shade,int(area.left),int(area.top),wid(area),hgt(area));g.Restore(state);
         g.DrawEllipse(&pen,l,t,w,h);
     }
-    if(mode==Magnifier&&source&&source->dc){
+    if(mode==Magnifier&&source.dc){
         GraphicsPath path;path.AddEllipse(l,t,w,h);auto state=g.Save();g.SetClip(&path,CombineModeIntersect);
-        Bitmap src(source->w,source->h,source->w*4,PixelFormat32bppRGB,(BYTE*)source->pixels);
+        Bitmap src(source.w,source.h,source.w*4,PixelFormat32bppRGB,(BYTE*)source.pixels);
         g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
         g.DrawImage(&src,Rect(l,t,w,h),l-area.left+w/4,t-area.top+h/4,hi(1,w/2),hi(1,h/2),UnitPixel);
         g.Restore(state);g.DrawEllipse(&pen,l,t,w,h);
@@ -183,21 +194,26 @@ bool draw(Surface& target,const Object& item){
     if(item.kind==Caption){
         return typeLayer.paragraph(target,item.box(),item.data.ptr->text,item.size,item.color);
     }
+    if(item.kind==Freehand){
+        PenStroke::Painter pen(target,item.clip,item.size,item.color);
+        int n=item.data.ptr->count;
+        for(int i=0;i<n;i++)pen.add(item.inkPoint(i),i+1==n);
+        return true;
+    }
     Surface sample;
     bool filter=item.kind==Cover&&!item.fixed();
     if((filter||item.kind==Magnifier)&&!sample.take(target,item.clip))return false;
-    if(item.path()){
+    if(item.kind==Cover){
         BrushMask paint;
         if(filter)paint.begin(item.mode,item.grain);
         POINT from=item.point(0);
         for(int j=0;j<item.data.ptr->count;j++){
             POINT to=item.point(j);
-            stroke(target,item.clip,from,to,item.kind==Freehand,&paint,nullptr,item.size,item.color,&sample);
+            maskStroke(target,item.clip,from,to,&paint,nullptr,item.size,item.color,&sample);
             from=to;
         }
     }else{
-        Graphics g(target.dc);
-        shape(g,item.kind,item.a,item.b,float(item.size),item.number,false,item.color,item.clip,&sample);
+        shape(target,item,sample);
     }
     sample.clear();return true;
 }
@@ -269,7 +285,9 @@ bool step(bool forward){
     return true;
 }
 Surface brushSource;
+PenStroke::Painter* livePen=nullptr;
 void endStroke(){
+    delete livePen;livePen=nullptr;
     pending={};brushSource.clear();edit.clear();
 }
 bool start(POINT p){
@@ -281,6 +299,7 @@ bool start(POINT p){
     o.number=sequence;
     if(o.path()){
         o.data.ptr=new Payload;
+        if(o.kind==Freehand)livePen=new PenStroke::Painter(frame,region,o.size,o.color);
         if(o.kind==Cover){
             o.size=diam;o.mode=style;o.grain=grain;o.color=Ink::solid();
             if(!o.fixed()){
@@ -298,12 +317,14 @@ void abort(){
     if(pending.exists()&&!compose(pending.damage()))warn();
     endStroke();
 }
-bool brushPoint(POINT p){
+bool brushPoint(POINT p,bool last=false){
     auto& o=pending;
-    if(!o.data.ptr->add(p))return false;
+    bool repeat=o.data.ptr->count&&p.x==previous.x&&p.y==previous.y;
+    if(!repeat&&!o.data.ptr->add(p))return false;
     o.a={lo(o.a.x,p.x),lo(o.a.y,p.y)};o.b={hi(o.b.x,p.x),hi(o.b.y,p.y)};
     o.pathBox=between(o.a,o.b);
-    RECT r=stroke(frame,region,previous,p,o.kind==Freehand,&edit,nullptr,o.size,o.color,&brushSource);
+    RECT r=livePen?livePen->add(PenStroke::at(p),last):
+                   maskStroke(frame,region,previous,p,&edit,nullptr,o.size,o.color,&brushSource);
     previous=p;
     if(!IsRectEmpty(&r))InvalidateRect(screen,&r,FALSE);
     return true;

@@ -22,6 +22,12 @@ struct Pin {
     int mode=0;
     bool drawing=false,reverted=false;
     POINT tail{};
+    PenStroke::Painter* pen=nullptr;
+    int viewW=0,viewH=0;
+    ~Pin(){delete pen;}
+    void endLine(){
+        delete pen;pen=nullptr;drawing=false;
+    }
     void dropUndo(){
         if(undo.dc){pixels-=undo.w*undo.h;undo.clear();}
         reverted=false;
@@ -43,13 +49,30 @@ struct Pin {
             pixels+=image.w*image.h;
         }
         GdiFlush();CopyMemory(undo.pixels,image.pixels,size_t(image.w)*image.h*4);
-        forget();drawing=true;reverted=false;tail=imagePoint(pt);return true;
+        forget();endLine();drawing=true;reverted=false;tail=imagePoint(pt);
+        if(mode==1){
+            RECT r{};
+            if(window)GetClientRect(window,&r);
+            viewW=wid(r)>0?wid(r):hi(1,int(image.w*zoom+.5));
+            viewH=hgt(r)>0?hgt(r):hi(1,int(image.h*zoom+.5));
+            pen=new PenStroke::Painter(image,image.bounds(),thickness,Marks::palette[markInk],true);
+            extend(pt);
+        }
+        return true;
     }
-    void extend(POINT pt){
+    void extend(POINT pt,bool last=false){
         if(!drawing)return;
-        POINT to=imagePoint(pt);
-        RECT a=stroke(image,image.bounds(),tail,to,mode==1,nullptr,&undo);tail=to;
-        RECT dirty{int(a.left*zoom)-2,int(a.top*zoom)-2,int(a.right*zoom)+3,int(a.bottom*zoom)+3};
+        RECT a{};
+        if(pen){
+            auto map=[](int v,int n,int size){return fmin(n-1.,fmax(0.,(v+.5)*n/size-.5));};
+            a=pen->add({map(pt.x,image.w,viewW),map(pt.y,image.h,viewH)},last);
+        }else{
+            POINT to=imagePoint(pt);
+            a=maskStroke(image,image.bounds(),tail,to,nullptr,&undo);tail=to;
+        }
+        if(!window||IsRectEmpty(&a))return;
+        RECT dirty{int((a.left-2)*zoom)-2,int((a.top-2)*zoom)-2,
+                   int((a.right+2)*zoom)+3,int((a.bottom+2)*zoom)+3};
         InvalidateRect(window,&dirty,FALSE);
     }
     void undoLine(bool redo){
@@ -449,7 +472,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
     case WM_LBUTTONDOWN:
         pin->stopZoom();
         if(pin->mode&&!Keys::down(Keys::PinCarry,k)){
-            if(pin->beginLine(p)){SetCapture(w);pin->extend(p);}return 0;
+            if(pin->beginLine(p)){SetCapture(w);if(!pin->pen)pin->extend(p);}return 0;
         }
         pin->grab=p;pin->dragged=false;SetCapture(w);
         pin->end=Keys::down(Keys::PinCarry,k)?-1:pin->find(p,false);
@@ -475,7 +498,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
         else SetCursor(LoadCursorW(nullptr,pin->mode?IDC_CROSS:pin->find(p,false)>=0?IDC_IBEAM:IDC_SIZEALL));
         return 0;
     case WM_LBUTTONUP:
-        pin->extend(p);
+        pin->extend(p,true);pin->endLine();
         if(pin->selecting){
             int next=pin->find(p,true);
             if(next!=pin->end){pin->end=next;InvalidateRect(w,nullptr,FALSE);}
@@ -484,7 +507,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM k,LPARAM l){
         pin->moving=pin->selecting=false;return 0;
     case WM_CAPTURECHANGED:
         if(pin->moving)InvalidateRect(w,nullptr,FALSE);
-        pin->drawing=pin->moving=pin->selecting=false;return 0;
+        pin->endLine();pin->moving=pin->selecting=false;return 0;
     case WM_MOUSEWHEEL:{
         if(pin->drawing||pin->moving||pin->selecting)return 0;
         int ticks=GET_WHEEL_DELTA_WPARAM(k);if(!ticks)return 0;
