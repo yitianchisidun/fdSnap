@@ -12,6 +12,10 @@ $argsList=@("/nologo","/optimize+","/target:exe","/platform:x64","/out:$root\fdS
 foreach($r in @('System.Runtime','System.Runtime.WindowsRuntime','System.Runtime.InteropServices.WindowsRuntime','System.ObjectModel','System.Collections')){$argsList+="/reference:$fx\$r.dll"}
 foreach($r in @('Media','Foundation','Graphics','Globalization','Storage')){$argsList+="/reference:$wm\Windows.$r.winmd"}
 . "$PSScriptRoot\line-options.ps1"
+if(Test-Path -LiteralPath "$root\optional\lines\lines.onnx"){
+    & $zigPath cc -mcpu=baseline -O3 -ffp-contract=off -std=c++20 -fno-exceptions -fno-rtti -s -shared reader/LineCore.cpp -o ../fdSnap.LineCore.dll
+    if($LASTEXITCODE){throw "Line kernel build failed."}
+}
 $argsList+=@(Get-FdLineArguments $root)
 & "$fx\csc.exe" @argsList "$PSScriptRoot\TextReader.cs"
 if($LASTEXITCODE){throw "OCR worker build failed."}

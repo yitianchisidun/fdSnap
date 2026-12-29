@@ -71,27 +71,37 @@ internal sealed class PrintedSymbols {
             }
         }
     }
+    // Only the current row of templates needs a backing surface. Reuse its
+    // storage for every size, including the fractional-advance variants.
+    byte[] RowBuffer(int w,int cell){
+        int bytes=w*cell*4;
+        if(scratch==null||scratch.Length<bytes)scratch=new byte[Math.Max(Columns*60*60*4,bytes)];
+        return scratch;
+    }
+    static void ReadRow(Graphics g,byte[] row,int w,int cell,bool dark,string text,int start,int end,List<Glyph> glyphs){
+        g.Flush(System.Drawing.Drawing2D.FlushIntention.Sync);
+        for(int i=start;i<end;i++){
+            var glyph=Crop(row,w,cell*(i-start),cell,dark,text[i]);
+            if(glyph!=null)glyphs.Add(glyph);
+        }
+    }
     List<Glyph> Atlas(string face,int size,bool native,bool dark,string text){
-        int cell=12+size*3/2,cols=Math.Min(text.Length,Columns);
-        int w=cell*cols,h=cell*((text.Length+cols-1)/cols);
+        int cell=12+size*3/2,cols=Math.Min(text.Length,Columns),w=cell*cols;
         var glyphs=new List<Glyph>(text.Length);
-        if(scratch==null||scratch.Length<w*cell*4)scratch=new byte[w*cell*4];
-        using(var bmp=new Bitmap(w,h,PixelFormat.Format32bppArgb)){
+        var row=RowBuffer(w,cell);
+        var pin=GCHandle.Alloc(row,GCHandleType.Pinned);
+        try{
+            using(var bmp=new Bitmap(w,cell,w*4,PixelFormat.Format32bppArgb,pin.AddrOfPinnedObject()))
             using(var g=Graphics.FromImage(bmp))
             using(var font=new Font(face,size,FontStyle.Regular,GraphicsUnit.Pixel)){
-                g.Clear(dark?Color.Black:Color.White);
-                for(int i=0;i<text.Length;i+=cols)
-                    PaintRow(g,font,cell,i/cols*cell+2,text.Substring(i,Math.Min(cols,text.Length-i)),dark,native);
-            }
-            var bits=bmp.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
-            try{
-                for(int i=0;i<text.Length;i++){
-                    if(i%cols==0)Marshal.Copy(IntPtr.Add(bits.Scan0,(i/cols)*cell*bits.Stride),scratch,0,w*cell*4);
-                    var glyph=Crop(scratch,w,cell*(i%cols),cell,dark,text[i]);
-                    if(glyph!=null)glyphs.Add(glyph);
+                for(int i=0;i<text.Length;i+=cols){
+                    int end=Math.Min(i+cols,text.Length);
+                    g.Clear(dark?Color.Black:Color.White);
+                    PaintRow(g,font,cell,2,text.Substring(i,end-i),dark,native);
+                    ReadRow(g,row,w,cell,dark,text,i,end,glyphs);
                 }
-            }finally{bmp.UnlockBits(bits);}
-        }
+            }
+        }finally{pin.Free();}
         return glyphs;
     }
     internal void Calibrate(byte[] input,int w,List<LocalLines.Band> lines){
@@ -319,32 +329,29 @@ internal sealed class PrintedSymbols {
         int w=cell*Columns,h=cell*((alphabet.Length+Columns-1)/Columns);
         if(w*h>pixelsLeft)return null;
         pixelsLeft-=w*h;
-        if(scratch==null||scratch.Length<w*cell*4)scratch=new byte[w*cell*4];
-        var pixels=scratch;
+        var row=RowBuffer(w,cell);
         glyphs=new List<Glyph>();
-        using(var bmp=new Bitmap(w,h,PixelFormat.Format32bppArgb)){
+        var pin=GCHandle.Alloc(row,GCHandleType.Pinned);
+        try{
+            using(var bmp=new Bitmap(w,cell,w*4,PixelFormat.Format32bppArgb,pin.AddrOfPinnedObject()))
             using(var g=Graphics.FromImage(bmp))
             using(var fmt=StringFormat.GenericTypographic)
             using(var font=new Font(face,size,FontStyle.Regular,GraphicsUnit.Pixel)){
-                g.Clear(dark?Color.Black:Color.White);
                 g.TextRenderingHint=subpixel?TextRenderingHint.ClearTypeGridFit:TextRenderingHint.AntiAliasGridFit;
                 fmt.FormatFlags|=StringFormatFlags.MeasureTrailingSpaces;
                 float advance=g.MeasureString(" ",font,PointF.Empty,fmt).Width;
-                for(int i=0;i<alphabet.Length;i++){
-                    int blanks=i<normal?0:1+(i-normal)/phases.Length;
-                    g.DrawString(new string(' ',blanks)+alphabet[i],font,dark?Brushes.White:Brushes.Black,
-                        cell*(i%Columns)+6-(int)Math.Round(blanks*advance),cell*(i/Columns)+2,fmt);
+                for(int start=0;start<alphabet.Length;start+=Columns){
+                    int end=Math.Min(start+Columns,alphabet.Length);
+                    g.Clear(dark?Color.Black:Color.White);
+                    for(int i=start;i<end;i++){
+                        int blanks=i<normal?0:1+(i-normal)/phases.Length;
+                        g.DrawString(new string(' ',blanks)+alphabet[i],font,dark?Brushes.White:Brushes.Black,
+                            cell*(i-start)+6-(int)Math.Round(blanks*advance),2,fmt);
+                    }
+                    ReadRow(g,row,w,cell,dark,alphabet,start,end,glyphs);
                 }
             }
-            var bits=bmp.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
-            try{
-                for(int i=0;i<alphabet.Length;i++){
-                    if(i%Columns==0)Marshal.Copy(IntPtr.Add(bits.Scan0,(i/Columns)*cell*bits.Stride),pixels,0,w*cell*4);
-                    var glyph=Crop(pixels,w,cell*(i%Columns),cell,dark,alphabet[i]);
-                    if(glyph!=null)glyphs.Add(glyph);
-                }
-            }finally{bmp.UnlockBits(bits);}
-        }
+        }finally{pin.Free();}
         cache[key]=glyphs;atlases++;
         return glyphs;
     }
@@ -727,6 +734,120 @@ internal sealed class PrintedSymbols {
         }
         return c;
     }
+    // A bare stem, a cap with two bars and a digit with a left shoulder
+    // differ in how far their ink extends from the centre column. Use this
+    // only for compact mixed codes, never prose, URLs or a numeric field.
+    static char Stem(Strip s,Shape p,int top,int bottom,int cap,int baseline,char c){
+        int width=p.right-p.left,h=bottom-top;
+        if(h<8||width>h*.80||Math.Abs(bottom-baseline)>1)return c;
+        int x0=p.right,x1=p.left;
+        for(int x=p.left;x<p.right;x++){
+            int hits=0;
+            for(int y=top+h/3;y<bottom-h/4;y++)if(s.ink[y*s.w+x]>=95)hits++;
+            if(hits>=Math.Max(2,h/4)){x0=Math.Min(x,x0);x1=Math.Max(x,x1);}
+        }
+        if(x0>x1)return c;
+        int tl=0,tr=0,bl=0,br=0;
+        for(int y=top;y<bottom;y++)for(int x=p.left;x<p.right;x++){
+            if(s.ink[y*s.w+x]<110)continue;
+            if(y<top+h/3){tl=Math.Max(tl,x0-x);tr=Math.Max(tr,x-x1);}
+            if(y>=bottom-h/4){bl=Math.Max(bl,x0-x);br=Math.Max(br,x-x1);}
+        }
+        if(tl>=1&&tr>=1&&bl>=1&&br>=1&&Math.Abs(tl-tr)<=1&&Math.Abs(bl-br)<=1&&
+           Math.Abs(tl-bl)+Math.Abs(tr-br)<=1&&top>=cap-1)return 'I';
+        if(top<cap&&bottom==baseline&&tl<=1&&tr==0&&br<=2)return 'l';
+        if(c=='1'&&width<=Math.Max(2,h/5)&&tl+tr+bl+br==0&&top>=cap)return 'I';
+        if((c=='l'||c=='I')&&tl>=2&&tr==0&&top>=cap&&
+            (br==0&&bl==0||br>0&&bl>0&&Math.Abs(br-bl)<=1)){
+            int overhang=0;
+            for(int y=top;y<top+h/3;y++)
+                if(s.ink[y*s.w+x0-1]>=95)overhang++;
+            if(overhang>=2)return '1';
+        }
+        return c;
+    }
+    // Restrict decisions to a word with mixed alphanumerics. The bar of
+    // an I carries useful local evidence even if a remote glyph was lost.
+    string CodeShapes(Strip s,string hint,LocalLines.Band line,int offset){
+        if(s.h<8||s.h>32||s.w>510||hint.Length>64||hint.Length<4||line.raw==null)return null;
+        int strong=0,ambiguous=0;
+        bool letter=false,digit=false;
+        foreach(char ch in hint){
+            if("0Oo1Il".IndexOf(ch)>=0)ambiguous++;
+            if(ch>='A'&&ch<='Z'){letter=true;if(ch!='I'&&ch!='O')strong++;}
+            else if(ch>='0'&&ch<='9'){digit=true;if(ch!='0'&&ch!='1')strong++;}
+            else if(ch>='a'&&ch<='z'){letter=true;if(ch!='o'&&ch!='l')return null;}
+            else if(" -_/:".IndexOf(ch)<0)return null;
+        }
+        if(!letter||!digit||ambiguous<2||strong<2)return null;
+        var capTops=new List<int>();var capEnds=new List<int>();
+        List<Shape> best=null;
+        int[] match=null;
+        int max=0;
+        foreach(int threshold in new[]{85,120,155}){
+            var parts=Split(s,threshold);
+            if(parts==null)continue;
+            int raw=0,hits=0;
+            int[] map=new int[hint.Length];
+            int prev=-1;
+            for(int i=0;i<hint.Length;i++){
+                map[i]=-1;
+                if(hint[i]==' ')continue;
+                while(raw<line.raw.Length&&(Char.IsWhiteSpace(line.raw[raw])||line.centers[raw]<offset))raw++;
+                if(raw>=line.raw.Length)break;
+                int mid=line.centers[raw++]-offset;
+                int found=-1,dist=10000;
+                for(int j=prev+1;j<parts.Count;j++){
+                    Shape p=parts[j];
+                    if(mid+1<p.left)break;
+                    if(mid>=p.right+1)continue;
+                    int d=Math.Abs(mid*2-p.left-p.right);
+                    if(d<dist){dist=d;found=j;}
+                }
+                if(found<0)continue;
+                map[i]=prev=found;
+                hits++;
+            }
+            if(hits>max){max=hits;match=map;best=parts;}
+        }
+        if(best==null||max<4)return null;
+        int[] top=new int[hint.Length],end=new int[hint.Length];
+        for(int i=0;i<hint.Length;i++){
+            if(match[i]<0)continue;
+            Shape p=best[match[i]];
+            top[i]=s.h;
+            for(int x=p.left;x<p.right;x++)for(int y=0;y<s.h;y++)if(s.ink[y*s.w+x]>=100){
+                top[i]=Math.Min(top[i],y);end[i]=Math.Max(end[i],y+1);
+            }
+            if(end[i]-top[i]<7||"0Oo1Il".IndexOf(hint[i])>=0)continue;
+            if(!Char.IsLetterOrDigit(hint[i]))continue;
+            capTops.Add(top[i]);capEnds.Add(end[i]);
+        }
+        if(capTops.Count<2)return null;
+        capTops.Sort();capEnds.Sort();
+        int cap=capTops[capTops.Count/2],baseY=capEnds[capEnds.Count/2],em=baseY-cap;
+        if(em<7)return null;
+        char[] result=hint.ToCharArray();bool changed=false;
+        for(int i=0;i<hint.Length;i++){
+            char ch=hint[i];
+            if(match[i]<0||"0Oo1Il".IndexOf(ch)<0||Math.Abs(end[i]-baseY)>1)continue;
+            int height=end[i]-top[i];
+            Shape p=best[match[i]];
+            if(height<em*.52||height>em*1.22)continue;
+            if(i>0&&i+1<hint.Length&&Char.IsDigit(hint[i-1])&&Char.IsDigit(hint[i+1])&&Char.IsDigit(ch))continue;
+            char n=ch;
+            if("0Oo".IndexOf(ch)>=0){
+                if(height<=em*.84&&top[i]>=cap+2)n='o';
+                else if(height>=em*.93&&top[i]<=cap+1){
+                    if(p.sx/p.sy<.61)n='0';
+                    else if(p.sx/p.sy>.81&&p.sx/p.sy<1.1)n='O';
+                }
+            }else n=Stem(s,p,top[i],end[i],cap,baseY,ch);
+            if(Char.IsLetter(n))n=CompareDigit(p,height,n,line.background);
+            if(ch!=n){result[i]=n;changed=true;}
+        }
+        return changed?new string(result):null;
+    }
     string Relative(Strip s,string hint,LocalLines.Band line,int offset){
         if(String.IsNullOrEmpty(hint)||s.w>440||hint.Length>52)return null;
         if(hint.IndexOfAny(AmbiguousChars)<0&&hint.IndexOfAny(OperatorChars)<0)return null;
@@ -824,6 +945,8 @@ internal sealed class PrintedSymbols {
         }
         var strip=new Strip(pixels,stride,run);
         string replacement=Relative(strip,hint,line,run.x-line.x);
+        string local=CodeShapes(strip,replacement??hint,line,run.x-line.x);
+        if(local!=null)replacement=local;
         if(replacement==null||DamagesHost(hint,replacement))return value;
         return value.Substring(0,from)+replacement;
     }

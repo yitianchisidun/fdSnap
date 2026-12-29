@@ -143,7 +143,7 @@ internal static class LocalLines {
     static float[] Normalize(byte[] input,int w,Band line,int bg){
         int width=line.Size,pad=line.Padding,stride=width*48;
         int cw=line.Width+2*pad,ch=line.Height+2*pad;
-        float[] result=new float[3*stride];
+        float[] result=new float[stride];
         byte[] crop=new byte[cw*ch];
         for(int i=0;i<crop.Length;i++)crop[i]=(byte)bg;
         for(int y=0;y<line.Height;y++)for(int x=0;x<line.Width;x++)
@@ -158,7 +158,7 @@ internal static class LocalLines {
                 if(bg<100)pixel=255-pixel;
                 float value=pixel/127.5f-1f;
                 int k=y*width+x;
-                result[k]=result[stride+k]=result[2*stride+k]=value;
+                result[k]=value;
             }
         }
         return result;
@@ -216,46 +216,104 @@ internal static class LocalLines {
         }
         return (text.Length>256?raw:text.ToString()).Trim();
     }
-    static string Predict(LearningModelSession session,string[] alphabet,byte[] input,int w,Band line,int bg){
-        var binding=new LearningModelBinding(session); // A binding is scoped to this line.
-        using(var tensor=TensorFloat.CreateFromArray(new long[]{1,3,48,line.Size},Normalize(input,w,line,bg))){
-            binding.Bind("x",tensor);
-            var result=session.Evaluate(binding,"");
-            using(var scores=(TensorFloat)result.Outputs["softmax_11.tmp_0"]){
-                int classes=alphabet.Length+2;
-                if(scores.Shape.Count!=3||scores.Shape[2]!=classes)return null;
-                if(scores.Shape[0]!=1||scores.Shape[1]<1||scores.Shape[1]>4096)return null;
-                int length=classes*(int)scores.Shape[1];
-                IntPtr data=BufferOf(scores,length);
-                float[] values=data==IntPtr.Zero?scores.GetAsVectorView().ToArray():new float[classes];
-                if(data==IntPtr.Zero&&values.Length!=length)return null;
-                var text=new StringBuilder();
-                int[] centers=new int[256];
-                int steps=(int)scores.Shape[1];
-                int last=-1,chars=0;double total=0;
-                for(int i=0;i<length;i+=classes){
-                    int start=i;
-                    if(data!=IntPtr.Zero){
-                        Marshal.Copy(IntPtr.Add(data,4*i),values,0,classes);
-                        start=0;
+    sealed class LineEngine:IDisposable {
+#if LINE_KERNEL
+        LineKernel kernel;
+#endif
+        LearningModel model;
+        LearningModelSession session;
+        string[] alphabet;
+        readonly int[] ids=new int[384];
+        readonly float[] maxima=new float[384];
+        bool Ready(){
+            if(session!=null)return true;
+            model=Load();
+            if(model==null)return false;
+            alphabet=model.Metadata["character"].TrimEnd('\n','\r').Split('\n');
+            if(alphabet.Length!=6623)return false;
+            session=Session(model);
+            return true;
+        }
+        internal bool Start(){
+#if LINE_KERNEL
+            kernel=LineKernel.TryOpen();
+            if(kernel!=null){alphabet=kernel.Alphabet;return true;}
+#endif
+            return Ready();
+        }
+        int SystemScores(float[] plane,int width){
+            if(!Ready())return 0;
+            var binding=new LearningModelBinding(session);
+            var color=new float[3*plane.Length];
+            for(int i=0;i<3;i++)Array.Copy(plane,0,color,i*plane.Length,plane.Length);
+            using(var tensor=TensorFloat.CreateFromArray(new long[]{1,3,48,width},color)){
+                binding.Bind("x",tensor);
+                var result=session.Evaluate(binding,"");
+                using(var scores=(TensorFloat)result.Outputs["softmax_11.tmp_0"]){
+                    int classes=alphabet.Length+2;
+                    if(scores.Shape.Count!=3||scores.Shape[2]!=classes||scores.Shape[0]!=1||
+                       scores.Shape[1]<1||scores.Shape[1]>ids.Length)return 0;
+                    int steps=(int)scores.Shape[1],length=classes*steps;
+                    IntPtr data=BufferOf(scores,length);
+                    float[] values=data==IntPtr.Zero?scores.GetAsVectorView().ToArray():new float[classes];
+                    if(data==IntPtr.Zero&&values.Length!=length)return 0;
+                    for(int i=0;i<steps;i++){
+                        int start=i*classes;
+                        if(data!=IntPtr.Zero){
+                            Marshal.Copy(IntPtr.Add(data,4*start),values,0,classes);
+                            start=0;
+                        }
+                        int best=0;
+                        for(int j=1;j<classes;j++)if(values[start+j]>values[start+best])best=j;
+                        ids[i]=best;maxima[i]=values[start+best];
                     }
-                    int best=0;
-                    for(int j=1;j<classes;j++)if(values[start+j]>values[start+best])best=j;
-                    if(best!=0&&best!=last){
-                        string symbol=best==classes-1?" ":alphabet[best-1];
-                        if(text.Length+symbol.Length>256||steps<1)return null;
-                        int center=(int)((i/classes+.5)*(line.Width+line.Padding*2)/steps-line.Padding);
-                        for(int j=0;j<symbol.Length;j++)centers[text.Length+j]=center;
-                        text.Append(symbol);
-                        chars++;total+=values[start+best];
-                    }
-                    last=best;
+                    GC.KeepAlive(scores);
+                    return steps;
                 }
-                GC.KeepAlive(scores);
-                if(chars<1||total/chars<.88||text.Length>256)return null;
-                line.raw=text.ToString();line.centers=centers;
-                return RestoreSpaces(input,w,line,bg,line.raw,centers);
             }
+        }
+        internal string Predict(byte[] input,int w,Band line,int bg){
+            if(line.Size<12||line.Size>3072)return null;
+            float[] plane=Normalize(input,w,line,bg);
+            int count=0;
+            int[] labels=ids;
+            float[] scores=maxima;
+#if LINE_KERNEL
+            if(kernel!=null&&!kernel.Evaluate(plane,out count,out labels,out scores)){
+                kernel.Dispose();kernel=null;
+                count=0;
+            }
+#endif
+            if(count==0){
+                count=SystemScores(plane,line.Size);
+                labels=ids;scores=maxima;
+            }
+            var text=new StringBuilder();
+            int[] centers=new int[256];
+            int last=-1,chars=0;double total=0;
+            for(int i=0;i<count;i++){
+                int best=labels[i];
+                if(best<0||best>alphabet.Length+1||!(scores[i]>=0&&scores[i]<=1))return null;
+                if(best!=0&&best!=last){
+                    string symbol=best==alphabet.Length+1?" ":alphabet[best-1];
+                    if(text.Length+symbol.Length>256)return null;
+                    int center=(int)((i+.5)*(line.Width+line.Padding*2)/count-line.Padding);
+                    for(int j=0;j<symbol.Length;j++)centers[text.Length+j]=center;
+                    text.Append(symbol);
+                    chars++;total+=scores[i];
+                }
+                last=best;
+            }
+            if(chars<1||total/chars<.88)return null;
+            line.raw=text.ToString();line.centers=centers;
+            return RestoreSpaces(input,w,line,bg,line.raw,centers);
+        }
+        public void Dispose(){
+#if LINE_KERNEL
+            if(kernel!=null)kernel.Dispose();
+#endif
+            if(session!=null)session.Dispose();
+            if(model!=null)model.Dispose();
         }
     }
     // Keep foreign scripts on their native recognizer. Never replace a
@@ -650,7 +708,7 @@ internal static class LocalLines {
     // A label and a short code can have different fonts and baselines.
     // Split only at a visible gutter, and only if the entire second
     // field independently matches a mixed alphanumeric identifier.
-    static string CheckSuffix(PrintedSymbols printed,LearningModelSession session,string[] alphabet,
+    static string CheckSuffix(PrintedSymbols printed,LineEngine session,
             byte[] data,int stride,Band line,string value){
         int h=line.Height;
         if(line.outline||h<7||h>32||line.Width<h*3||line.Width>360)return null;
@@ -689,7 +747,7 @@ internal static class LocalLines {
         }
         if(string.IsNullOrEmpty(label)){
             if(prefix.Size<12||prefix.Size>800)return null;
-            label=Predict(session,alphabet,data,stride,prefix,prefix.background);
+            label=session.Predict(data,stride,prefix,prefix.background);
         }
         if(string.IsNullOrEmpty(label)||prefix.raw.Length+code.Length>254)return null;
         var centers=new int[256];
@@ -747,73 +805,69 @@ internal static class LocalLines {
         bool prepareFirst=bands.TrueForAll(PrintedSymbols.NumericCandidate);
         if(prepareFirst)ConfirmNumbers(printed,input,w,bands,predictions);
         bool needModel=!prepareFirst||Array.IndexOf(predictions,null)>=0;
-        using(var model=needModel?Load():null){
-            if(needModel&&model==null)return original;
-            string[] alphabet=needModel?model.Metadata["character"].TrimEnd('\n','\r').Split('\n'):null;
-            if(needModel&&alphabet.Length!=6623)return original;
-            using(var session=needModel?Session(model):null){
-                var rows=new List<Row>();
-                var replaced=new HashSet<Token>();
-                // Keep the native logical order when a page includes RTL text.
-                bool bidi=TextReader.Bidirectional(original);
-                var order=bidi?new Dictionary<Row,int>():null;
-                var marks=new PrintedSymbols();
-                if(!prepareFirst)ConfirmNumbers(printed,input,w,bands,predictions);
-                var confirmed=new bool[bands.Count];
-                for(int i=0;i<bands.Count;i++){
-                    var line=bands[i];
-                    if(line.checkOnly)continue;
-                    byte[] data=line.patch??input;
-                    int stride=line.patch==null?w:line.stride;
-                    confirmed[i]=predictions[i]!=null;
-                    if(!confirmed[i])predictions[i]=Predict(session,alphabet,data,stride,line,line.background);
-                    if(line.patch==null)printed.Observe(data,stride,line,predictions[i]);
-                }
-                for(int iBand=0;iBand<bands.Count;iBand++){
-                    var line=bands[iBand];
-                    byte[] data=line.patch??input;
-                    int stride=line.patch==null?w:line.stride;
-                    string value=predictions[iBand];
-                    string verified=null;
-                    if(!confirmed[iBand])try{
-                        string hint=value??string.Concat(line.old.Select(t=>t.text));
-                        bool label=hint.Length>=2&&Han(hint[0])&&Han(hint[1]);
-                        if(!label)verified=printed.Verify(data,stride,line,value);
-                        if(verified==null)verified=CheckSuffix(printed,session,alphabet,data,stride,line,value);
-                        if(verified==null&&label)verified=printed.Verify(data,stride,line,value);
-                    }
-                    catch(ExternalException){}catch(ArgumentException){}
-                    if(verified!=null)value=verified;
-                    else if(!confirmed[iBand]){
-                        value=printed.Adjust(data,stride,line,value);
-                        try{value=LeadingMark(marks,data,stride,line,value);}
-                        catch(ExternalException){}catch(ArgumentException){}
-                    }
-                    var row=new Row();
-                    int oldLength=0;foreach(var token in line.old)oldLength+=token.text.Length;
-                    if(String.IsNullOrEmpty(value)||value.Length<oldLength*.72||line.old.Any(replaced.Contains))continue;
-                    Emit(row,line,Delimiters(value,line),data,stride);
-                    if(line.patch!=null){
-                        var placed=new Row();
-                        foreach(var token in row.words)
-                            placed.Add(new Token(token.x+line.dx,token.y+line.dy,token.r+line.dx,token.b+line.dy,token.text));
-                        row=placed;
-                    }
-                    foreach(var token in line.old)replaced.Add(token);
-                    if(bidi)order[row]=line.old.Count==0?original.Count:original.FindIndex(r=>r.words.Contains(line.old[0]));
-                    rows.Add(row);
-                }
-                if(rows.Count==0)return original;
-                for(int i=0;i<original.Count;i++){
-                    var rest=new Row();
-                    foreach(var token in original[i].words)if(!replaced.Contains(token))rest.Add(token);
-                    if(rest.words.Count==0)continue;
-                    if(bidi)order[rest]=i;
-                    rows.Add(rest);
-                }
-                if(bidi)return rows.OrderBy(row=>order[row]).ToList();
-                return Order(rows);
+        using(var session=needModel?new LineEngine():null){
+            if(needModel&&!session.Start())return original;
+            var rows=new List<Row>();
+            var replaced=new HashSet<Token>();
+            // Keep the native logical order when a page includes RTL text.
+            bool bidi=TextReader.Bidirectional(original);
+            var order=bidi?new Dictionary<Row,int>():null;
+            var marks=new PrintedSymbols();
+            if(!prepareFirst)ConfirmNumbers(printed,input,w,bands,predictions);
+            var confirmed=new bool[bands.Count];
+            for(int i=0;i<bands.Count;i++){
+                var line=bands[i];
+                if(line.checkOnly)continue;
+                byte[] data=line.patch??input;
+                int stride=line.patch==null?w:line.stride;
+                confirmed[i]=predictions[i]!=null;
+                if(!confirmed[i])predictions[i]=session.Predict(data,stride,line,line.background);
+                if(line.patch==null)printed.Observe(data,stride,line,predictions[i]);
             }
+            for(int iBand=0;iBand<bands.Count;iBand++){
+                var line=bands[iBand];
+                byte[] data=line.patch??input;
+                int stride=line.patch==null?w:line.stride;
+                string value=predictions[iBand];
+                string verified=null;
+                if(!confirmed[iBand])try{
+                    string hint=value??string.Concat(line.old.Select(t=>t.text));
+                    bool label=hint.Length>=2&&Han(hint[0])&&Han(hint[1]);
+                    if(!label)verified=printed.Verify(data,stride,line,value);
+                    if(verified==null)verified=CheckSuffix(printed,session,data,stride,line,value);
+                    if(verified==null&&label)verified=printed.Verify(data,stride,line,value);
+                }
+                catch(ExternalException){}catch(ArgumentException){}
+                if(verified!=null)value=verified;
+                else if(!confirmed[iBand]){
+                    value=printed.Adjust(data,stride,line,value);
+                    try{value=LeadingMark(marks,data,stride,line,value);}
+                    catch(ExternalException){}catch(ArgumentException){}
+                }
+                var row=new Row();
+                int oldLength=0;foreach(var token in line.old)oldLength+=token.text.Length;
+                if(String.IsNullOrEmpty(value)||value.Length<oldLength*.72||line.old.Any(replaced.Contains))continue;
+                Emit(row,line,Delimiters(value,line),data,stride);
+                if(line.patch!=null){
+                    var placed=new Row();
+                    foreach(var token in row.words)
+                        placed.Add(new Token(token.x+line.dx,token.y+line.dy,token.r+line.dx,token.b+line.dy,token.text));
+                    row=placed;
+                }
+                foreach(var token in line.old)replaced.Add(token);
+                if(bidi)order[row]=line.old.Count==0?original.Count:original.FindIndex(r=>r.words.Contains(line.old[0]));
+                rows.Add(row);
+            }
+            if(rows.Count==0)return original;
+            for(int i=0;i<original.Count;i++){
+                var rest=new Row();
+                foreach(var token in original[i].words)if(!replaced.Contains(token))rest.Add(token);
+                if(rest.words.Count==0)continue;
+                if(bidi)order[rest]=i;
+                rows.Add(rest);
+            }
+            if(bidi)return rows.OrderBy(row=>order[row]).ToList();
+            return Order(rows);
         }
     }
 }

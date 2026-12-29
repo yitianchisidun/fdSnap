@@ -205,7 +205,7 @@ EXE 暂无 Windows Authenticode 签名，离线更新包由客户端验证发布
 程序会对复杂背景上的小字独立复核。用移动工具直接拖选文字，按住 Shift 配合左右键调整末位。常见行内算式、上下标、希腊字母和数字都按普通文字处理。框住单个印刷公式后按 F 查看 LaTeX。优先使用原始分辨率的截图，裁掉的内容无法恢复。更多说明见[文字识别验收](docs/文字识别验收.md)。
 
 
-需要增强识别时，在构建前使用 Python 3.12 环境安装 `onnx==1.17.0`、`protobuf==5.29.5`、`numpy==1.26.4`，然后运行 `python optional/lines/prepare.py`。脚本在构建机下载并校验固定版本的模型。构建脚本校验转换结果后嵌入独立的识别进程，运行时无需联网。模型缺失时仅使用系统引擎。许可和来源见 [第三方说明](THIRD_PARTY_NOTICES.txt)。
+需要增强识别时，在构建前使用 Python 3.12 环境安装 `onnx==1.17.0`、`protobuf==5.29.5`、`numpy==1.26.4`，然后运行 `python optional/lines/prepare.py`。脚本在构建机下载并校验固定版本的模型。构建脚本校验转换结果后，将模型和轻量 CPU 内核一起嵌入独立的识别进程，运行时无需联网。内核加载失败会回退到 Windows ML，模型缺失时仅使用系统文字识别。复测结果和限制见[本地行识别内核复测](docs/本地行识别内核复测.md)。许可和来源见 [第三方说明](THIRD_PARTY_NOTICES.txt)。
 
 开发回归使用 `tests/verify-reader.ps1`，以及 `tests/measure.ps1 -Cases rapid,rapid-glass,scroll-copy,scroll,accuracy`。准确率使用合成图片，经实际工作进程和选字序列化后计算编辑距离，保留大小写、空格、标点和换行，缺失行计为错误。测试分组和字号为固定样本，结果不能推断所有语言或用户图片的准确率。
 

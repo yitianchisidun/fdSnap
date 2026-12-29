@@ -1,4 +1,5 @@
 using System;
+using IO=System.IO;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
@@ -171,6 +172,37 @@ internal static class ReaderChecks {
         }
         Console.WriteLine("PASS confirmed digits and rejected conflicting, incomplete or nonnumeric hints");
     }
+#if LINE_KERNEL
+    static void KernelCheck(){
+        string root=IO.Path.Combine(IO.Path.GetTempPath(),"fdSnap-kernel-"+Guid.NewGuid().ToString("N"));
+        string app=IO.Path.Combine(root,"fdSnap"),runtime=IO.Path.Combine(app,"runtime");
+        string dir=IO.Path.Combine(runtime,"ocr"),path=null;
+        try{
+            using(var kernel=LineKernel.TryOpen(root)){
+                if(kernel==null||kernel.Alphabet.Length!=6623)throw new Exception("Missing CPU line kernel");
+                path=IO.Directory.GetFiles(dir,"*.dll")[0];
+                int n;int[] labels;float[] scores;
+                var plane=new float[48*101];
+                for(int i=0;i<plane.Length;i++)plane[i]=i%7<3?1:-1;
+                if(!kernel.Evaluate(plane,out n,out labels,out scores)||n!=13)throw new Exception("Invalid kernel output length");
+                for(int i=0;i<n;i++)if(labels[i]<0||labels[i]>6624||!(scores[i]>0&&scores[i]<=1))
+                    throw new Exception("Invalid prediction");
+                foreach(int width in new[]{11,3073})if(kernel.Evaluate(new float[48*width],out n,out labels,out scores))
+                    throw new Exception("Invalid width accepted");
+            }
+            using(var file=new IO.FileStream(path,IO.FileMode.Open,IO.FileAccess.ReadWrite,IO.FileShare.None)){
+                int first=file.ReadByte();file.Position=0;file.WriteByte((byte)(first^1));
+            }
+            foreach(string location in new[]{root,path})using(var bad=LineKernel.TryOpen(location)){
+                if(bad!=null)throw new Exception("Invalid kernel path accepted");
+            }
+            Console.WriteLine("PASS CPU inference, odd width, bounds, corrupt library and blocked path");
+        }finally{
+            if(path!=null)IO.File.Delete(path);
+            foreach(var d in new[]{dir,runtime,app,root})if(IO.Directory.Exists(d))IO.Directory.Delete(d);
+        }
+    }
+#endif
     static void CacheCheck(){
         string root=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"fdSnap-cache-"+Guid.NewGuid().ToString("N"));
         string app=System.IO.Path.Combine(root,"fdSnap"),runtime=System.IO.Path.Combine(app,"runtime");
@@ -230,6 +262,9 @@ internal static class ReaderChecks {
         Console.WriteLine("PASS actual model, missing font substitution and absent OS recognition result");
         NumberCheck();
         CacheCheck();
+#if LINE_KERNEL
+        KernelCheck();
+#endif
 #else
         if(rows.Count!=0)throw new Exception("Unexpected text without either engine");
         using(var image=TextReader.Image(pixels,width,height,1)){
