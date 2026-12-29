@@ -116,6 +116,7 @@ struct Pin {
     int readId=0;
     double zoom=1,savedZoom=0;
     void forget(){
+        if(readId)cancelReader(readId);
         readId=0;start=end=-1;selecting=false;
         KillTimer(window,6);
         discardWords(text);
@@ -363,13 +364,9 @@ void readImage(Pin* pin){
     if(workerBusy||IsWindowVisible(screen)){
         SetTimer(pin->window,6,750,nullptr);return;
     }
-    auto j=(Job*)HeapAlloc(GetProcessHeap(),0,sizeof(Job)+w*h*4);if(!j)return;
-    j->formula=false;j->w=w;j->h=h;j->id=--serial;GdiFlush();
-    CopyMemory(j->data,pin->image.pixels,w*h*4);
+    auto j=snapshotJob(pin->image.pixels,w,w,h,false,--serial);if(!j)return;
     pin->readId=j->id;
-    HANDLE thread=CreateThread(nullptr,0,recognize,j,0,nullptr);
-    if(thread){CloseHandle(thread);workerBusy=1;}
-    else{pin->readId=0;disposeJob(j);}
+    if(!startReader(j))pin->readId=0;
 }
 void readFailed(int id){
     for(int i=0;i<count;i++){

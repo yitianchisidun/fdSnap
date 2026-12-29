@@ -287,7 +287,7 @@ internal static class TextReader {
         void GetBuffer(out IntPtr data,out uint capacity);
     }
     internal const int LinePixelLimit=1200000;
-    internal static SoftwareBitmap Image(byte[] source,int w,int h,int scale,BinaryReader stream=null){
+    internal static SoftwareBitmap Image(byte[] source,int w,int h,int scale,BinaryReader stream=null,bool grayInput=false){
         // Small color samples are retained for the line model. Enlarged and
         // streamed samples only need luminance for the system recognizer.
         byte[] data=scale>1?Enlarge(source,w,h,scale):source;
@@ -307,16 +307,17 @@ internal static class TextReader {
                 if(stream!=null){
                     // Stream luminance without retaining the full BGRA frame.
                     // Targeted line checks read only a few crops from this plane.
-                    int batch=info.Stride==row?Math.Max(1,65536/(4*row)):1;
-                    byte[] chunk=new byte[batch*row*4];
+                    int channels=grayInput?1:4;
+                    int batch=info.Stride==row?Math.Max(1,65536/(channels*row)):1;
+                    byte[] chunk=new byte[batch*row*channels];
                     for(int y=0;y<rows;y+=batch){
                         int n=row*Math.Min(rows-y,batch),read=0;
-                        while(read<n*4){
-                            int got=stream.Read(chunk,read,n*4-read);
+                        while(read<n*channels){
+                            int got=stream.Read(chunk,read,n*channels-read);
                             if(got==0)throw new EndOfStreamException();
                             read+=got;
                         }
-                        for(int i=0;i<n;i++){
+                        if(!grayInput)for(int i=0;i<n;i++){
                             int p=i*4;
                             chunk[i]=(byte)((chunk[p]*29+chunk[p+1]*150+chunk[p+2]*77+128)>>8);
                         }
@@ -334,7 +335,8 @@ internal static class TextReader {
             using (var output = new BinaryWriter(Console.OpenStandardOutput(), Encoding.Unicode)) {
                 int w=input.ReadInt32(), h=input.ReadInt32();
                 if(w<1||h<1||w>OcrEngine.MaxImageDimension||h>OcrEngine.MaxImageDimension||w*(long)h>24000000) return 2;
-                if(args.Length!=0){
+                bool grayInput=args.Length==1&&args[0]=="--gray"&&w*h>LinePixelLimit;
+                if(args.Length!=0&&!grayInput){
 #if LOCAL_LINES
                     if(args.Length!=1||args[0]!="--formula"||w*h>3000000)return 2;
                     if(w>4096||h>4096)return 2;
@@ -358,7 +360,7 @@ internal static class TextReader {
                 int scale=direct?1:SampleScale(pixels,w,h);
                 OcrResult result;
                 List<Row> lines;
-                using(var image=Image(pixels,w,h,scale,direct?input:null)){
+                using(var image=Image(pixels,w,h,scale,direct?input:null,grayInput)){
                     result=Recognize(image);
                     lines=direct?Finish(null,w,h,result,scale,image):null;
                 }

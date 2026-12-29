@@ -18,6 +18,7 @@
 #include <strsafe.h>
 #include <math.h>
 #include <stdint.h>
+#include <emmintrin.h>
 #include "Video.h"
 #include <stdio.h>
 using namespace Gdiplus;
@@ -334,25 +335,73 @@ struct ImageOptions{
 } imageEdit;
 void hidePanel();
 #include "Displays.h"
+// The UI owns this event until the worker posts Result. A pin has a
+// negative id and must never be cancelled by resizing the capture.
+HANDLE readerStop=nullptr;
+int readerId=0;
+void cancelReader(int id){
+    if(readerStop&&readerId==id)SetEvent(readerStop);
+}
+void readerReturned(){
+    if(readerStop){CloseHandle(readerStop);readerStop=nullptr;}
+    workerBusy=0;
+}
 void freeText(){
+    cancelReader(generation);
     KillTimer(screen,1);pendingFormula=false;generation++;first=last=-1;
     discardWords(words);
 }
 void queueText(){freeText();if(selected&&!editor&&!changed&&!imageEdit.any()&&automaticText)SetTimer(screen,1,int64_t(wid(region))*hgt(region)<=1200000?95:210,nullptr);}
 VOID CALLBACK expireWorker(PVOID handle,BOOLEAN){TerminateProcess((HANDLE)handle,124);}
-struct Job{bool formula;int id,w,h;U data[1];};
+struct Job{HANDLE stop;bool formula;int id,w,h;U data[1];};
+// Larger regions already use Gray8 in the Windows reader. Convert once
+// at snapshot time so that storage, the pipe and the wipe all use one byte
+// per pixel. Keep full colour for smaller fields and formula recognition.
+bool grayJob(int w,int h,bool formula){return !formula&&int64_t(w)*h>1200000;}
+DWORD inputBytes(int w,int h,bool formula){return DWORD(w*h)*(grayJob(w,h,formula)?1u:4u);}
+__m128i luma4(const U* src){
+    __m128i v=_mm_loadu_si128((const __m128i*)src);
+    __m128i rb=_mm_madd_epi16(_mm_and_si128(v,_mm_set1_epi16(255)),_mm_set1_epi32((77<<16)|29));
+    __m128i g=_mm_mullo_epi16(_mm_srli_epi16(v,8),_mm_set1_epi32(150));
+    return _mm_srli_epi32(_mm_add_epi32(_mm_add_epi32(rb,g),_mm_set1_epi32(128)),8);
+}
+void copyGray(BYTE* dst,const U* src,int n){
+    int x=0;
+    for(;x+16<=n;x+=16){
+        auto a=_mm_packs_epi32(luma4(src+x),luma4(src+x+4));
+        auto b=_mm_packs_epi32(luma4(src+x+8),luma4(src+x+12));
+        _mm_storeu_si128((__m128i*)(dst+x),_mm_packus_epi16(a,b));
+    }
+    for(;x<n;++x){
+        U c=src[x];dst[x]=BYTE(((c&255)*29+((c>>8)&255)*150+((c>>16)&255)*77+128)>>8);
+    }
+}
+Job* snapshotJob(const U* src,int stride,int w,int h,bool formula,int id){
+    if(!src||stride<w||w<8||h<8||w>4096||h>4096||int64_t(w)*h>9000000)return nullptr;
+    auto j=(Job*)HeapAlloc(GetProcessHeap(),0,sizeof(Job)+inputBytes(w,h,formula));
+    if(!j)return nullptr;
+    j->formula=formula;j->id=id;j->w=w;j->h=h;j->stop=nullptr;
+    GdiFlush();
+    if(grayJob(w,h,formula)){
+        for(int y=0;y<h;++y)copyGray((BYTE*)j->data+y*w,src+stride*y,w);
+    }else{
+        for(int y=0;y<h;++y)CopyMemory(j->data+y*w,src+stride*y,w*4);
+    }
+    return j;
+}
 bool exact(HANDLE h,void* p,DWORD bytes){
     DWORD n=0;while(bytes){if(!ReadFile(h,p,bytes,&n,nullptr)||!n)return false;bytes-=n;p=(BYTE*)p+n;}return true;
 }
 void disposeJob(Job*& j){
     if(!j)return;
-    SecureZeroMemory(j->data,size_t(j->w)*j->h*4);
+    SecureZeroMemory(j->data,inputBytes(j->w,j->h,j->formula));
     HeapFree(GetProcessHeap(),0,j);j=nullptr;
 }
 DWORD WINAPI recognize(LPVOID param){
     auto j=(Job*)param;
     const int jobId=j->id,width=j->w,height=j->h;
     const bool formula=j->formula;
+    HANDLE stop=j->stop;
     auto found=makeWords();
     if(found){found->id=j->id;found->formula=j->formula;}
     SECURITY_ATTRIBUTES sa={sizeof(sa),nullptr,TRUE};
@@ -360,11 +409,12 @@ DWORD WINAPI recognize(LPVOID param){
     PROCESS_INFORMATION pi{};STARTUPINFOW si{};si.cb=sizeof si;
     WCHAR exe[kMax]{},args[kMax*3]{};
     Bundle::File reader;
-    if(reader.open(Bundle::Reader)){
+    if(WaitForSingleObject(stop,0)==WAIT_TIMEOUT&&reader.open(Bundle::Reader)){
         StringCchCopyW(exe,kMax,reader.path);
-        if(formula)StringCchPrintfW(args,kMax*3,L"\"%s\" --formula",exe);
+        if(formula||grayJob(width,height,false))
+            StringCchPrintfW(args,kMax*3,L"\"%s\" %s",exe,formula?L"--formula":L"--gray");
     }
-    if(found&&*exe&&(!j->formula||args[0])&&CreatePipe(&inR,&inW,&sa,0)&&CreatePipe(&outR,&outW,&sa,0)&&
+    if(found&&*exe&&WaitForSingleObject(stop,0)==WAIT_TIMEOUT&&(!j->formula||args[0])&&CreatePipe(&inR,&inW,&sa,0)&&CreatePipe(&outR,&outW,&sa,0)&&
         SetHandleInformation(inW,HANDLE_FLAG_INHERIT,0)&&SetHandleInformation(outR,HANDLE_FLAG_INHERIT,0)){
         si.dwFlags=STARTF_USESTDHANDLES;si.hStdInput=inR;si.hStdOutput=outW;si.hStdError=outW;
         HANDLE err=CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_WRITE|FILE_SHARE_READ,&sa,OPEN_EXISTING,0,nullptr);
@@ -373,9 +423,12 @@ DWORD WINAPI recognize(LPVOID param){
         if(err!=INVALID_HANDLE_VALUE)CloseHandle(err);
         if(started){
             HANDLE watchdog=nullptr;
-            if(!CreateTimerQueueTimer(&watchdog,nullptr,expireWorker,pi.hProcess,j->formula?30000:15000,0,WT_EXECUTEONLYONCE))TerminateProcess(pi.hProcess,124);
+            // ReadFile and WriteFile can both block. Stop the private worker
+            // from the thread pool so either pipe operation unblocks.
+            if(!RegisterWaitForSingleObject(&watchdog,stop,expireWorker,pi.hProcess,
+                formula?30000:15000,WT_EXECUTEONLYONCE))TerminateProcess(pi.hProcess,124);
             CloseHandle(inR);inR=nullptr;CloseHandle(outW);outW=nullptr;
-            DWORD n=0,bytes=8+j->w*j->h*4;
+            DWORD n=0,bytes=8+inputBytes(width,height,formula);
             bool sent=WriteFile(inW,&j->w,bytes,&n,nullptr)&&n==bytes;
             // The synchronous pipe write is complete. Do not retain a second
             // screen-sized buffer while waiting for inference or its timeout.
@@ -393,14 +446,24 @@ DWORD WINAPI recognize(LPVOID param){
             DWORD status=0;
             if(WaitForSingleObject(pi.hProcess,2000)!=WAIT_OBJECT_0){TerminateProcess(pi.hProcess,124);found->count=0;}
             if(!GetExitCodeProcess(pi.hProcess,&status)||status!=0)found->count=0;
-            if(watchdog)DeleteTimerQueueTimer(nullptr,watchdog,INVALID_HANDLE_VALUE);
+            if(watchdog)UnregisterWaitEx(watchdog,INVALID_HANDLE_VALUE);
             CloseHandle(pi.hThread);CloseHandle(pi.hProcess);
         }
     }
     HANDLE handles[]={inR,inW,outR,outW};for(HANDLE h:handles)if(h)CloseHandle(h);
     disposeJob(j);
+    if(WaitForSingleObject(stop,0)!=WAIT_TIMEOUT)discardWords(found);
     if(!PostMessageW(host,Result,(WPARAM)jobId,(LPARAM)found))discardWords(found);
     return 0;
+}
+bool startReader(Job*& j){
+    if(workerBusy||readerStop){disposeJob(j);return false;}
+    readerStop=j->stop=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    readerId=j->id;
+    workerBusy=j->formula?2:1;
+    HANDLE thread=readerStop?CreateThread(nullptr,0,recognize,j,0,nullptr):nullptr;
+    if(!thread){readerReturned();disposeJob(j);return false;}
+    j=nullptr;CloseHandle(thread);return true;
 }
 void recognizeLater(){
     if(workerBusy||dragKind)return;
@@ -408,11 +471,9 @@ void recognizeLater(){
     if(!frame.pixels||(!automaticText&&!pendingFormula))return;
     int w=wid(region),h=hgt(region);
     if(changed||imageEdit.any()||!selected||w<8||h<8||w>4096||h>4096||int64_t(w)*h>9000000)return;
-    auto j=(Job*)HeapAlloc(GetProcessHeap(),0,sizeof(Job)+w*h*4);if(!j)return;
-    j->formula=pendingFormula;pendingFormula=false;j->w=w;j->h=h;j->id=generation;GdiFlush();
-    for(int y=0;y<h;y++)CopyMemory(j->data+w*y,frame.pixels+frame.w*(region.top+y)+region.left,w*4);
-    bool math=j->formula;HANDLE thread=CreateThread(nullptr,0,recognize,j,0,nullptr);
-    if(thread){CloseHandle(thread);workerBusy=math?2:1;}else disposeJob(j);
+    auto j=snapshotJob(frame.pixels+frame.w*region.top+region.left,frame.w,w,h,pendingFormula,generation);
+    pendingFormula=false;
+    if(j)startReader(j);
 }
 int wordAt(POINT p,bool closest=false){
     if(changed||(!closest&&!PtInRect(&region,p)))return -1;
@@ -2013,7 +2074,7 @@ LRESULT CALLBACK hostProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
     if(m==WM_APP+0x62){if(!Update::busy())SendMessageW(w,WM_CLOSE,0,0);return 0;}
     if(m==taskbar&&taskbar){updateTray();Shell_NotifyIconW(NIM_ADD,&tray);return 0;}
     if(m==Result){
-        workerBusy=0;auto found=(Words*)lp;
+        readerReturned();auto found=(Words*)lp;
         if(!found&&int(wp)<0)Pins::readFailed(int(wp));
         if(Pins::receive(found))return 0;
         if(found&&found->id==generation&&selected&&!changed){
@@ -2153,7 +2214,7 @@ int sample(bool menu=false,bool video=false){
     bool ok=writePng(&result);loadIcons(false);result.pixels.clear();frame.clear();strip.clear();return ok?0:31;
 }
 // Pipe integration test. Expects a synthetic BGRA fixture in the working directory.
-int testReader(bool math,bool fields){
+int testReader(bool math,bool fields,bool cycle=false){
     testing=true;GetModuleFileNameW(nullptr,root,kMax);wcsrchr(root,L'\\')[1]=0;
     constexpr LPCWSTR cases[]={L"Report ID 0057",L"0OI-1lo",L"12.501304 38.041027",L"mail@example.net"};
     if(fields){
@@ -2174,9 +2235,51 @@ int testReader(bool math,bool fields){
     }
     host=CreateWindowW(L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,instance,nullptr);
     screen=host;region=frame.bounds();selected=true;pendingFormula=math;
+    if(cycle){
+        if(inputBytes(3840,2160,false)!=8294400||inputBytes(1920,1080,true)!=8294400||
+           inputBytes(1200,1000,false)!=4800000||inputBytes(1201,1000,false)!=1201000)return 53;
+        U rgb[269];BYTE gray[269];U state=31;
+        for(int n=8;n<=268;n++){
+            for(int i=0;i<n;i++){state=state*1664525+1013904223;rgb[i+1]=state;}
+            gray[n]=47;copyGray(gray,rgb+1,n);
+            if(gray[n]!=47)return 54;
+            for(int i=0;i<n;i++){
+                auto p=(BYTE*)(rgb+1+i);
+                if(gray[i]!=(p[0]*29+p[1]*150+p[2]*77+128)/256)return 55;
+            }
+        }
+        Surface full;
+        if(!full.create(1943,1080))return 56;
+        for(int i=0;i<1943*1080;i++)full.pixels[i]=0xfff8f8f8;
+        for(int y=0;y<frame.h;y++)
+            CopyMemory(full.pixels+(y+32)*full.w+48,frame.pixels+y*frame.w,frame.w*4);
+        const int delays[]={0,15,60,130,220,-1};
+        for(int delay:delays){
+            int id=generation;
+            auto j=snapshotJob(full.pixels+8,full.w,1921,1080,false,id);
+            if(!j||!startReader(j))return 57;
+            cancelReader(-1); // A stale pin cannot cancel this selection.
+            if(delay>=0){Sleep(delay);freeText();}
+            auto tick=GetTickCount64();
+            MSG done;
+            if(GetMessageW(&done,host,Result,Result)<=0||int(done.wParam)!=id)return 58;
+            readerReturned();
+            auto data=(Words*)done.lParam;
+            if(delay>=0){
+                if(GetTickCount64()-tick>1800||id==generation)return 59;
+            }else{
+                bool hasDigits=false;
+                if(data)for(int i=0;i<data->count;i++)if(wcsstr(data->items[i].text,L"0057"))hasDigits=true;
+                if(!hasDigits)return 60;
+            }
+            discardWords(data);
+        }
+        full.clear();
+    }
     recognizeLater();if(!workerBusy)return 42;
     MSG msg;int result=43;
     if(GetMessageW(&msg,host,Result,Result)>0){
+        readerReturned();
         auto output=(Words*)msg.lParam;
         if(output){
             WCHAR value[1024]{};
@@ -2314,8 +2417,9 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,LPWSTR raw,int){
         if(lib)FreeLibrary(lib);
     }
     GdiplusStartupInput in;ULONG_PTR token;if(GdiplusStartup(&token,&in,nullptr)!=Ok)return 1;
-    if(!lstrcmpW(args,L"--check-text")||!lstrcmpW(args,L"--check-math")||!lstrcmpW(args,L"--check-fields")){
-        int code=testReader(!lstrcmpW(args,L"--check-math"),!lstrcmpW(args,L"--check-fields"));GdiplusShutdown(token);return code;
+    bool cycle=!lstrcmpW(args,L"--check-reader-cycle");
+    if(!lstrcmpW(args,L"--check-text")||!lstrcmpW(args,L"--check-math")||!lstrcmpW(args,L"--check-fields")||cycle){
+        int code=testReader(!lstrcmpW(args,L"--check-math"),cycle||!lstrcmpW(args,L"--check-fields"),cycle);GdiplusShutdown(token);return code;
     }
     if(!lstrcmpW(args,L"--test-gif"))return movieTest(4);
     if(!lstrcmpW(args,L"--test-720"))return movieTest(1);

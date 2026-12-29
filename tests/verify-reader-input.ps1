@@ -31,7 +31,9 @@ Test-ReaderRejection '' 2147483647 2147483647 0 2
 Test-ReaderRejection '' 41 29 4755 4
 Test-ReaderRejection '' 1920 1080 27 4
 Test-ReaderRejection '--invalid' 60 90 0 2
+Test-ReaderRejection '--gray' 1200 1000 0 2
+Test-ReaderRejection '--gray' 1920 1080 19 4
 Test-ReaderRejection '--formula' 4096 4096 0 2
 Test-ReaderRejection '--formula' 91 12 17 4
 Test-ReaderRejection '--formula' 30 32 3840 3
-"PASS reader protocol, 10 invalid or empty inputs, bounded exit with no output"
+"PASS reader protocol, 12 invalid or empty inputs, bounded exit with no output"

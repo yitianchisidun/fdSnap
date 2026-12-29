@@ -85,8 +85,11 @@ internal sealed class MathReader {
         return Tight(ink,stride,new Box(x,y,r,b));
     }
     // Area averages retain the shape of a diagonal when sampling a thin stroke.
-    static Shape Describe(byte[] data,int w,Box a,char ch){
-        var sums=new int[Side*Side];
+    readonly int[] sums=new int[Side*Side];
+    readonly byte[] cells=new byte[Side*Side];
+    byte[] gray,scan;
+    Shape Describe(byte[] data,int w,Box a,char ch){
+        Array.Clear(sums,0,sums.Length);
         for(int y=0;y<a.Height;y++)for(int x=0;x<a.Width;x++){
             int p=data[(a.y+y)*w+a.x+x];if(p==0)continue;
             for(int j=y*Side/a.Height;j<Side&&j*a.Height<(y+1)*Side;j++){
@@ -97,7 +100,6 @@ internal sealed class MathReader {
                 }
             }
         }
-        byte[] cells=new byte[Side*Side];
         for(int i=0;i<cells.Length;i++)cells[i]=(byte)(sums[i]/(a.Width*a.Height));
         // Weight nearby ink rather than requiring antialiased edge pixels
         // to land on exactly the same cell at different font sizes.
@@ -138,24 +140,33 @@ internal sealed class MathReader {
         using(var bmp=new Bitmap(w,h,PixelFormat.Format32bppArgb)){
             using(var g=Graphics.FromImage(bmp))
             using(var font=new Font(face,size,style,GraphicsUnit.Pixel))
-            using(var fmt=StringFormat.GenericTypographic){
+            using(var fmt=new StringFormat(StringFormat.GenericTypographic)){
+                // Give every template an explicit anchor. An inherited centre
+                // alignment at the left inset clips wide glyphs into neighbours.
+                fmt.Alignment=StringAlignment.Center;
+                fmt.LineAlignment=StringAlignment.Near;
                 g.Clear(Color.White);g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
                 for(int i=0;i<letters.Length;i++)
-                    g.DrawString(letters[i].ToString(),font,Brushes.Black,(i%cols)*cell+7,(i/cols)*cell+1,fmt);
+                    g.DrawString(letters[i].ToString(),font,Brushes.Black,(i%cols)*cell+cell/2,(i/cols)*cell+1,fmt);
             }
-            byte[] gray=new byte[w*h],scan=new byte[4*w];
+            // Only one row of the atlas participates in matching at a time.
+            if(gray==null||gray.Length<w*cell)gray=new byte[w*cell];
+            if(scan==null||scan.Length<4*w)scan=new byte[4*w];
             var bits=bmp.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
             try{
-                for(int j=0;j<h;j++){
-                    Marshal.Copy(IntPtr.Add(bits.Scan0,bits.Stride*j),scan,0,scan.Length);
-                    for(int x=0;x<w;x++)if(scan[4*x]<172)gray[j*w+x]=(byte)(255-scan[4*x]);
+                for(int first=0;first<letters.Length;first+=cols){
+                    for(int j=0;j<cell;j++){
+                        int row=(first/cols)*cell+j;
+                        Marshal.Copy(IntPtr.Add(bits.Scan0,bits.Stride*row),scan,0,4*w);
+                        for(int x=0;x<w;x++)gray[j*w+x]=(byte)(scan[4*x]<172?255-scan[4*x]:0);
+                    }
+                    for(int i=first;i<Math.Min(first+cols,letters.Length);i++){
+                        int x=(i-first)*cell;
+                        var a=Tight(gray,w,new Box(x,0,x+cell,cell));
+                        if(a.Width>0&&a.Height>0)alphabet.Add(Describe(gray,w,a,letters[i]));
+                    }
                 }
             }finally{bmp.UnlockBits(bits);}
-            for(int i=0;i<letters.Length;i++){
-                int x=(i%cols)*cell,y=(i/cols)*cell;
-                var a=Tight(gray,w,new Box(x,y,x+cell,y+cell));
-                if(a.Width>0&&a.Height>0)alphabet.Add(Describe(gray,w,a,letters[i]));
-            }
         }
     }
     static string Latex(char ch){
@@ -204,8 +215,40 @@ internal sealed class MathReader {
             Face("Georgia",FontStyle.Regular);
         }
         MatchSize(a.Height);
+        double cost;
+        char candidate=Match(a,out cost);
+        // A one-pixel antialiased bridge can merge two glyphs. Split only
+        // if a weak vertical seam separates two strong, full-height matches.
+        if(cost>.36&&a.Height>=10&&a.Height<=48&&a.Width>a.Height&&a.Width<=2*a.Height){
+            int seam=0,min=int.MaxValue;
+            for(int x=a.x+a.Width/3;x<=a.r-a.Width/3;x++){
+                int strength=0;
+                for(int y=a.y;y<a.b;y++)
+                    strength+=Math.Min(ink[y*stride+x-1],ink[y*stride+x]);
+                if(strength==0||strength>185)continue;
+                int score=strength+Math.Abs(a.r+a.x-2*x)*4;
+                if(score<min){min=score;seam=x;}
+            }
+            if(seam!=0){
+                var left=Crop(a.x,a.y,seam,a.b);
+                var right=Crop(seam,a.y,a.r,a.b);
+                if(left.Height>=a.Height*.9&&right.Height>=a.Height*.9&&left.Width>2&&right.Width>2){
+                    double ca,cb;
+                    char l=Match(left,out ca),r=Match(right,out cb);
+                    if(ca<.23&&cb<.23&&ca+cb<cost-.05&&Char.IsLetterOrDigit(l)&&Char.IsLetterOrDigit(r)){
+                        if(++pieces>96)throw new FormatException();
+                        return Latex(l)+Latex(r);
+                    }
+                }
+            }
+        }
+        if(candidate=='\0')throw new FormatException();
+        return Latex(candidate);
+    }
+    char Match(Box a,out double best){
         var target=Describe(ink,stride,a,'?');
-        double best=.54,latinA=1,alpha=1;char candidate='\0';
+        best=.54;
+        double latinA=1,alpha=1;char candidate='\0';
         foreach(var g in alphabet){
             double ratio=Math.Abs(Math.Log(target.ratio/g.ratio));
             if(ratio>.63)continue;
@@ -219,10 +262,9 @@ internal sealed class MathReader {
             if(g.symbol=='α')alpha=Math.Min(alpha,cost);
             if(cost<best){best=cost;candidate=g.symbol;}
         }
-        if(candidate=='\0')throw new FormatException();
         if((candidate=='α'||candidate=='a')&&best>.3&&Math.Abs(latinA-alpha)<.12)
             candidate=Corroborate(a,candidate,candidate=='a'?'α':'a');
-        return Latex(candidate);
+        return candidate;
     }
     // Structural bars have separate ink above and below, or a radical
     // descending from the left of the roof. An equals sign fails both tests.

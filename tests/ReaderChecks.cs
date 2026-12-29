@@ -141,6 +141,105 @@ internal static class ReaderChecks {
         Console.WriteLine("PASS mixed backgrounds, small decimal fields and intact unrelated text");
 #endif
     }
+#if LOCAL_LINES
+    static void NumberCheck(){
+        const int w=290,h=44;
+        var pixels=new byte[w*h*4];
+        using(var bmp=new Bitmap(w,h,PixelFormat.Format32bppArgb)){
+            using(var g=Graphics.FromImage(bmp))
+            using(var font=new Font("Segoe UI",19,FontStyle.Regular,GraphicsUnit.Pixel)){
+                g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                g.Clear(Color.White);
+                g.DrawString("02873456",font,Brushes.Black,12,6,StringFormat.GenericTypographic);
+            }
+            var bits=bmp.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+            try{Marshal.Copy(bits.Scan0,pixels,0,pixels.Length);}
+            finally{bmp.UnlockBits(bits);}
+        }
+        var box=new LocalLines.Band{x=w,y=h,b=0,r=0,background=255};
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++)if(pixels[4*(y*w+x)]<210){
+            box.x=Math.Min(box.x,x);box.y=Math.Min(box.y,y);
+            box.r=Math.Max(box.r,x+1);box.b=Math.Max(box.b,y+1);
+        }
+        var word=new Token(box.x,box.y,box.r,box.b,"02873456");
+        box.old.Add(word);
+        var recognizer=new PrintedSymbols();
+        if(recognizer.CheckDigits(pixels,w,box)!=word.text)throw new Exception("Contour confirmation failed");
+        foreach(string guess in new[]{"02873455","0287345","O2873456","0287.3456","-02873456"}){
+            word.text=guess;
+            if(recognizer.CheckDigits(pixels,w,box)!=null)throw new Exception("Accepted a conflicting field");
+        }
+        Console.WriteLine("PASS confirmed digits and rejected conflicting, incomplete or nonnumeric hints");
+    }
+    static void CacheCheck(){
+        string root=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"fdSnap-cache-"+Guid.NewGuid().ToString("N"));
+        string app=System.IO.Path.Combine(root,"fdSnap"),runtime=System.IO.Path.Combine(app,"runtime");
+        string dir=System.IO.Path.Combine(runtime,"models");
+        string obstacle=System.IO.Path.Combine(root,"occupied");
+        string path=null;
+        try{
+            using(var model=LocalLines.Cached(root)){
+                if(model==null||!model.Metadata.ContainsKey("character"))throw new Exception("No cached model");
+            }
+            var files=System.IO.Directory.GetFiles(dir);
+            if(files.Length!=1)throw new Exception("Unexpected model cache contents");
+            path=files[0];
+            using(var file=new System.IO.FileStream(path,System.IO.FileMode.Open,System.IO.FileAccess.ReadWrite)){
+                int first=file.ReadByte();file.Position=0;file.WriteByte((byte)(first^1));
+            }
+            using(var bad=LocalLines.Cached(root)){
+                if(bad!=null)throw new Exception("Corrupt cache was trusted");
+            }
+            using(var model=LocalLines.Load(root)){
+                if(model==null||!model.Metadata.ContainsKey("character"))throw new Exception("Bad cache prevented recognition");
+            }
+            System.IO.File.WriteAllText(obstacle,"blocked");
+            using(var model=LocalLines.Load(obstacle)){
+                if(model==null||!model.Metadata.ContainsKey("character"))throw new Exception("No fallback on unwritable path");
+            }
+            Console.WriteLine("PASS cold, same-size corruption, blocked directory and embedded fallback");
+        }finally{
+            if(path!=null)System.IO.File.Delete(path);
+            System.IO.File.Delete(obstacle);
+            foreach(var d in new[]{dir,runtime,app,root})if(System.IO.Directory.Exists(d))System.IO.Directory.Delete(d);
+        }
+    }
+#endif
+    static void Compatibility(){
+        // Exercise the real second pass with no Windows result. Neither an
+        // empty native fallback nor a disabled model can satisfy this check.
+        const int width=348,height=58;
+        var pixels=new byte[width*height*4];
+        using(var image=new Bitmap(width,height,PixelFormat.Format32bppArgb)){
+            using(var g=Graphics.FromImage(image))
+            using(var font=new Font("Unavailable OCR Fixture Family",21,FontStyle.Regular,GraphicsUnit.Pixel)){
+                g.Clear(Color.White);
+                g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                g.DrawString("Ticket 582473",font,Brushes.Black,12,10,StringFormat.GenericTypographic);
+            }
+            var rect=new Rectangle(0,0,width,height);
+            var locked=image.LockBits(rect,ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+            try{Marshal.Copy(locked.Scan0,pixels,0,pixels.Length);}
+            finally{image.UnlockBits(locked);}
+        }
+        var rows=TextReader.Finish(pixels,width,height,null,1);
+#if LOCAL_LINES
+        var text=new StringBuilder();
+        foreach(var row in rows)foreach(var token in row.words)text.Append(token.text);
+        if(text.ToString().Replace(" ","")!="Ticket582473")throw new Exception("Local line inference unavailable");
+        Console.WriteLine("PASS actual model, missing font substitution and absent OS recognition result");
+        NumberCheck();
+        CacheCheck();
+#else
+        if(rows.Count!=0)throw new Exception("Unexpected text without either engine");
+        using(var image=TextReader.Image(pixels,width,height,1)){
+            var result=TextReader.Recognize(image);
+            if(result==null||TextReader.Finish(pixels,width,height,result,1).Count==0)
+                throw new Exception("System recognition unavailable");
+        }
+        Console.WriteLine("PASS system-only build and empty-result handling");
+#endif
+    }
     // Fixed multilingual and punctuation stress set. Count all non-spacing
     // characters including substitutions, insertions and deletions.
     static readonly string[][] Cases={
@@ -309,7 +408,7 @@ internal static class ReaderChecks {
     static void Formula(){
 #if LOCAL_LINES
         var expected=new[]{@"\frac{a+b}{c}",@"\frac{12}{34}",@"x^{2}+y",@"x_{1}+2",
-            @"\sqrt{x+1}",@"\frac{1}{\frac{2}{3}}",@"x-1=2",@"\frac{x^{2}}{4}",@"\sqrt{\frac{1}{2}}"};
+            @"\sqrt{x+1}",@"\frac{1}{\frac{2}{3}}",@"x-1=2",@"\frac{x^{2}}{4}",@"\sqrt{\frac{1}{2}}","M+W"};
         for(int k=0;k<expected.Length;k++){
             const int w=228,h=172;
             var pixels=new byte[4*w*h];
@@ -342,7 +441,7 @@ internal static class ReaderChecks {
                     }else if(k==5){
                         put("1",82,5);g.FillRectangle(ink,29,47,130,2);put("2",82,55);
                         g.FillRectangle(ink,50,98,88,2);put("3",82,104);
-                    }else put("x - 1 = 2",12,40);
+                    }else put(k==9?"M + W":"x - 1 = 2",12,40);
                 }
                 var bits=bmp.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
                 Marshal.Copy(bits.Scan0,pixels,0,pixels.Length);bmp.UnlockBits(bits);
@@ -372,7 +471,7 @@ internal static class ReaderChecks {
                 using(var g=Graphics.FromImage(image))
                 using(var font=new Font(new[]{"Cambria","Georgia","Times New Roman","Segoe UI","Arial","Calibri"}[i%6],
                     size,FontStyle.Regular,GraphicsUnit.Pixel))
-                using(var fmt=StringFormat.GenericTypographic){
+                using(var fmt=new StringFormat(StringFormat.GenericTypographic)){
                     bool dark=(i/3)%2==0;
                     g.Clear(dark?Color.FromArgb(41,41,42):Color.White);
                     var brush=dark?Brushes.White:Brushes.Black;
@@ -386,19 +485,33 @@ internal static class ReaderChecks {
                 var bits=image.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
                 Marshal.Copy(bits.Scan0,pixels,0,pixels.Length);image.UnlockBits(bits);
             }
-            if(MathReader.Read(pixels,w,h)==expected)correct++;
+            string actual=MathReader.Read(pixels,w,h);
+            if(actual==expected)correct++;
+            else Console.WriteLine("Fraction #{0}, {1}px expected={2} got={3}",i,size,expected,actual??"<empty>");
         }
-        Console.WriteLine("Unseen fractions seed={0} exact={1}/18",seed,correct);
+        Console.WriteLine("Fractions seed={0} exact={1}/18",seed,correct);
         if(correct!=18)Environment.ExitCode=1;
 #else
         Environment.ExitCode=1;
 #endif
     }
     static void Main(string[] args){
-        if(args.Length==1&&args[0]=="--new-math"){UnseenMath(Environment.TickCount&Int32.MaxValue);return;}
+        if(args.Length==1&&args[0]=="--compatibility"){
+            try{Compatibility();}catch(Exception ex){Console.WriteLine("FAIL "+ex.Message);Environment.ExitCode=1;}
+            return;
+        }
+        if(args.Length==2&&args[0]=="--new-math"){
+            int seed=Int32.Parse(args[1]);
+            UnseenMath(seed<0?Environment.TickCount&Int32.MaxValue:seed);return;
+        }
         if(args.Length==1&&args[0]=="--strict"){
             strict=true;
-            try{Negative();CheckLayout();SmallFields();Formula();Desktop();}
+            try{
+                Negative();CheckLayout();SmallFields();Formula();Desktop();
+                // Replay two formerly failing sets. These are regressions,
+                // separate from randomly generated fractions on -NewMath.
+                UnseenMath(271841125);UnseenMath(1092173174);
+            }
             catch(Exception ex){Console.WriteLine("FAIL "+ex.Message);Environment.ExitCode=1;return;}
             Coverage(Cases);Coverage(Extra);Coverage(Validation);
             Coverage(Confusables);Coverage(Confusables,true);Coverage(MixedIds);Coverage(MixedIds,true);

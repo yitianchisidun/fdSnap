@@ -11,8 +11,8 @@ using Windows.Storage.Streams;
 using Row=TextReader.Row;
 using Token=TextReader.Token;
 
-// Optional line recognizer for horizontal screen text. No file or network
-// access. This type is only resolved inside the isolated reader process.
+// The isolated reader works offline. Only verified model weights may be
+// cached on disk. The frozen selection and predictions stay in memory.
 internal static class LocalLines {
     internal static int Gray(byte[] data,int i){
         int p=i*4;
@@ -558,9 +558,62 @@ internal static class LocalLines {
         }
         return ordered;
     }
-    // End the stream lifetime before creating inference buffers. On newer
-    // systems the session can also take ownership of the loaded weights.
-    static LearningModel Load(){
+    // Only the stock ONNX weights can be materialized. Never persist pixels,
+    // recognized content, font samples or predictions. The digest must match
+    // the build-time check in line-options.ps1.
+    const string WeightHash="81F1D266B266B64F31462A62A975F611FA1D1C9332C24344F8E50CFE39CEF188";
+    static bool PlainFolder(string path){
+        var folder=Directory.CreateDirectory(path);
+        return (folder.Attributes&FileAttributes.ReparsePoint)==0;
+    }
+    static bool Verified(Stream file){
+        if(file.Length!=10852826)return false;
+        using(var hash=System.Security.Cryptography.SHA256.Create())
+            return BitConverter.ToString(hash.ComputeHash(file)).Replace("-","")==WeightHash;
+    }
+    static LearningModel FromFile(string path){
+        if((File.GetAttributes(path)&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)return null;
+        using(var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,65536,FileOptions.SequentialScan)){
+            if(!Verified(file))return null;
+            return LearningModel.LoadFromFilePath(path);
+        }
+    }
+    internal static LearningModel Cached(string basePath){
+        if(String.IsNullOrEmpty(basePath)||!Path.IsPathRooted(basePath)||basePath.StartsWith(@"\\",StringComparison.Ordinal))return null;
+        string folder=basePath;
+        foreach(string part in new[]{"fdSnap","runtime","models"}){
+            folder=Path.Combine(folder,part);
+            if(!PlainFolder(folder))return null;
+        }
+        string target=Path.Combine(folder,WeightHash+".onnx");
+        if(File.Exists(target))return FromFile(target);
+        string temp=Path.Combine(folder,Guid.NewGuid().ToString("N")+".tmp");
+        bool owned=false;
+        try{
+            using(var source=typeof(LocalLines).Assembly.GetManifestResourceStream("fdSnap.Lines")){
+                if(source==null)return null;
+                using(var output=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536)){
+                    owned=true;
+                    source.CopyTo(output,65536);
+                }
+            }
+            try{File.Move(temp,target);owned=false;}
+            catch(IOException){if(!File.Exists(target))throw;}
+            return FromFile(target);
+        }finally{
+            if(owned)File.Delete(temp);
+        }
+    }
+    internal static LearningModel Load(string directory=null){
+        try{
+            var model=Cached(directory??Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            if(model!=null)return model;
+        }catch(IOException){}catch(UnauthorizedAccessException){}catch(COMException){}
+        catch(System.Security.SecurityException){}catch(System.Security.Cryptography.CryptographicException){}
+        catch(ArgumentException){}catch(NotSupportedException){}catch(MissingMethodException){}
+        return Embedded();
+    }
+    static LearningModel Embedded(){
         using(var source=typeof(LocalLines).Assembly.GetManifestResourceStream("fdSnap.Lines"))
         using(var stream=new InMemoryRandomAccessStream()){
             if(source==null)return null;
@@ -676,26 +729,53 @@ internal static class LocalLines {
         line.raw=mark+line.raw;line.centers[0]=(first+right)/2-line.x;
         return mark+" "+value;
     }
+    static void ConfirmNumbers(PrintedSymbols printed,byte[] input,int w,List<Band> bands,string[] values){
+        try{
+            if(bands.Count==1){
+                values[0]=printed.CheckDigits(input,w,bands[0]);
+                if(values[0]!=null)return;
+            }
+            printed.Calibrate(input,w,bands);
+            for(int i=0;i<bands.Count;i++)values[i]=printed.ConfirmNumber(input,w,bands[i]);
+        }catch(ExternalException){}catch(ArgumentException){}
+    }
     static List<Row> Run(byte[] input,int w,List<Row> original,List<Band> bands){
-        using(var model=Load()){
-            if(model==null)return original;
-            string[] alphabet=model.Metadata["character"].TrimEnd('\n','\r').Split('\n');
-            if(alphabet.Length!=6623)return original;
-            using(var session=Session(model)){
+        var printed=new PrintedSymbols();
+        var predictions=new string[bands.Count];
+        // On mixed pages create the model before rasterizing typefaces.
+        // On a numeric selection, the two readers can agree without it.
+        bool prepareFirst=bands.TrueForAll(PrintedSymbols.NumericCandidate);
+        if(prepareFirst)ConfirmNumbers(printed,input,w,bands,predictions);
+        bool needModel=!prepareFirst||Array.IndexOf(predictions,null)>=0;
+        using(var model=needModel?Load():null){
+            if(needModel&&model==null)return original;
+            string[] alphabet=needModel?model.Metadata["character"].TrimEnd('\n','\r').Split('\n'):null;
+            if(needModel&&alphabet.Length!=6623)return original;
+            using(var session=needModel?Session(model):null){
                 var rows=new List<Row>();
                 var replaced=new HashSet<Token>();
                 // Keep the native logical order when a page includes RTL text.
                 bool bidi=TextReader.Bidirectional(original);
                 var order=bidi?new Dictionary<Row,int>():null;
-                var printed=new PrintedSymbols();
                 var marks=new PrintedSymbols();
-                // Focus and Recover already bound input pixels, rows and tensor widths.
-                foreach(var line in bands){
+                if(!prepareFirst)ConfirmNumbers(printed,input,w,bands,predictions);
+                var confirmed=new bool[bands.Count];
+                for(int i=0;i<bands.Count;i++){
+                    var line=bands[i];
+                    if(line.checkOnly)continue;
                     byte[] data=line.patch??input;
                     int stride=line.patch==null?w:line.stride;
-                    string value=line.checkOnly?null:Predict(session,alphabet,data,stride,line,line.background);
+                    confirmed[i]=predictions[i]!=null;
+                    if(!confirmed[i])predictions[i]=Predict(session,alphabet,data,stride,line,line.background);
+                    if(line.patch==null)printed.Observe(data,stride,line,predictions[i]);
+                }
+                for(int iBand=0;iBand<bands.Count;iBand++){
+                    var line=bands[iBand];
+                    byte[] data=line.patch??input;
+                    int stride=line.patch==null?w:line.stride;
+                    string value=predictions[iBand];
                     string verified=null;
-                    try{
+                    if(!confirmed[iBand])try{
                         string hint=value??string.Concat(line.old.Select(t=>t.text));
                         bool label=hint.Length>=2&&Han(hint[0])&&Han(hint[1]);
                         if(!label)verified=printed.Verify(data,stride,line,value);
@@ -704,7 +784,7 @@ internal static class LocalLines {
                     }
                     catch(ExternalException){}catch(ArgumentException){}
                     if(verified!=null)value=verified;
-                    else{
+                    else if(!confirmed[iBand]){
                         value=printed.Adjust(data,stride,line,value);
                         try{value=LeadingMark(marks,data,stride,line,value);}
                         catch(ExternalException){}catch(ArgumentException){}

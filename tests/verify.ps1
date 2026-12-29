@@ -23,6 +23,7 @@ Invoke-SnapCheck '--check-text' $PSScriptRoot
 if($Formula -or (Test-Path -LiteralPath "$root\optional\lines\lines.onnx")){
     Invoke-SnapCheck '--check-math' $PSScriptRoot
     Invoke-SnapCheck '--check-fields' $PSScriptRoot
+    Invoke-SnapCheck '--check-reader-cycle' $PSScriptRoot
 }
 $out=Join-Path ([IO.Path]::GetTempPath()) ('fdSnap-glass-'+[Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $out | Out-Null
@@ -107,6 +108,7 @@ Invoke-SnapCheck '--check-text' $PSScriptRoot
 if($Formula -or (Test-Path -LiteralPath "$root\optional\lines\lines.onnx")){
     Invoke-SnapCheck '--check-math' $PSScriptRoot
     Invoke-SnapCheck '--check-fields' $PSScriptRoot
+    Invoke-SnapCheck '--check-reader-cycle' $PSScriptRoot
 }
 foreach($frame in 'selection','snap-window','snap-panel','snap-element','settings-0','settings-1'){
     $file="fdSnap-$frame.png"

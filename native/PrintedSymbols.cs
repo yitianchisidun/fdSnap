@@ -16,6 +16,276 @@ internal sealed class PrintedSymbols {
         "()[]{}|/\\^_.,:;!?%&*#@$~-‘’'\"°√∞∫∑∏∇µ∂∈∉⊂⊆∪∩→⇒↔−·"+
         "²³¹⁰⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉⁺⁻⁼₊₋₌"+
         "αβγδεζηθικλμνξοπρςστυφχψωΓΔΘΛΞΠΣΦΨΩ";
+    // A few matching printed digits establish a candidate font for this image.
+    // Never use the page vote itself to substitute text. Require a local fit.
+    const string Landmarks="23456789ae0Oo1";
+    sealed class Sample {
+        internal Strip strip;
+        internal int x,top,width,height;
+    }
+    List<Glyph> pageGlyphs;
+    string pageFace;
+    int pageSize;
+    bool pageDark,screen;
+    [DllImport("gdi32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+    static extern bool ExtTextOutW(IntPtr dc,int x,int y,uint flags,IntPtr rect,string text,uint n,int[] dx);
+    [DllImport("gdi32.dll")]
+    static extern IntPtr SelectObject(IntPtr dc,IntPtr obj);
+    [DllImport("gdi32.dll")]
+    static extern bool DeleteObject(IntPtr obj);
+    [DllImport("gdi32.dll")]
+    static extern uint SetBkColor(IntPtr dc,uint color);
+    [DllImport("gdi32.dll")]
+    static extern int SetBkMode(IntPtr dc,int mode);
+    [DllImport("gdi32.dll")]
+    static extern uint SetTextColor(IntPtr dc,uint rgb);
+    [DllImport("gdi32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+    static extern IntPtr CreateFontW(int height,int width,int angle,int orientation,int weight,uint italic,uint underline,
+        uint strikeout,uint charset,uint output,uint clip,uint quality,uint pitch,string face);
+    static void PaintRow(Graphics g,Font font,int cell,int y,string text,bool dark,bool native){
+        if(native){
+            IntPtr handle=CreateFontW(-(int)font.Size,0,0,0,400,0,0,0,1,0,0,5,0,font.Name);
+            if(handle==IntPtr.Zero)return;
+            try{
+                var dc=g.GetHdc();
+                try{
+                    var saved=SelectObject(dc,handle);
+                    if(saved==IntPtr.Zero)return;
+                    var mode=SetBkMode(dc,2);
+                    var paper=SetBkColor(dc,dark?0u:0xffffffu);
+                    var color=SetTextColor(dc,dark?0xffffffu:0u);
+                    try{
+                        int[] advances=new int[text.Length];
+                        for(int j=0;j<text.Length;j++)advances[j]=cell;
+                        ExtTextOutW(dc,6,y,0,IntPtr.Zero,text,(uint)text.Length,advances);
+                    }finally{SetBkColor(dc,paper);SetTextColor(dc,color);SetBkMode(dc,mode);SelectObject(dc,saved);}
+                }finally{g.ReleaseHdc(dc);}
+            }finally{DeleteObject(handle);}
+        }else{
+            using(var fmt=StringFormat.GenericTypographic){
+                fmt.SetTabStops(0,new[]{(float)cell});
+                var row=new StringBuilder();
+                foreach(char ch in text){if(row.Length>0)row.Append('\t');row.Append(ch);}
+                g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
+                g.DrawString(row.ToString(),font,dark?Brushes.White:Brushes.Black,6,y,fmt);
+            }
+        }
+    }
+    List<Glyph> Atlas(string face,int size,bool native,bool dark,string text){
+        int cell=12+size*3/2,cols=Math.Min(text.Length,Columns);
+        int w=cell*cols,h=cell*((text.Length+cols-1)/cols);
+        var glyphs=new List<Glyph>(text.Length);
+        if(scratch==null||scratch.Length<w*cell*4)scratch=new byte[w*cell*4];
+        using(var bmp=new Bitmap(w,h,PixelFormat.Format32bppArgb)){
+            using(var g=Graphics.FromImage(bmp))
+            using(var font=new Font(face,size,FontStyle.Regular,GraphicsUnit.Pixel)){
+                g.Clear(dark?Color.Black:Color.White);
+                for(int i=0;i<text.Length;i+=cols)
+                    PaintRow(g,font,cell,i/cols*cell+2,text.Substring(i,Math.Min(cols,text.Length-i)),dark,native);
+            }
+            var bits=bmp.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+            try{
+                for(int i=0;i<text.Length;i++){
+                    if(i%cols==0)Marshal.Copy(IntPtr.Add(bits.Scan0,(i/cols)*cell*bits.Stride),scratch,0,w*cell*4);
+                    var glyph=Crop(scratch,w,cell*(i%cols),cell,dark,text[i]);
+                    if(glyph!=null)glyphs.Add(glyph);
+                }
+            }finally{bmp.UnlockBits(bits);}
+        }
+        return glyphs;
+    }
+    internal void Calibrate(byte[] input,int w,List<LocalLines.Band> lines){
+        if(lines.Count<2&&(lines.Count==0||!NumericCandidate(lines[0])))return;
+        var samples=new List<Sample>();
+        int[] hist=new int[27];
+        int total=0,colored=0,dark=0;
+        foreach(var line in lines){
+            if(line.patch!=null||line.outline||line.Height<7||line.Height>32||line.Width>540)continue;
+            var s=new Strip(input,w,line);
+            if(s.contrast<110||s.Continuous())continue;
+            for(int x=s.Next(0);x<s.w&&samples.Count<120;){
+                int end=s.End(x),top=s.h,last=0;
+                for(int i=x;i<end;i++){top=Math.Min(top,s.top[i]);last=Math.Max(last,s.bottom[i]);}
+                int height=last-top,width=end-x;
+                if(height>=7&&height<hist.Length&&width>=height*.36&&width<=height*.81){
+                    hist[height]++;
+                    if(line.background<110)dark++;
+                    samples.Add(new Sample{strip=s,x=x,top=top,width=width,height=height});
+                    for(int j=top;j<last;j++)for(int i=x;i<end;i++){
+                        int p=((line.y+j)*w+i+line.x)*4;
+                        if(Math.Abs(input[p]-input[p+2])>16)colored++;
+                        total++;
+                    }
+                }
+                x=s.Next(end);
+            }
+        }
+        if(samples.Count<6)return;
+        int mode=7;
+        for(int h=8;h<hist.Length;h++)if(hist[h]>=hist[mode])mode=h;
+        if(hist[mode]<4)return;
+        pageDark=dark*2>samples.Count;
+        bool sub=colored*60>total;
+        int best=35;
+        foreach(string face in Families){
+            int center=(int)Math.Round(mode*1.38);
+            for(int n=0;n<7;n++){
+                int size=center+(n%2==0?n/2:-(n+1)/2);
+                if(size<9||size>32)continue;
+                var stock=Atlas(face,size,sub,pageDark,Landmarks);
+                int score=0,hits=0;
+                foreach(var g in stock){
+                    int closest=13;
+                    foreach(var p in samples){
+                        if(p.width!=g.width||p.height!=g.height)continue;
+                        int e=p.strip.Error(p.x,p.top-g.top,g);
+                        if(e<closest)closest=e;
+                        if(e==0)break;
+                    }
+                    if(closest<=10){score+=14-closest;hits++;}
+                }
+                if(hits>=3&&score>best){
+                    pageFace=face;pageSize=size;screen=sub;best=score;
+                }
+                if(best>=89)break;
+            }
+            if(best>=89)break;
+        }
+        if(pageFace!=null)pageGlyphs=screen?Atlas(pageFace,pageSize,true,pageDark,Operators+Symbols):
+            Render(pageFace,pageSize,false,pageDark,true);
+    }
+    internal static bool NumericCandidate(LocalLines.Band line){
+        if(line.outline||line.patch!=null||line.checkOnly||line.Width>500||
+           line.Height<7||line.Height>30||line.old.Count==0)return false;
+        int digits=0;
+        foreach(var t in line.old)foreach(char c in t.text){
+            if(c>='0'&&c<='9')digits++;
+            else if(" .,:+-·，。－−一：．".IndexOf(c)<0)return false;
+        }
+        return digits>=6;
+    }
+    static string FieldHint(LocalLines.Band line){
+        var expected=new StringBuilder();
+        foreach(var t in line.old)foreach(char c in t.text){
+            if(c==' ')continue;
+            // Only the independent raster match can authorize these
+            // punctuation variants. Never translate a digit or a letter.
+            expected.Append("·。．".IndexOf(c)>=0?'.':"－−一".IndexOf(c)>=0?'-':
+                c=='：'?':':c=='，'?',':c);
+        }
+        return expected.ToString();
+    }
+    // An independent contour vote can confirm a numeric OS result even
+    // when the drawing backend positions strokes between device pixels.
+    // Never use this path to invent or replace a digit.
+    sealed class DigitMask {
+        internal int digit;
+        internal double width;
+        internal byte[] grid=new byte[96];
+        internal DigitMask(byte[] src,int stride,int x,int y,int w,int h,int label){
+            digit=label;width=(double)w/h;
+            // Area average in fixed point. Preserve holes in 6, 8 and 9.
+            int[] cells=new int[96];
+            for(int j=0;j<h;j++)for(int i=0;i<w;i++){
+                int v=src[(y+j)*stride+x+i];
+                if(v==0)continue;
+                for(int r=j*12/h;r*h<(j+1)*12;r++){
+                    int dy=Math.Min((r+1)*h,(j+1)*12)-Math.Max(r*h,j*12);
+                    for(int c=i*8/w;c*w<(i+1)*8;c++){
+                        int dx=Math.Min((c+1)*w,(i+1)*8)-Math.Max(c*w,i*8);
+                        cells[r*8+c]+=v*dx*dy;
+                    }
+                }
+            }
+            for(int i=0;i<96;i++)grid[i]=(byte)(cells[i]/(w*h));
+        }
+        internal double Distance(DigitMask other){
+            int energy=0,error=0;
+            for(int i=0;i<96;i++){
+                int a=grid[i],b=other.grid[i];
+                energy+=a*a+b*b;error+=(a-b)*(a-b);
+            }
+            return error/(double)Math.Max(1,energy)+.12*Math.Abs(width-other.width);
+        }
+    }
+    List<DigitMask> numericMasks;
+    internal string CheckDigits(byte[] input,int stride,LocalLines.Band line){
+        if(!NumericCandidate(line))return null;
+        var expected=FieldHint(line);
+        if(expected.Length>32||expected.IndexOfAny(new[]{':',',','+'})>=0)return null;
+        var strip=new Strip(input,stride,line);
+        if(strip.contrast<90)return null;
+        if(numericMasks==null){
+            numericMasks=new List<DigitMask>();
+            foreach(var face in Families){
+                foreach(var g in Atlas(face,19,false,false,"0123456789"))
+                    numericMasks.Add(new DigitMask(g.ink,g.width,0,0,g.width,g.height,g.symbol-'0'));
+            }
+        }
+        foreach(int threshold in new[]{84,116,146}){
+            var parts=Split(strip,threshold);
+            if(parts==null||parts.Count!=expected.Length)continue;
+            var centers=new int[expected.Length];
+            int valid=0;
+            for(int i=0;i<parts.Count;i++){
+                var p=parts[i];
+                int top=strip.h,end=0;
+                for(int x=p.left;x<p.right;x++)for(int j=0;j<strip.h;j++){
+                    if(strip.ink[j*strip.w+x]<64)continue;
+                    top=Math.Min(top,j);end=Math.Max(end,j+1);
+                }
+                int h=end-top,w=p.right-p.left;
+                if(h<1)break;
+                char c=expected[i];
+                centers[i]=(p.left+p.right)/2;
+                if(c=='.'){
+                    if(top<strip.h*.60||h>strip.h*.35||w>strip.h*.35)break;
+                }else if(c=='-'){
+                    if(h>strip.h*.25||w<h*1.7||top<strip.h*.22||end>strip.h*.84)break;
+                }else if(c>='0'&&c<='9'){
+                    if(h<strip.h*.82||h<7||w>h*.98||w<2)break;
+                    var sample=new DigitMask(strip.ink,strip.w,p.left,top,w,h,-1);
+                    double best=1,next=1;
+                    foreach(var mask in numericMasks){
+                        double d=sample.Distance(mask);
+                        if(mask.digit==c-'0')best=Math.Min(best,d);
+                        else next=Math.Min(next,d);
+                    }
+                    if(best>.18||best+.018>=next)break;
+                }else break;
+                valid++;
+            }
+            if(valid!=parts.Count)continue;
+            line.raw=expected;line.centers=centers;
+            return LocalLines.RestoreSpaces(input,stride,line,line.background,expected,centers);
+        }
+        return null;
+    }
+    internal string ConfirmNumber(byte[] input,int stride,LocalLines.Band line){
+        if(pageGlyphs==null||!NumericCandidate(line)||pageDark!=(line.background<110))return null;
+        var field=new LocalLines.Band{x=line.x,r=line.r,y=line.y,b=line.b,background=line.background};
+        var s=new Strip(input,stride,line);
+        var text=Match(s,field,"",false,true);
+        if(text==null||text.Length>48)return null;
+        if(text.Replace(" ","")!=FieldHint(line))return null;
+        line.raw=field.raw;line.centers=field.centers;
+        return LocalLines.RestoreSpaces(input,stride,line,line.background,text,line.centers);
+    }
+    string Match(Strip s,LocalLines.Band line,string hint,bool equation,bool numeric=false){
+        if(pageGlyphs==null||line.Height>pageSize*1.5||line.Height<pageSize*.45)return null;
+        int x=s.Next(0),end=s.End(x),top=s.h;
+        if(x>=s.w)return null;
+        for(int i=x;i<end;i++)top=Math.Min(top,s.top[i]);
+        var tried=new HashSet<int>();
+        foreach(var g in pageGlyphs){
+            int origin=top-g.top;
+            if(tried.Contains(origin)||s.Error(x,origin,g)>11)continue;
+            tried.Add(origin);
+            string text;int cost;
+            if(Decode(s,origin,pageGlyphs,line,out text,out cost,equation,hint,numeric))return text;
+        }
+        return null;
+    }
     const int Columns=16;
     static readonly char[] OperatorChars=Operators.ToCharArray();
     static readonly char[] AmbiguousChars=Lookalikes.ToCharArray();
@@ -119,6 +389,17 @@ internal sealed class PrintedSymbols {
                 }
             }
         }
+        // A fixed grey grid cannot reproduce a continuously resampled
+        // outline. Avoid generating hundreds of unmatchable templates.
+        internal bool Continuous(){
+            var seen=new bool[256];
+            int count=0;
+            foreach(byte v in ink)if(!seen[v]){
+                seen[v]=true;
+                if(++count>48)return true;
+            }
+            return false;
+        }
         internal int Next(int x){while(x<w&&bottom[x]==0)x++;return x;}
         internal int End(int x){while(x<w&&bottom[x]!=0)x++;return x;}
         internal int Error(int x,int origin,Glyph g,int shift=0,int shared=0){
@@ -140,7 +421,7 @@ internal sealed class PrintedSymbols {
             return error*100/Math.Max(1,weight);
         }
     }
-    static bool Decode(Strip s,int origin,List<Glyph> glyphs,LocalLines.Band line,out string result,out int cost,bool equation,string hint){
+    static bool Decode(Strip s,int origin,List<Glyph> glyphs,LocalLines.Band line,out string result,out int cost,bool equation,string hint,bool numeric=false){
         cost=int.MaxValue;
         result=null;
         int[] centers=new int[256];var text=new StringBuilder();
@@ -207,7 +488,8 @@ internal sealed class PrintedSymbols {
             end=x+advance;x=s.Next(end);
         }
         if(equation&&(operators==0||text.Length<3||total>text.Length*8))return false;
-        if(!equation&&(text.Length<2||total>text.Length*6||text.ToString().IndexOfAny(AmbiguousChars)<0))return false;
+        if(numeric&&(total>text.Length*2||uncertain!='\0'))return false;
+        if(!numeric&&!equation&&(text.Length<2||total>text.Length*6||text.ToString().IndexOfAny(AmbiguousChars)<0))return false;
         cost=total;
         if(uncertain!='\0'&&!confirmed.Contains(uncertain))return false;
         line.raw=result=text.ToString();
@@ -287,7 +569,7 @@ internal sealed class PrintedSymbols {
             }
             if(peak>=threshold||stem){if(start<0)start=x;continue;}
             if(start<0)continue;
-            if(x-start>strip.h*1.42||parts.Count>=20)return null;
+            if(x-start>strip.h*1.42||parts.Count>=32)return null;
             parts.Add(new Shape(strip.ink,strip.w,start,x,strip.h,0,' '));
             start=-1;
         }
@@ -303,7 +585,7 @@ internal sealed class PrintedSymbols {
         var parts=Split(s,123);
         var finer=s.h<=13?Split(s,146):null;
         if(finer!=null&&(parts==null||finer.Count>parts.Count))parts=finer;
-        if(parts==null)return null;
+        if(parts==null||parts.Count>20)return null;
         for(int index=-1;index<Families.Length;index++){
             string family=index<0?preferredFace:Families[index];
             if(family==null)continue;
@@ -401,7 +683,51 @@ internal sealed class PrintedSymbols {
     // Independent of rendering backend. Keep all glyphs outside a known
     // ambiguity set, and require agreement between the number of ink
     // components and transcription before inspecting relative heights.
-    static string Relative(Strip s,string hint){
+    // Learn shape, never spelling. Only use intact numerical fields as
+    // references and retain at most a few isolated glyphs for this frame.
+    sealed class Digit {
+        internal Shape ink;
+        internal int height,shade;
+    }
+    readonly List<Digit> digits=new List<Digit>(12);
+    internal void Observe(byte[] pixels,int stride,LocalLines.Band line,string value){
+        if(line.outline||value==null||digits.Count==12||line.Height<7||line.Height>28||
+            value.Length<6||value.Length>32||line.Width>500||value.IndexOfAny(new[]{'0','1'})<0)return;
+        int count=0;
+        foreach(char c in value){
+            if(c>='0'&&c<='9')count++;
+            else if(" .,:-+/%".IndexOf(c)<0)return;
+        }
+        if(count<6)return;
+        var s=new Strip(pixels,stride,line);
+        if(s.contrast<90)return;
+        var raw=value.Replace(" ","");
+        foreach(int threshold in new[]{85,123,155}){
+            var parts=Split(s,threshold);
+            if(parts==null||parts.Count!=raw.Length)continue;
+            int start=digits.Count;
+            for(int i=0;i<raw.Length&&digits.Count<12;i++){
+                var p=parts[i];
+                if(raw[i]!='0'&&raw[i]!='1')continue;
+                if(p.w<line.Height*.26||p.w>line.Height*.88||p.sy<line.Height*.21)continue;
+                p.symbol=raw[i];
+                digits.Add(new Digit{ink=p,height=line.Height,shade=line.background});
+            }
+            if(digits.Count!=start)return;
+        }
+    }
+    char CompareDigit(Shape p,int height,char c,int shade){
+        if(digits.Count==0||"0Oo1Il|".IndexOf(c)<0)return c;
+        bool round="0Oo".IndexOf(c)>=0;
+        foreach(var d in digits){
+            if((d.ink.symbol=='0')!=round||height!=d.height||Math.Abs(shade-d.shade)>12)continue;
+            if(Math.Abs(d.ink.sx-p.sx)>.3||Math.Abs(d.ink.sy-p.sy)>.24)continue;
+            if(p.Cost(d.ink,1,(int)Math.Round(d.ink.cy-p.cy))<.025)
+                return d.ink.symbol;
+        }
+        return c;
+    }
+    string Relative(Strip s,string hint,LocalLines.Band line,int offset){
         if(String.IsNullOrEmpty(hint)||s.w>440||hint.Length>52)return null;
         if(hint.IndexOfAny(AmbiguousChars)<0&&hint.IndexOfAny(OperatorChars)<0)return null;
         var text=hint.ToCharArray();
@@ -415,6 +741,16 @@ internal sealed class PrintedSymbols {
         }
         if(parts==null||parts.Count!=indices.Count)return null;
         int n=parts.Count;
+        // A touching pair and a fragmented letter can cancel each other in
+        // the component count. Reject shifted correspondences as well.
+        int raw=0;
+        for(int i=0;i<n;i++){
+            while(raw<line.raw.Length&&(Char.IsWhiteSpace(line.raw[raw])||line.centers[raw]<offset))raw++;
+            if(raw>=line.raw.Length)return null;
+            var p=parts[i];
+            int mid=line.centers[raw++]-offset;
+            if(mid<p.left-1||mid>p.right+1)return null;
+        }
         int[] tops=new int[n],bottoms=new int[n];
         bool numeric=true,op=false;
         var caps=new List<int>();var bases=new List<int>();
@@ -456,6 +792,9 @@ internal sealed class PrintedSymbols {
             }
             if(c=='I'&&tops[i]<cap&&height>em&&bottoms[i]==baseline)next='l';
             if(i>0&&text[indices[i-1]]=='°'&&(c=='℃'||c=='℉'))next=c=='℃'?'C':'F';
+            if(!numeric&&Char.IsLetter(c)&&
+               !(k>0&&Char.IsLower(hint[k-1]))&&!(k+1<hint.Length&&Char.IsLower(hint[k+1])))
+                next=CompareDigit(parts[i],height,next,line.background);
             if(next!=c){text[k]=next;changed=true;}
         }
         return changed?new string(text):null;
@@ -484,8 +823,9 @@ internal sealed class PrintedSymbols {
             run=new LocalLines.Band{x=x,r=line.r,y=line.y,b=line.b,background=line.background};
         }
         var strip=new Strip(pixels,stride,run);
-        string replacement=Relative(strip,hint);
-        return replacement==null?value:value.Substring(0,from)+replacement;
+        string replacement=Relative(strip,hint,line,run.x-line.x);
+        if(replacement==null||DamagesHost(hint,replacement))return value;
+        return value.Substring(0,from)+replacement;
     }
     const string Lookalikes="0Oo1Il|©®@";
     // Verify an entire short identifier, including letters without an OCR box.
@@ -493,7 +833,13 @@ internal sealed class PrintedSymbols {
     string Identifier(Strip s,LocalLines.Band line,bool sub,bool dark,string hint){
         if(s.h<7||s.h>32||s.w>360)return null;
         int best=int.MaxValue;string output=null;int[] centers=null;
-        foreach(string face in Families)for(int size=Math.Max(8,s.h-1);size<=Math.Min(32,s.h*3/2+3);size++){
+        // Probe the calibrated font before spending the bounded atlas
+        // budget. A serif at the start may touch the next glyph, so also
+        // try the baseline from interior letters.
+        for(int index=-1;index<Families.Length;index++)
+        for(int size=index<0?pageSize:Math.Max(8,s.h-1);size<=(index<0?pageSize:Math.Min(32,s.h*3/2+3));size++){
+            string face=index<0?pageFace:Families[index];
+            if(face==null||index<0&&(screen||sub||dark!=pageDark))continue;
             var keys=Render(face,size,sub,dark,false);
             if(keys==null)break;
             var bases=new HashSet<int>();
@@ -590,7 +936,35 @@ internal sealed class PrintedSymbols {
     internal string Verify(byte[] input,int w,LocalLines.Band line,string predicted,bool soft=true){
         // Reserve work for later lines when one expression has no match.
         lineLimit=Math.Min(120,atlases+64);
-        return Check(input,w,line,predicted,soft);
+        string raw=line.raw;
+        int oldX=line.x,oldR=line.r;
+        var oldCenters=line.centers;
+        var result=Check(input,w,line,predicted,soft);
+        if(result!=null&&predicted!=null){
+            // Leave the recognizer's spacing intact on equivalent runs.
+            // A letter-only DNS suffix should not acquire digits during
+            // shape disambiguation.
+            if(result.Replace(" ","")==predicted.Replace(" ","")||DamagesHost(predicted,result)){
+                line.x=oldX;line.r=oldR;line.raw=raw;line.centers=oldCenters;
+                return predicted;
+            }
+        }
+        return result;
+    }
+    static bool DamagesHost(string before,string after){
+        int at=before.LastIndexOf('@'),uri=before.IndexOf("://",StringComparison.Ordinal);
+        int start=uri>=0?uri+3:at>=0?at+1:-1;
+        if(start<0||start>=before.Length)return false;
+        int end=before.IndexOfAny(new[]{'/','?',':','#',' '},start);
+        if(end<0)end=before.Length;
+        int dot=before.LastIndexOf('.',end-1);
+        if(dot<=start||end-dot<3||end>after.Length||before.Length!=after.Length||after[dot]!='.')return false;
+        bool digit=false;
+        for(int i=dot+1;i<end;i++){
+            if(!Char.IsLetter(before[i]))return false;
+            if(Char.IsDigit(after[i]))digit=true;
+        }
+        return digit;
     }
     string Check(byte[] input,int w,LocalLines.Band line,string predicted,bool allowSoft){
         if(line.outline||line.Height<7||line.Height>32||line.Width>540||line.Width<line.Height*2)return null;
@@ -655,7 +1029,12 @@ internal sealed class PrintedSymbols {
             line.raw=expanded.raw;line.centers=expanded.centers;line.x=left;line.r=right;
             return soft;
         }
-        if(components<2||components>48)return null;
+        if(components<2||components>48||(!sub&&s.contrast>=110&&s.Continuous()))return null;
+        if(pageGlyphs!=null&&pageDark==dark){
+            string result=Match(s,line,hint,equation);
+            if(result!=null)return result;
+            if(screen&&sub&&s.h>=pageSize*.5&&s.h<=pageSize*1.12)return null;
+        }
         if(checkId){
             string id=Identifier(s,line,sub,dark,hint);
             if(id!=null)return id;

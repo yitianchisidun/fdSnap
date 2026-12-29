@@ -1,5 +1,6 @@
 #pragma once
 #include "Version.h"
+#include <bcrypt.h>
 
 // A copied EXE carries the same resources as an installed build.
 namespace Bundle {
@@ -46,13 +47,42 @@ struct File{
     File& operator=(const File&)=delete;
     ~File(){close();}
     void close(){if(lock!=INVALID_HANDLE_VALUE){CloseHandle(lock);lock=INVALID_HANDLE_VALUE;}}
-    bool matches(const Data& data){
+    // Keep the embedded reader's pages cold when a verified copy exists.
+    // Hash the locked file, never an independently reopened path. Builds
+    // without a generated digest retain the byte-by-byte comparison.
+#ifdef FDSNAP_READER_DIGEST
+    bool readerMatches(DWORD remaining){
+        static constexpr BYTE expected[]={FDSNAP_READER_DIGEST};
+        static_assert(sizeof expected==32);
+        BCRYPT_ALG_HANDLE provider=nullptr;
+        BCRYPT_HASH_HANDLE hash=nullptr;
+        BYTE digest[32],chunk[65536];
+        bool ok=BCryptOpenAlgorithmProvider(&provider,BCRYPT_SHA256_ALGORITHM,nullptr,0)>=0&&
+            BCryptCreateHash(provider,&hash,nullptr,0,nullptr,0,0)>=0;
+        while(ok&&remaining){
+            DWORD len=lo(DWORD(sizeof chunk),remaining),got=0;
+            ok=ReadFile(lock,chunk,len,&got,nullptr)&&got==len&&BCryptHashData(hash,chunk,got,0)>=0;
+            remaining-=len;
+        }
+        ok=ok&&BCryptFinishHash(hash,digest,sizeof digest,0)>=0&&!memcmp(digest,expected,sizeof expected);
+        if(hash)BCryptDestroyHash(hash);
+        if(provider)BCryptCloseAlgorithmProvider(provider,0);
+        return ok;
+    }
+#endif
+    bool matches(const Data& data,int id){
         close();
         lock=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
         if(lock==INVALID_HANDLE_VALUE)return false;
         BY_HANDLE_FILE_INFORMATION info{};
         bool ok=GetFileInformationByHandle(lock,&info)&&!(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))&&
             !info.nFileSizeHigh&&info.nFileSizeLow==data.size;
+#ifdef FDSNAP_READER_DIGEST
+        if(ok&&id==Reader){
+            if(readerMatches(data.size))return true;
+            close();return false;
+        }
+#endif
         BYTE chunk[8192];
         for(DWORD pos=0;ok&&pos<data.size;){
             DWORD want=lo(sizeof chunk,data.size-pos),n=0;
@@ -69,7 +99,7 @@ struct File{
         LPCWSTR part=parts[id-Regular];
         DWORD n=GetModuleFileNameW(nullptr,path,kMax);
         auto leaf=n&&n<kMax?wcsrchr(path,L'\\'):nullptr;
-        if(leaf&&SUCCEEDED(StringCchCopyW(leaf+1,kMax-(leaf+1-path),part))&&matches(data))return true;
+        if(leaf&&SUCCEEDED(StringCchCopyW(leaf+1,kMax-(leaf+1-path),part))&&matches(data,id))return true;
         // Only the component requested is materialized. No installer, admin
         // access, network or write permission in the EXE directory required.
         WCHAR dir[kMax]{};
@@ -83,16 +113,16 @@ struct File{
         }
         auto name=wcsrchr(part,L'\\');
         if(FAILED(StringCchPrintfW(path,kMax,L"%s\\%s",dir,name?name+1:part)))return false;
-        if(matches(data))return true;
+        if(matches(data,id))return true;
         WCHAR tmp[kMax];
         if(FAILED(StringCchPrintfW(tmp,kMax,L"%s.%lu.%lu.tmp",path,GetCurrentProcessId(),GetCurrentThreadId())))return false;
         HANDLE file=CreateFileW(tmp,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
-        if(file==INVALID_HANDLE_VALUE)return matches(data);
+        if(file==INVALID_HANDLE_VALUE)return matches(data,id);
         DWORD count=0;
         bool ok=WriteFile(file,data.bytes,data.size,&count,nullptr)&&count==data.size;
         CloseHandle(file);
         if(!ok||!MoveFileExW(tmp,path,MOVEFILE_REPLACE_EXISTING))DeleteFileW(tmp);
-        return matches(data);
+        return matches(data,id);
     }
 };
 }
