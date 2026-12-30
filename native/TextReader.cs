@@ -268,7 +268,7 @@ internal static class TextReader {
                     }
                 }
                 return patch;
-            });
+            },null,(y,row)=>Marshal.Copy(IntPtr.Add(buffer,info.StartIndex+y*info.Stride),row,0,w));
         }
     }
 #endif

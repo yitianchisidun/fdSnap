@@ -1932,6 +1932,8 @@ LRESULT CALLBACK captureProc(HWND w,UINT m,WPARAM key,LPARAM lp){
         }
         if(!dragKind){
             int edge=edgeAt(p);
+            // Match button-down priority when a glyph reaches the frame.
+            if(edge&&tool==Move&&!Keys::down(Keys::Carry,key)&&wordAt(p)>=0)edge=0;
             if(!edge&&Draft::contains(p)&&!PtInRect(&bar,p)&&!panelControl(p)){
                 SetCursor(LoadCursorW(nullptr,PtInRect(&draftRect,p)?IDC_IBEAM:IDC_SIZEALL));return 0;
             }

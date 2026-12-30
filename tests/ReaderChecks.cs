@@ -113,6 +113,85 @@ internal static class ReaderChecks {
                 px,columns,scale,edits,expected.Length,watch.ElapsedMilliseconds);
         }
     }
+    // Use synthetic values and multiple inks. The reader never sees a
+    // transcription, a hint about the column positions or a font name.
+    static void CheckFields(){
+#if LOCAL_LINES
+        const int w=648,h=182;
+        Color[] fills={Color.FromArgb(180,14,12),Color.FromArgb(20,60,184),Color.FromArgb(69,69,69),
+            Color.FromArgb(19,117,141)};
+        string[] values={"192.0.2.47","203.0.113.8","198.51.100.26","192.0.2.96"};
+        for(int test=0;test<fills.Length;test++){
+            var pixels=new byte[w*h*4];
+            int x=51+test*13,y=73-test*7,split=x+198;
+            string right="ref/Unit@"+(3472+test*53)+"!";
+            using(var bitmap=new Bitmap(w,h,PixelFormat.Format32bppArgb)){
+                using(var g=Graphics.FromImage(bitmap))
+                using(var f=new Font("Arial",20,FontStyle.Regular,GraphicsUnit.Pixel))
+                using(var bg=new SolidBrush(fills[test]))
+                using(var ink=new SolidBrush(test==3?Color.White:Color.FromArgb(24,24,24))){
+                    g.Clear(Color.White);
+                    g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                    g.FillRectangle(Brushes.Gold,x,y-6,442,6);
+                    g.FillRectangle(bg,x,y,442,34);
+                    g.DrawLine(Pens.Silver,split,y,split,y+33);
+                    g.DrawString(values[test],f,ink,x+7,y+4,StringFormat.GenericTypographic);
+                    g.DrawString(right,f,ink,split+10,y+4,StringFormat.GenericTypographic);
+                }
+                var bits=bitmap.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+                try{Marshal.Copy(bits.Scan0,pixels,0,pixels.Length);}finally{bitmap.UnlockBits(bits);}
+            }
+            var rows=LocalLines.Read(pixels,w,h,new List<Row>());
+            var words=new List<Token>();foreach(var line in rows)words.AddRange(line.words);
+            if(words.Count!=2||words[0].text!=values[test]||words[1].text!=right||
+               words[0].x<x+4||words[0].r>=split||words[1].x<=split||words[1].r>x+442||
+               words[0].y<y||words[1].b>y+34)
+                throw new Exception("field separation or transcription "+test+" "+String.Join("|",words.ConvertAll(t=>t.text)));
+            if(test==0){
+                const int width=1601,height=765,left=width-w,top=height-h;
+                var gray=new byte[width*height];
+                for(int i=0;i<gray.Length;i++)gray[i]=255;
+                for(int j=0;j<h;j++)for(int i=0;i<w;i++)
+                    gray[(top+j)*width+left+i]=(byte)LocalLines.Gray(pixels,j*w+i);
+                using(var source=new IO.BinaryReader(new IO.MemoryStream(gray)))
+                using(var desktop=TextReader.Image(null,width,height,1,source,true)){
+                    var large=TextReader.Finish(null,width,height,null,1,desktop);
+                    var actual=new List<Token>();foreach(var line in large)actual.AddRange(line.words);
+                    if(actual.Count!=2||actual[0].text!=values[test]||actual[1].text!=right||
+                       Math.Abs(actual[0].x-words[0].x-left)>2||Math.Abs(actual[1].b-words[1].b-top)>2)
+                        throw new Exception("missing fields on streamed desktop");
+                }
+                var blank=new Token(0,1,14,13,"?");
+                if(!FieldReader.BlankEdge(pixels,w,h,blank))throw new Exception("phantom word on empty margin");
+                pixels[10*w*4]=0;
+                if(FieldReader.BlankEdge(pixels,w,h,blank))throw new Exception("dropped real ink at edge");
+            }
+            // Re-cut exactly to the real ink, without using the predicted boxes.
+            for(int side=0;side<2;side++){
+                int start=side==0?x+1:split+1,end=side==0?split:x+442;
+                int l=end,r=start,t=y+34,b=y;
+                for(int j=y;j<y+34;j++)for(int i=start;i<end;i++){
+                    int p=(j*w+i)*4;
+                    if(Math.Abs(pixels[p]-fills[test].B)<10&&Math.Abs(pixels[p+1]-fills[test].G)<10&&
+                       Math.Abs(pixels[p+2]-fills[test].R)<10)continue;
+                    l=Math.Min(l,i);r=Math.Max(r,i+1);t=Math.Min(t,j);b=Math.Max(b,j+1);
+                }
+                var patch=new byte[4*(r-l)*(b-t)];
+                for(int j=t;j<b;j++)Buffer.BlockCopy(pixels,4*(j*w+l),patch,4*(j-t)*(r-l),4*(r-l));
+                var tight=LocalLines.Read(patch,r-l,b-t,new List<Row>());
+                string expected=side==0?values[test]:right;
+                if(tight.Count!=1||tight[0].words.Count!=1||tight[0].words[0].text!=expected||
+                   tight[0].x>2||tight[0].r<r-l-2||tight[0].y>2||tight[0].b<b-t-2)
+                    throw new Exception("edge field "+test+" / "+side);
+            }
+        }
+        var empty=new byte[w*h*4];
+        for(int i=0;i<w*h;i++)empty[i*4+2]=180;
+        for(int i=0;i<h;i++)empty[(i*w+w/2)*4+2]=255;
+        if(FieldReader.Find(w,h,empty,null,null).Count!=0)throw new Exception("rule classified as text");
+        Console.WriteLine("PASS four fills, two columns, punctuation, eight flush-edge fields, streamed desktop and blank margin");
+#endif
+    }
     // High-contrast instrument readouts over an unrelated textured scene.
     // Simulate a fragmented first pass, including a completely missed field.
     static void SmallFields(){
@@ -542,7 +621,7 @@ internal static class ReaderChecks {
         if(args.Length==1&&args[0]=="--strict"){
             strict=true;
             try{
-                Negative();CheckLayout();SmallFields();Formula();Desktop();
+                Negative();CheckLayout();SmallFields();CheckFields();Formula();Desktop();
                 // Replay two formerly failing sets. These are regressions,
                 // separate from randomly generated fractions on -NewMath.
                 UnseenMath(271841125);UnseenMath(1092173174);
@@ -564,7 +643,7 @@ internal static class ReaderChecks {
         if(args.Length==1&&args[0]=="--coverage"){
             Coverage(Cases);Coverage(Extra);Coverage(Validation);return;
         }
-        try{CheckLayout();SmallFields();Formula();}catch(Exception ex){Console.WriteLine("FAIL "+ex.Message);Environment.Exit(1);}
+        try{CheckLayout();SmallFields();CheckFields();Formula();}catch(Exception ex){Console.WriteLine("FAIL "+ex.Message);Environment.Exit(1);}
         if(args.Length==1&&args[0]=="--samples"){
             try{Desktop();}catch(Exception ex){Console.WriteLine("FAIL "+ex.Message);Environment.Exit(1);}
             foreach(int size in new[]{13,17})foreach(bool cols in new[]{false,true})

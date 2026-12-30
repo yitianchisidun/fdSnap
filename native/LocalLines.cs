@@ -14,6 +14,7 @@ using Token=TextReader.Token;
 // The isolated reader works offline. Only verified model weights may be
 // cached on disk. The frozen selection and predictions stay in memory.
 internal static class LocalLines {
+    internal const int InkThreshold=38;
     internal static int Gray(byte[] data,int i){
         int p=i*4;
         return (data[p]*29+data[p+1]*150+data[p+2]*77+128)>>8;
@@ -42,7 +43,7 @@ internal static class LocalLines {
         for(int c=0;c<3;c++)color+=Math.Abs(data[a+c]-data[b+c]);
         return color>=18;
     }
-    static List<Band> Bands(byte[] input,int w,int h,int bg,int left=0,int end=-1,int first=0){
+    internal static List<Band> Bands(byte[] input,int w,int h,int bg,int left=0,int end=-1,int first=0){
         if(end<0)end=w;
         List<Band> bands=new List<Band>();
         int[] xs=new int[w];
@@ -50,7 +51,7 @@ internal static class LocalLines {
         for(int y=first;y<=h;y++){
             int count=0;
             if(y<h){
-                for(int x=left;x<end;x++)if(Math.Abs(Gray(input,y*w+x)-bg)>38){xs[x]++;count++;}
+                for(int x=left;x<end;x++)if(Math.Abs(Gray(input,y*w+x)-bg)>InkThreshold){xs[x]++;count++;}
             }
             if(count>0){
                 if(top<0)top=y;
@@ -196,7 +197,7 @@ internal static class LocalLines {
                     int gap=0,best=0;
                     for(int x=Math.Max(centers[i-1],0);x<Math.Min(centers[i],band.Width);x++){
                         int y=band.y;
-                        while(y<band.b&&Math.Abs(Gray(input,y*w+band.x+x)-bg)<=38)y++;
+                        while(y<band.b&&Math.Abs(Gray(input,y*w+band.x+x)-bg)<=InkThreshold)y++;
                         if(y==band.b){gap++;if(gap>best)best=gap;}else gap=0;
                     }
                     bool numeric=Char.IsDigit(prev)&&Char.IsDigit(ch);
@@ -343,9 +344,10 @@ internal static class LocalLines {
         return score*32-Math.Min(31,row.b-row.y);
     }
     [MethodImpl(MethodImplOptions.NoInlining)]
-    internal static List<Row> Focus(int w,int h,List<Row> original,Func<int,int,int,int,byte[]> crop){
-        var bands=new List<Band>();
-        int samples=0,pixels=0;
+    internal static List<Row> Focus(int w,int h,List<Row> original,Func<int,int,int,int,byte[]> crop,
+            byte[] image=null,Action<int,byte[]> scan=null){
+        var bands=FieldReader.Find(w,h,image,scan,crop);
+        int samples=AcceptFields(bands,original),pixels=0;
         var candidates=original.Where(row=>row.b-row.y<=30&&row.r-row.x>=12&&row.r-row.x<=900
             &&row.words.All(t=>CanCheckSymbols(t.text))).OrderByDescending(Priority).Take(24);
         foreach(var row in candidates){
@@ -373,6 +375,7 @@ internal static class LocalLines {
             line.old.AddRange(row.words);
             line.checkOnly=row.words.Any(t=>!Supported(t.text));
             line.dx=x;line.dy=y;line.patch=patch;line.stride=width;
+            if(bands.Exists(a=>FieldReader.Intersect(a,line)))continue;
             bands.Add(line);samples+=line.Size;
             if(bands.Count>=10)break;
         }
@@ -417,12 +420,32 @@ internal static class LocalLines {
         int x=(token.x+token.r)/2,y=(token.y+token.b)/2;
         return x>=a.x-3&&x<a.r+3&&y>=a.y-3&&y<a.b+3;
     }
+    static int AcceptFields(List<Band> fields,List<Row> original){
+        int samples=0;
+        for(int i=0;i<fields.Count;){
+            var line=fields[i];
+            bool valid=samples+line.Size<=5900;
+            foreach(var row in original)foreach(var word in row.words){
+                int x=(word.x+word.r)/2-line.dx,y=(word.y+word.b)/2-line.dy;
+                if(x<line.x-3||x>=line.r+3||y<line.y-3||y>=line.b+3)continue;
+                // First-pass boxes can include a border or a leading
+                // gutter. Require most of the token to be in this field.
+                int outside=Math.Max(0,line.x+line.dx-word.x)+Math.Max(0,word.r-line.r-line.dx);
+                if(!Supported(word.text)||outside>Math.Max(6,line.Height)||outside*5>(word.r-word.x)*2)valid=false;
+                line.old.Add(word);
+            }
+            if(!valid){fields.RemoveAt(i);continue;}
+            samples+=line.Size;i++;
+        }
+        return samples;
+    }
     static List<Row> Recover(byte[] input,int w,int h,List<Row> original,List<Band> bands){
         if(bands==null||bands.Count==0)bands=Panels(input,w,h);
         AddLabels(bands,input,w,h,original);
-        var accepted=new List<Band>();
-        int samples=0;
+        var accepted=FieldReader.Find(w,h,input,null,null);
+        int samples=AcceptFields(accepted,original);
         foreach(var line in bands){
+            if(accepted.Exists(a=>a.patch!=null&&FieldReader.Intersect(a,line)))continue;
             if(line.Size<12||line.Size>3072||line.Size+samples>5900)continue;
             bool valid=true;
             foreach(var row in original)foreach(var token in row.words){
@@ -454,7 +477,7 @@ internal static class LocalLines {
                 int mid=(previous+center+1)/2,end=mid,next=mid,run=0;
                 for(int x=previous;x<center;x++){
                     int y=line.y;
-                    while(y<line.b&&Math.Abs(Gray(input,y*w+x)-line.background)<=38)y++;
+                    while(y<line.b&&Math.Abs(Gray(input,y*w+x)-line.background)<=InkThreshold)y++;
                     if(y==line.b)run++;else run=0;
                     if(run>next-end){end=x+1-run;next=x+1;}
                 }
@@ -469,7 +492,19 @@ internal static class LocalLines {
     }
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal static List<Row> Read(byte[] input,int w,int h,List<Row> original){
-        var rows=Lines(input,w,h,original);
+        // Drop empty edge detections before assigning fields. Rebuild row
+        // bounds when removing a token so neighbouring boxes stay valid.
+        List<Row> filtered=null;
+        for(int i=0;i<original.Count;i++){
+            var row=original[i];
+            if(row.words.Exists(t=>FieldReader.BlankEdge(input,w,h,t))){
+                if(filtered==null)filtered=original.GetRange(0,i);
+                var kept=new Row();
+                foreach(var token in row.words)if(!FieldReader.BlankEdge(input,w,h,token))kept.Add(token);
+                if(kept.words.Count!=0)filtered.Add(kept);
+            }else if(filtered!=null)filtered.Add(row);
+        }
+        var rows=Lines(input,w,h,filtered??original);
         var printed=new PrintedSymbols();
         if(rows.Count==0&&w>=7&&w<=32&&Math.Abs(w-h)<=3){
             var box=new Token(0,0,w,h,"?");
@@ -491,7 +526,7 @@ internal static class LocalLines {
             var patch=new byte[width*height*4];
             for(int j=0;j<height;j++)System.Buffer.BlockCopy(input,((y+j)*w+x)*4,patch,j*width*4,width*4);
             return patch;
-        });
+        },input);
         int[] hist=new int[256];
         for(int i=0;i<w*h;i++)hist[Gray(input,i)]++;
         int bg=0;
