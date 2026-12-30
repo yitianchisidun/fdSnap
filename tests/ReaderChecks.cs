@@ -161,6 +161,20 @@ internal static class ReaderChecks {
                        Math.Abs(actual[0].x-words[0].x-left)>2||Math.Abs(actual[1].b-words[1].b-top)>2)
                         throw new Exception("missing fields on streamed desktop");
                 }
+                // A faint stain at the very edge of a coloured fill can
+                // make the system report an extra punctuation token.
+                var stain=(byte[])pixels.Clone();
+                int rowY=words[0].y;
+                stain[(rowY*w+x)*4+2]-=45;
+                stain[((rowY+1)*w+x)*4+2]-=18;
+                var marked=new Row();
+                marked.Add(new Token(x,rowY-1,x+2,rowY+3,"'"));
+                marked.Add(words[0]);
+                var checkedRows=LocalLines.Read(stain,w,h,new List<Row>{marked});
+                var checkedWords=new List<Token>();
+                foreach(var line in checkedRows)checkedWords.AddRange(line.words);
+                if(checkedWords.Count!=2||checkedWords[0].text!=values[test]||checkedWords[1].text!=right)
+                    throw new Exception("spurious mark on fill boundary");
                 var blank=new Token(0,1,14,13,"?");
                 if(!FieldReader.BlankEdge(pixels,w,h,blank))throw new Exception("phantom word on empty margin");
                 pixels[10*w*4]=0;
@@ -494,6 +508,73 @@ internal static class ReaderChecks {
         Console.WriteLine("Correct lines damaged by refinement={0}",regressions);
         Console.WriteLine("Total edits={0}/{1}, 1-CER={2:P2}, exact lines={3}/{4}",errors,total,1-errors/(double)total,exact,count);
     }
+    // Place actual ink (not nominal font advances) against each of the
+    // four sides and the four corners. No source pixels outside the crop.
+    static void Borders(bool divided,int size){
+#if LOCAL_LINES
+        string[] names=divided?new[]{"今天星期六","612.087","Test328","左侧菜单","图像编辑","Sunset","正在录制","975.62"}:new[]{"位置检查","274.56","File2026","第八行","窗口内容","Desk007","任务结束","528.73"};
+        int[] xs={0,1,2,0,2,0,1,2},ys={0,0,0,1,1,2,2,2};
+        int checks=0;
+        foreach(int w in (divided?new[]{1003,1920}:new[]{702,1601}))
+        foreach(int margin in (divided?new[]{0,1,4}:new[]{0,2,12})){
+            int h=divided?(w==1003?511:1080):(w==702?311:804);
+            bool dark=margin==(divided?1:2);
+            byte paper=(byte)(dark?29:255);
+            var image=new byte[w*h*4];
+            for(int i=0;i<w*h;i++)image[4*i]=image[4*i+1]=image[4*i+2]=paper;
+            if(divided)for(int y=0;y<h;y++)for(int x=w/4;x<w/4+4;x++){
+                int p=(y*w+x)*4;
+                image[p]=image[p+1]=image[p+2]=(byte)(255-paper);
+            }
+            Rectangle[] boxes=new Rectangle[8];
+            for(int i=0;i<names.Length;i++){
+                using(var bmp=new Bitmap(220,46,PixelFormat.Format32bppArgb)){
+                    using(var g=Graphics.FromImage(bmp))
+                    using(var font=new Font("Microsoft YaHei UI",size,GraphicsUnit.Pixel)){
+                        g.Clear(Color.FromArgb(paper,paper,paper));
+                        g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                        g.DrawString(names[i],font,dark?Brushes.White:Brushes.Black,6,4,StringFormat.GenericTypographic);
+                    }
+                    int x=220,y=46,r=0,b=0;
+                    for(int j=0;j<46;j++)for(int k=0;k<220;k++){
+                        if(bmp.GetPixel(k,j).R==paper)continue;
+                        x=Math.Min(x,k);r=Math.Max(r,k+1);y=Math.Min(y,j);b=Math.Max(b,j+1);
+                    }
+                    int dx=xs[i]==0?margin:xs[i]==1?w/2-(r-x)/2:w-margin-(r-x);
+                    int dy=ys[i]==0?margin:ys[i]==1?h/2-(b-y)/2:h-margin-(b-y);
+                    boxes[i]=new Rectangle(dx,dy,r-x,b-y);
+                    for(int j=y;j<b;j++)for(int k=x;k<r;k++){
+                        int p=4*((dy+j-y)*w+dx+k-x);
+                        image[p]=image[p+1]=image[p+2]=bmp.GetPixel(k,j).R;
+                    }
+                }
+            }
+            bool large=w*h>TextReader.LinePixelLimit;
+            int scale=large?1:TextReader.SampleScale(image,w,h);
+            using(var stream=new IO.BinaryReader(new IO.MemoryStream(image)))
+            using(var bitmap=TextReader.Image(large?null:image,w,h,scale,large?stream:null)){
+                var result=TextReader.Recognize(bitmap);
+                foreach(bool omit in new[]{false,true}){
+                    var rows=TextReader.Finish(large?null:image,w,h,omit?null:result,scale,large?bitmap:null);
+
+                    for(int i=0;i<8;i++){
+                        var box=boxes[i];
+                        var list=new List<Token>();
+                        foreach(var line in rows)foreach(var token in line.words)
+                            if(box.Contains((token.x+token.r)/2,(token.y+token.b)/2))list.Add(token);
+                        list.Sort((a,b)=>a.x.CompareTo(b.x));
+                        var text=String.Concat(list.ConvertAll(t=>t.text));
+                        if(text!=names[i]||Math.Abs(list[0].x-box.Left)>2||Math.Abs(list[list.Count-1].r-box.Right)>2||
+                           list.Exists(t=>t.x<0||t.y<0||t.b>h||t.r>w))
+                            throw new Exception(String.Format("Edge text w={0} margin={1} skip={2} pos={3}: {4}",w,margin,omit,i,text));
+                        checks++;
+                    }
+                }
+            }
+        }
+        Console.WriteLine("PASS {0} edge strings including missing first pass, divider={1}, size={2}",checks,divided,size);
+#endif
+    }
     static void Desktop(){
 #if LOCAL_LINES
         const int w=1920,h=1080;
@@ -622,6 +703,7 @@ internal static class ReaderChecks {
             strict=true;
             try{
                 Negative();CheckLayout();SmallFields();CheckFields();Formula();Desktop();
+                Borders(false,18);Borders(true,16);Borders(true,17);
                 // Replay two formerly failing sets. These are regressions,
                 // separate from randomly generated fractions on -NewMath.
                 UnseenMath(271841125);UnseenMath(1092173174);

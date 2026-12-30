@@ -26,6 +26,7 @@ internal static class LocalLines {
         internal bool outline,checkOnly;
         internal byte[] patch;
         internal int stride,dx,dy;
+        internal int dividerX=-1;
         internal List<Token> old=new List<Token>();
         internal int Width{get{return r-x;}}
         internal int Height{get{return b-y;}}
@@ -427,6 +428,12 @@ internal static class LocalLines {
             bool valid=samples+line.Size<=5900;
             foreach(var row in original)foreach(var word in row.words){
                 int x=(word.x+word.r)/2-line.dx,y=(word.y+word.b)/2-line.dy;
+                if(line.dividerX>=0&&word.x==line.dx+line.dividerX&&word.r-word.x<=2&&
+                   word.b-word.y<=4&&y>=line.y-1&&y<=line.y+2&&word.text.Length==1&&
+                   Char.IsPunctuation(word.text[0])){
+                    line.old.Add(word);
+                    continue;
+                }
                 if(x<line.x-3||x>=line.r+3||y<line.y-3||y>=line.b+3)continue;
                 // First-pass boxes can include a border or a leading
                 // gutter. Require most of the token to be in this field.
@@ -442,7 +449,7 @@ internal static class LocalLines {
     static List<Row> Recover(byte[] input,int w,int h,List<Row> original,List<Band> bands){
         if(bands==null||bands.Count==0)bands=Panels(input,w,h);
         AddLabels(bands,input,w,h,original);
-        var accepted=FieldReader.Find(w,h,input,null,null);
+        var accepted=FieldReader.Find(w,h,input,null,null,bands);
         int samples=AcceptFields(accepted,original);
         foreach(var line in bands){
             if(accepted.Exists(a=>a.patch!=null&&FieldReader.Intersect(a,line)))continue;

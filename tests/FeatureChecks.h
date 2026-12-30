@@ -71,6 +71,24 @@ bool checkVideoPixels(){
 // Deterministic capture fixtures. These paths do not read the desktop, clipboard, or preferences.
 int featureChecks(){
     if(!checkVideoPixels())return 911;
+    // Include the exact last selectable pixel and negative desktop origins.
+    // Dragging in either direction must keep the leading and trailing glyph.
+    {
+        auto old=words;auto prior=region;bool wasChanged=changed;
+        auto sample=makeWords();
+        if(!sample||!sample->items.reserve(0)){discardWords(sample);return 968;}
+        words=sample;changed=false;region={-411,72,-311,102};
+        sample->count=1;
+        auto& word=sample->items[0];word.r={0,0,100,30};word.n=6;
+        StringCchCopyW(word.text,257,L"边缘1234");
+        int left=wordAt({-411,72}),right=wordAt({-312,101});
+        WCHAR result[8]{};
+        bool ok=left==0&&right==5&&wordAt({-412,72})<0&&wordAt({-311,101})<0&&
+            TextRange::extract(words,left,right,result)==6&&!lstrcmpW(result,word.text)&&
+            TextRange::extract(words,right,left,result)==6&&!lstrcmpW(result,word.text);
+        words=old;region=prior;changed=wasChanged;discardWords(sample);
+        if(!ok)return 969;
+    }
     {
         WCHAR path[kMax+1];
         for(auto& c:path)c=L'x';
