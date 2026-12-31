@@ -132,6 +132,30 @@ RECT bounds(Words& text,int id,int from,int to){
     int y=m.rtl?r.right-m.cuts[left]:r.left+m.cuts[right];
     r.left=lo(x,r.right-1);r.right=hi(r.left+1,y);return r;
 }
+// A recognition token is not a painted selection. Join the selected
+// pieces of one baseline, including ordinary word spaces. Never bridge a
+// column gutter or paint across unrelated lines. Clip endpoints first.
+template<class Draw>
+void highlights(Words& text,int from,int to,Draw draw){
+    if(from<0||to<0)return;
+    int first=index(lo(from,to)),last=index(hi(from,to));
+    if(last>=text.count)return;
+    RECT span=bounds(text,first,from,to);
+    for(int id=first+1;id<=last;id++){
+        RECT r=bounds(text,id,from,to);
+        int height=hi(hgt(span),hgt(r));
+        int overlap=lo(span.bottom,r.bottom)-hi(span.top,r.top);
+        int gap=hi(r.left-span.right,span.left-r.right);
+        if(text.items[id].line==text.items[id-1].line&&gap<=hi(4,height)&&
+           overlap*2>=lo(hgt(span),hgt(r))){
+            span={lo(span.left,r.left),lo(span.top,r.top),hi(span.right,r.right),hi(span.bottom,r.bottom)};
+        }else{
+            draw(span);
+            span=r;
+        }
+    }
+    draw(span);
+}
 bool separator(const Word& a,const Word& b){
     WCHAR prev=a.text[a.n-1],cur=b.text[0];
     if(prev<=32||cur<=32||wcschr(L".,;:!?%)]}，。！？、：；）】》",cur)||wcschr(L"([{（【《",prev))return false;

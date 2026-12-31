@@ -1275,9 +1275,9 @@ void present(HDC front,RECT dirty){
         }
         if(words&&!words->formula&&first>=0&&last>=0){
             SolidBrush selection(Theme::textSelection());
-            for(int i=TextRange::index(lo(first,last));i<=TextRange::index(hi(first,last));i++){
-                RECT a=TextRange::bounds(*words,i,first,last);g.FillRectangle(&selection,(int)(a.left+region.left),(int)(a.top+region.top),wid(a),hgt(a));
-            }
+            TextRange::highlights(*words,first,last,[&](RECT a){
+                g.FillRectangle(&selection,(int)(a.left+region.left),(int)(a.top+region.top),wid(a),hgt(a));
+            });
         }
     }
     if(editor&&dragKind==2){

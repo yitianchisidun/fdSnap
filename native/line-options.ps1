@@ -20,5 +20,6 @@ function Get-FdLineArguments([string]$Root){
     "$Root\native\FieldReader.cs"
     "$Root\native\PrintedSymbols.cs"
     "$Root\native\MathReader.cs"
+    "$Root\native\LineLayout.cs"
     "$Root\native\LocalLines.cs"
 }

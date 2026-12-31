@@ -89,6 +89,44 @@ int featureChecks(){
         words=old;region=prior;changed=wasChanged;discardWords(sample);
         if(!ok)return 969;
     }
+    // Sweep both ways through uneven OCR boxes, including whitespace
+    // and punctuation. A different row or a gutter stays separate.
+    {
+        auto page=makeWords();
+        if(!page||!page->items.reserve(4)){discardWords(page);return 975;}
+        page->count=5;
+        RECT boxes[]={{0,1,24,15},{29,4,61,14},{62,8,64,12},{69,0,94,16},{124,1,140,13}};
+        const WCHAR* tokens[]={L"One",L"test",L":",L"确认",L"OK"};
+        for(int i=0;i<5;i++){
+            auto& token=page->items[i];token.r=boxes[i];token.n=lstrlenW(tokens[i]);
+            StringCchCopyW(token.text,257,tokens[i]);
+        }
+        bool ok=true;
+        for(int direction=-1;direction<=1;direction+=2){
+            int anchor=direction==1?0:93,first=TextRange::locate(page,{anchor,9},false);
+            int previous=first;
+            for(int x=anchor;x>=0&&x<94;x+=direction){
+                int last=TextRange::locate(page,{x,9},true),spans=0;
+                if((last-previous)*direction<0)ok=false;
+                TextRange::highlights(*page,first,last,[&](RECT r){
+                    spans++;
+                    if(r.left>lo(anchor,x)+5||r.right<=hi(anchor,x)-5)ok=false;
+                });
+                if(spans!=1)ok=false;
+                previous=last;
+            }
+            WCHAR actual[32]{};
+            if(!TextRange::extract(page,first,previous,actual)||lstrcmpW(actual,L"One test: 确认"))ok=false;
+        }
+        int spans=0;
+        TextRange::highlights(*page,0,TextRange::tail(*page),[&](RECT){spans++;});
+        if(spans!=2)ok=false;
+        page->items[3].line=1;
+        spans=0;
+        TextRange::highlights(*page,0,3*TextRange::stride,[&](RECT){spans++;});
+        discardWords(page);
+        if(!ok||spans!=2)return 976;
+    }
     {
         WCHAR path[kMax+1];
         for(auto& c:path)c=L'x';

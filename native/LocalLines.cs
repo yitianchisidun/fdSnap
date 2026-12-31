@@ -13,7 +13,7 @@ using Token=TextReader.Token;
 
 // The isolated reader works offline. Only verified model weights may be
 // cached on disk. The frozen selection and predictions stay in memory.
-internal static class LocalLines {
+internal static partial class LocalLines {
     internal const int InkThreshold=38;
     internal static int Gray(byte[] data,int i){
         int p=i*4;
@@ -23,10 +23,10 @@ internal static class LocalLines {
         internal int x,y,r,b,background;
         internal string raw;
         internal int[] centers;
-        internal bool outline,checkOnly;
+        internal bool outline,checkOnly,local;
         internal byte[] patch;
         internal int stride,dx,dy;
-        internal int dividerX=-1;
+        internal int dividerX=-1,iconX=-1;
         internal List<Token> old=new List<Token>();
         internal int Width{get{return r-x;}}
         internal int Height{get{return b-y;}}
@@ -98,13 +98,14 @@ internal static class LocalLines {
     // white or black. Only clear the outside of an enclosed high-contrast rim.
     static Band Outline(byte[] input,int w,int h,int x,int y,int r,int b){
         if(b-y>30||r-x<12||r-x>640||b-y<5)return null;
-        int light=0,dark=0;
+        int light=0,dark=0,minimum=255,maximum=0;
         for(int j=y;j<b;j++)for(int i=x;i<r;i++){
             int shade=Gray(input,w*j+i);
             if(shade>=235)light++;else if(shade<=20)dark++;
+            minimum=Math.Min(minimum,shade);maximum=Math.Max(maximum,shade);
         }
         int bg=light>=dark?255:0,area=(b-y)*(r-x);
-        if(Math.Max(light,dark)*5<area)return null;
+        if(Math.Max(light,dark)*5<area||maximum-minimum<100)return null;
         int l=r,t=b,last=x,end=y;
         int outer=0,inside=0;
         for(int j=y;j<b;j++)for(int i=x;i<r;i++){
@@ -151,6 +152,7 @@ internal static class LocalLines {
         for(int y=0;y<line.Height;y++)for(int x=0;x<line.Width;x++)
             crop[(y+pad)*cw+x+pad]=(byte)Gray(input,(line.y+y)*w+line.x+x);
         if(line.outline)ClearOutside(crop,cw,ch,bg,pad);
+        else Untint(crop,cw,input,w,line,bg);
         for(int y=0;y<48;y++){
             int fy=Axis(y,ch,48),a=(fy>>8)*cw,b=Math.Min(ch-1,(fy>>8)+1)*cw,dy=fy&255;
             for(int x=0;x<width;x++){
@@ -194,7 +196,8 @@ internal static class LocalLines {
                 bool words=LatinDigit(prev)&&LatinDigit(ch);
                 bool pipe=prev=='|'||ch=='|';
                 bool ideographs=Han(prev)&&Han(ch);
-                if((mixed||words||pipe||ideographs)&&!Char.IsWhiteSpace(prev)&&!Char.IsWhiteSpace(ch)){
+                bool assignment=(prev==':'||prev=='：')&&i>2&&raw[i-2]=='"'&&raw[0]=='"';
+                if((mixed||words||pipe||ideographs||assignment)&&!Char.IsWhiteSpace(prev)&&!Char.IsWhiteSpace(ch)){
                     int gap=0,best=0;
                     for(int x=Math.Max(centers[i-1],0);x<Math.Min(centers[i],band.Width);x++){
                         int y=band.y;
@@ -202,7 +205,7 @@ internal static class LocalLines {
                         if(y==band.b){gap++;if(gap>best)best=gap;}else gap=0;
                     }
                     bool numeric=Char.IsDigit(prev)&&Char.IsDigit(ch);
-                    int minimum=Math.Max(3,(band.Height*(mixed?30:pipe?40:ideographs?60:numeric?54:39)+50)/100);
+                    int minimum=Math.Max(3,(band.Height*(assignment?59:mixed?30:pipe?40:ideographs?60:numeric?54:39)+50)/100);
                     // A gap between decimal fields can be smaller than half
                     // a cap height. Require both a whitespace gutter and
                     // separate decimal points on the two sides of the cut.
@@ -236,10 +239,18 @@ internal static class LocalLines {
             session=Session(model);
             return true;
         }
+#if LINE_KERNEL
+        internal bool Native { get{return kernel!=null;} }
+        internal bool StartNative(){
+            kernel=LineKernel.TryOpen();
+            if(kernel==null)return false;
+            alphabet=kernel.Alphabet;
+            return true;
+        }
+#endif
         internal bool Start(){
 #if LINE_KERNEL
-            kernel=LineKernel.TryOpen();
-            if(kernel!=null){alphabet=kernel.Alphabet;return true;}
+            if(StartNative())return true;
 #endif
             return Ready();
         }
@@ -274,7 +285,7 @@ internal static class LocalLines {
                 }
             }
         }
-        internal string Predict(byte[] input,int w,Band line,int bg){
+        internal string Predict(byte[] input,int w,Band line,int bg,bool nativeOnly=false){
             if(line.Size<12||line.Size>3072)return null;
             float[] plane=Normalize(input,w,line,bg);
             int count=0;
@@ -287,6 +298,7 @@ internal static class LocalLines {
             }
 #endif
             if(count==0){
+                if(nativeOnly)return null;
                 count=SystemScores(plane,line.Size);
                 labels=ids;scores=maxima;
             }
@@ -327,6 +339,13 @@ internal static class LocalLines {
         }
         return true;
     }
+    // Recheck a slashed zero inside a long quoted identifier without
+    // changing the character itself or weakening the foreign script guard.
+    static bool CodeLookalike(Row row,Token token){
+        return token.text.All(c=>c<128||c=='Ø'||c=='ø')&&row.words.Exists(t=>t.text.Contains("\""))&&
+            row.words.Sum(t=>t.text.Count(c=>c<128&&Char.IsLetterOrDigit(c)))>=12&&
+            row.words.Sum(t=>t.text.Count(c=>Char.IsDigit(c)))>=6;
+    }
     static bool CanCheckSymbols(string text){
         foreach(char ch in text){
             if(ch<=127||ch=='ø'||ch=='Ø'||!Char.IsLetter(ch)||(ch>=0x4e00&&ch<=0x9fff))continue;
@@ -342,7 +361,7 @@ internal static class LocalLines {
             if(Char.IsDigit(ch))score=Math.Max(score,2);
             if(Char.IsSymbol(ch)||ch=='.'||ch=='/')score=3;
         }
-        return score*32-Math.Min(31,row.b-row.y);
+        return score*32-Math.Min(31,row.b-row.y)+Math.Min(24,Fragmentation(row))*6;
     }
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal static List<Row> Focus(int w,int h,List<Row> original,Func<int,int,int,int,byte[]> crop,
@@ -352,12 +371,30 @@ internal static class LocalLines {
         var candidates=original.Where(row=>row.b-row.y<=30&&row.r-row.x>=12&&row.r-row.x<=900
             &&row.words.All(t=>CanCheckSymbols(t.text))).OrderByDescending(Priority).Take(24);
         foreach(var row in candidates){
-            int x=Math.Max(0,row.x-5),y=Math.Max(0,row.y-3);
-            int width=Math.Min(w,row.r+5)-x,height=Math.Min(h,row.b+3)-y;
+            bool expand=row.words.Count>=3||row.words.Exists(t=>t.text.Length>=10);
+            int margin=expand?Math.Min(96,(row.b-row.y)*7):5;
+            int x=Math.Max(0,row.x-margin),y=Math.Max(0,row.y-3);
+            int width=Math.Min(w,row.r+margin)-x,height=Math.Min(h,row.b+4)-y;
             if(height<7||width<8)continue;
             pixels+=width*height;
             if(pixels>180000)break;
             var patch=crop(x,y,width,height);
+            if(expand){
+                var stripe=Stripe(patch,width,height,row,x,y);
+                if(stripe.Count==1){
+                    var fit=stripe[0];
+                    fit.dx=x;fit.dy=y;fit.patch=patch;fit.stride=width;
+                    if(fit.Size>=12&&fit.Size<=3072&&samples+fit.Size<=5900&&
+                       fit.x+x<=row.x+5&&fit.r+x>=row.r-5&&!bands.Exists(a=>FieldReader.Intersect(a,fit))){
+                        int cost=AcceptFields(stripe,original);
+                        if(cost>0){
+                            samples+=cost;bands.Add(fit);
+                            if(bands.Count>=10)break;
+                            continue;
+                        }
+                    }
+                }
+            }
             int[] hist=new int[256];
             int peak=0;
             for(int i=0;i<width*height;i++){
@@ -374,12 +411,13 @@ internal static class LocalLines {
             if(line.Size>3072||line.Size<12||samples+line.Size>5900||
                line.x+x>row.x+5||line.r+x<row.r-5||line.y+y>row.y+6||line.b+y<row.b-6)continue;
             line.old.AddRange(row.words);
-            line.checkOnly=row.words.Any(t=>!Supported(t.text));
+            line.checkOnly=row.words.Any(t=>!Supported(t.text)&&!CodeLookalike(row,t));
             line.dx=x;line.dy=y;line.patch=patch;line.stride=width;
             if(bands.Exists(a=>FieldReader.Intersect(a,line)))continue;
             bands.Add(line);samples+=line.Size;
             if(bands.Count>=10)break;
         }
+        if(image==null)Neighbours(bands,original,w,h,crop,ref samples);
         return bands.Count==0?original:Run(null,w,original,bands);
     }
     // Separate locally uniform panels from gutters, photos and other panels.
@@ -417,8 +455,8 @@ internal static class LocalLines {
         }
         return found;
     }
-    static bool Inside(Band a,Token token){
-        int x=(token.x+token.r)/2,y=(token.y+token.b)/2;
+    static bool Inside(Band a,Token token,int dx=0,int dy=0){
+        int x=(token.x+token.r)/2-dx,y=(token.y+token.b)/2-dy;
         return x>=a.x-3&&x<a.r+3&&y>=a.y-3&&y<a.b+3;
     }
     static int AcceptFields(List<Band> fields,List<Row> original){
@@ -438,7 +476,7 @@ internal static class LocalLines {
                 // First-pass boxes can include a border or a leading
                 // gutter. Require most of the token to be in this field.
                 int outside=Math.Max(0,line.x+line.dx-word.x)+Math.Max(0,word.r-line.r-line.dx);
-                if(!Supported(word.text)||outside>Math.Max(6,line.Height)||outside*5>(word.r-word.x)*2)valid=false;
+                if((!Supported(word.text)&&!CodeLookalike(row,word))||outside>Math.Max(6,line.Height)||outside*5>(word.r-word.x)*2)valid=false;
                 line.old.Add(word);
             }
             if(!valid){fields.RemoveAt(i);continue;}
@@ -446,29 +484,48 @@ internal static class LocalLines {
         }
         return samples;
     }
-    static List<Row> Recover(byte[] input,int w,int h,List<Row> original,List<Band> bands){
+    static List<Row> Recover(byte[] input,int w,int h,List<Row> original,List<Band> bands,bool project=true){
         if(bands==null||bands.Count==0)bands=Panels(input,w,h);
+        if(project)Reconcile(bands,input,w,h,original);
         AddLabels(bands,input,w,h,original);
         var accepted=FieldReader.Find(w,h,input,null,null,bands);
+        accepted.RemoveAll(field=>bands.Exists(b=>FieldReader.Intersect(field,b)&&
+            (b.local&&(field.Height>b.Height+4||field.Width*3<b.Width*2&&field.Height<=b.Height+2)||h<=32&&b.Width>=w-4&&b.Height>=h-4&&
+             !b.outline&&Math.Abs(b.x-field.dx-field.x)<=2&&Math.Abs(b.Width-field.Width)<=3&&
+             Math.Abs(b.background-Gray(input,0))<8&&b.background>=218)));
         int samples=AcceptFields(accepted,original);
+        int budget=bands.Exists(b=>b.iconX>=0)?7600:5900;
         foreach(var line in bands){
             if(accepted.Exists(a=>a.patch!=null&&FieldReader.Intersect(a,line)))continue;
-            if(line.Size<12||line.Size>3072||line.Size+samples>5900)continue;
+            if(line.Size<12||line.Size>3072||line.Size+samples>budget)continue;
             bool valid=true;
             foreach(var row in original)foreach(var token in row.words){
+                if(line.iconX>=0&&Math.Abs(token.x-line.iconX)<=2&&token.y<line.b&&token.b>line.y){
+                    line.old.Add(token);
+                    continue;
+                }
                 if(!Inside(line,token))continue;
                 if(!CanCheckSymbols(token.text))valid=false;
-                if(!Supported(token.text))line.checkOnly=true;
+                if(!Supported(token.text)&&!CodeLookalike(row,token))line.checkOnly=true;
                 if(token.x<line.x-6||token.r>line.r+6)valid=false;
                 line.old.Add(token);
             }
             if(!valid)continue;
             samples+=line.Size;
             accepted.Add(line);
-            if(accepted.Count==12)break;
+            if(accepted.Count>=28)break;
         }
         if(accepted.Count==0)return original;
-        return Run(input,w,original,accepted);
+        var output=Run(input,w,original,accepted);
+        if(output!=original&&accepted.Exists(a=>a.local)){
+            for(int i=output.Count-1;i>=0;i--){
+                if(!output[i].words.Exists(t=>TileIcon(t,input,w,accepted)))continue;
+                var kept=new Row();
+                foreach(var t in output[i].words)if(!TileIcon(t,input,w,accepted))kept.Add(t);
+                if(kept.words.Count==0)output.RemoveAt(i);else output[i]=kept;
+            }
+        }
+        return output;
     }
     // Anchor word boxes to CTC peaks and the actual gap in the source.
     // Keep punctuation inside its field, including signs and decimal points.
@@ -568,6 +625,14 @@ internal static class LocalLines {
             }
         }
         var bands=Bands(input,w,h,bg);
+        // On a subdued page the anti-aliased fringe vanishes below the
+        // projection threshold. Keep the contrast-aware field detector in
+        // charge instead of treating the thinner boxes as complete lines.
+        int minimum=0,maximum=255;
+        while(hist[minimum]==0)minimum++;
+        while(hist[maximum]==0)maximum--;
+        bool project=maximum-minimum>InkThreshold*3;
+        if(project&&bands!=null)Columns(input,w,h,bg,bands);
         if(bands!=null)foreach(var band in bands){
             // One antialiased stem above the centre can bias the entire row.
             // Use the median of the adjacent background strip.
@@ -577,7 +642,7 @@ internal static class LocalLines {
             Array.Sort(edge);
             band.background=Math.Abs(edge[4]-bg)<=32?edge[4]:bg;
         }
-        return Recover(input,w,h,original,bands);
+        return Recover(input,w,h,original,bands,project);
     }
     // For an inconsistent inline pair, compare the outside span against
     // neighbouring ideographs. Never fill in a missing bracket or guess
@@ -839,6 +904,47 @@ internal static class LocalLines {
             for(int i=0;i<bands.Count;i++)values[i]=printed.ConfirmNumber(input,w,bands[i]);
         }catch(ExternalException){}catch(ArgumentException){}
     }
+    // Each lane owns its scores and native context. Only independent
+    // short lines can overlap. A failed auxiliary kernel is retried on
+    // the caller thread, which alone may use the system fallback.
+    static void PredictRows(LineEngine primary,byte[] input,int w,List<Band> bands,string[] results){
+        Action<int,LineEngine,bool> infer=(i,engine,nativeOnly)=>{
+            var b=bands[i];
+            if(!b.checkOnly&&results[i]==null)
+                results[i]=engine.Predict(b.patch??input,b.patch==null?w:b.stride,b,b.background,nativeOnly);
+        };
+#if LINE_KERNEL
+        if(primary.Native&&Environment.ProcessorCount>=4&&bands.Count>=6&&
+           bands.Where((b,i)=>!b.checkOnly&&results[i]==null).Sum(b=>b.Size)>=2200){
+            var work=new List<int>();
+            int total=0;
+            for(int i=0;i<bands.Count;i++){
+                var b=bands[i];
+                if(results[i]!=null||b.checkOnly)continue;
+                if(total>=0&&b.Size<=416){work.Add(i);total-=b.Size;}
+                else total+=b.Size;
+            }
+            if(work.Count>0)using(var other=new LineEngine()){
+                if(other.StartNative()){
+                    int done=0;
+                    var second=System.Threading.Tasks.Task.Factory.StartNew(()=>{
+                        foreach(int i in work){
+                            infer(i,other,true);
+                            if(!other.Native)break;
+                            done++;
+                        }
+                    });
+                    try{
+                        for(int i=0;i<bands.Count;i++)if(!work.Contains(i))infer(i,primary,false);
+                    }finally{second.Wait();}
+                    for(int i=done;i<work.Count;i++)infer(work[i],primary,false);
+                    return;
+                }
+            }
+        }
+#endif
+        for(int i=0;i<bands.Count;i++)infer(i,primary,false);
+    }
     static List<Row> Run(byte[] input,int w,List<Row> original,List<Band> bands){
         var printed=new PrintedSymbols();
         var predictions=new string[bands.Count];
@@ -857,13 +963,13 @@ internal static class LocalLines {
             var marks=new PrintedSymbols();
             if(!prepareFirst)ConfirmNumbers(printed,input,w,bands,predictions);
             var confirmed=new bool[bands.Count];
+            for(int i=0;i<bands.Count;i++)confirmed[i]=predictions[i]!=null;
+            if(needModel)PredictRows(session,input,w,bands,predictions);
             for(int i=0;i<bands.Count;i++){
                 var line=bands[i];
                 if(line.checkOnly)continue;
                 byte[] data=line.patch??input;
                 int stride=line.patch==null?w:line.stride;
-                confirmed[i]=predictions[i]!=null;
-                if(!confirmed[i])predictions[i]=session.Predict(data,stride,line,line.background);
                 if(line.patch==null)printed.Observe(data,stride,line,predictions[i]);
             }
             for(int iBand=0;iBand<bands.Count;iBand++){
@@ -889,7 +995,9 @@ internal static class LocalLines {
                 var row=new Row();
                 int oldLength=0;foreach(var token in line.old)oldLength+=token.text.Length;
                 if(String.IsNullOrEmpty(value)||value.Length<oldLength*.72||line.old.Any(replaced.Contains))continue;
-                Emit(row,line,Delimiters(value,line),data,stride);
+                value=CheckIdentifier(data,stride,line,value,bands);
+                Emit(row,line,CodePunctuation(Delimiters(value,line),line),data,stride);
+                row=DetachedMarks(row,data,stride,line.background);
                 if(line.patch!=null){
                     var placed=new Row();
                     foreach(var token in row.words)

@@ -508,8 +508,75 @@ internal static class ReaderChecks {
         Console.WriteLine("Correct lines damaged by refinement={0}",regressions);
         Console.WriteLine("Total edits={0}/{1}, 1-CER={2:P2}, exact lines={3}/{4}",errors,total,1-errors/(double)total,exact,count);
     }
-    // Place actual ink (not nominal font advances) against each of the
-    // four sides and the four corners. No source pixels outside the crop.
+    // Different notification content and fonts from the reproduction.
+    // Deliberately omit the last two glyphs from the system baseline.
+    static void InterruptedRows(){
+#if LOCAL_LINES
+        const int w=416,h=82;
+        foreach(int size in new[]{14,16}){
+            var image=new byte[w*h*4];
+            string title="文件传输完成",message="Cloud Drive: 您的文件已保存";
+            using(var pic=new Bitmap(w,h,PixelFormat.Format32bppArgb)){
+                using(var g=Graphics.FromImage(pic))
+                using(var font=new Font("Microsoft YaHei UI",size,GraphicsUnit.Pixel)){
+                    g.Clear(Color.FromArgb(239,239,241));
+                    g.FillRectangle(Brushes.RoyalBlue,9,11,51,51);
+                    g.FillRectangle(Brushes.White,19,22,31,20);
+                    g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+                    g.DrawString(title,font,Brushes.Black,72,9,StringFormat.GenericTypographic);
+                    using(var brush=new SolidBrush(Color.FromArgb(141,141,148)))
+                        g.DrawString(message,font,brush,72,38,StringFormat.GenericTypographic);
+                    using(var wash=new SolidBrush(Color.FromArgb(78,77,107,146))){
+                        g.FillRectangle(wash,72,40,55,size+4);
+                        g.FillRectangle(wash,149,40,35,size+4);
+                    }
+                }
+                var bits=pic.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+                Marshal.Copy(bits.Scan0,image,0,image.Length);pic.UnlockBits(bits);
+            }
+            var titleRow=new Row();var body=new Row();
+            titleRow.Add(new Token(72,12,72+size*6,13+size,"文件传输完或"));
+            body.Add(new Token(72,41,72+size*5,42+size,"Cloud Drive:"));
+            body.Add(new Token(75+size*5,41,73+size*10,42+size,"您的文件已"));
+            var rows=LocalLines.Read(image,w,h,new List<Row>{titleRow,body});
+            var value=new StringBuilder();
+            foreach(var row in rows)foreach(var part in row.words)value.Append(part.text);
+            if(value.ToString().Replace(" ","")!=(title+message).Replace(" ",""))
+                throw new Exception("two baselines "+size+" "+value);
+        }
+        // A real underscore and a normal space must stay distinct even
+        // if a separator lower down crosses the centres of both gaps.
+        var raster=new byte[120*24*4];
+        var tall=new Row();
+        tall.Add(new Token(6,6,32,32,"查"));
+        tall.Add(new Token(35,6,61,32,"看"));
+        tall.Add(new Token(67,21,73,31,"，"));
+        tall.Add(new Token(82,10,116,30,"42"));
+        if(LocalLines.BaselineHint(tall)!=tall)throw new Exception("tall glyphs trimmed beside punctuation");
+        var tile=new Row();
+        tile.Add(new Token(6,6,40,40,"0"));
+        tile.Add(new Token(46,8,78,21,"Test"));
+        tile.Add(new Token(83,8,111,21,"123"));
+        var hint=LocalLines.BaselineHint(tile);
+        if(hint.x!=46||hint.words.Count!=2||tile.words.Count!=3)throw new Exception("icon baseline");
+        var fragments=new Row();
+        fragments.Add(new Token(4,3,28,14,"file"));
+        fragments.Add(new Token(36,3,52,14,"42"));
+        fragments.Add(new Token(60,3,100,14,"items"));
+        for(int y=0;y<24;y++)for(int x=0;x<120;x++){
+            if(y==16&&x>=28&&x<36||y==18){
+                int i=4*(y*120+x);
+                raster[i]=raster[i+1]=raster[i+2]=255;
+            }
+        }
+        var withStroke=LocalLines.DetachedMarks(fragments,raster,120,0);
+        if(withStroke.words.Count!=4||withStroke.words[1].text!="_"||
+            withStroke.words[1].x!=28||withStroke.words[1].r!=36)
+            throw new Exception("detached stroke or false separator");
+        Console.WriteLine("PASS mixed text, overlapping icon, partial tint, missing suffix and detached strokes");
+#endif
+    }
+    // Place actual ink against each side and corner. No outside pixels.
     static void Borders(bool divided,int size){
 #if LOCAL_LINES
         string[] names=divided?new[]{"今天星期六","612.087","Test328","左侧菜单","图像编辑","Sunset","正在录制","975.62"}:new[]{"位置检查","274.56","File2026","第八行","窗口内容","Desk007","任务结束","528.73"};
@@ -702,7 +769,7 @@ internal static class ReaderChecks {
         if(args.Length==1&&args[0]=="--strict"){
             strict=true;
             try{
-                Negative();CheckLayout();SmallFields();CheckFields();Formula();Desktop();
+                Negative();CheckLayout();SmallFields();CheckFields();Formula();Desktop();InterruptedRows();
                 Borders(false,18);Borders(true,16);Borders(true,17);
                 // Replay two formerly failing sets. These are regressions,
                 // separate from randomly generated fractions on -NewMath.
